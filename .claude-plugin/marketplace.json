@@ -1,7 +1,7 @@
 {
   "name": "chargehand",
   "owner": {
-    "name": "<owner-name>"
+    "name": "nahom"
   },
   "description": "Chargehand: Claude Code leads a feature while Antigravity CLI workers implement its tickets",
   "plugins": [

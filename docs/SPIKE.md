@@ -1,6 +1,6 @@
-# Spike: `agy` as a headless worker
+Status: not run yet. Phase 0 replaces this first line with `GO` or `NO-GO`, then the agy version and the date.
 
-Status: not run yet. Phase 0 replaces this line with `GO` or `NO-GO`, then the agy version and date.
+# Spike: `agy` as a headless worker
 
 ## Environment
 (OS, git, Python, agy, bwrap and gitleaks versions)

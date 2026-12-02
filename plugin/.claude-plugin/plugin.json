@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Lead a feature with Claude Code while Antigravity CLI (agy) workers implement tickets, with gates and fresh-context review",
   "author": {
-    "name": "<owner-name>"
+    "name": "nahom"
   },
   "license": "MIT",
   "keywords": ["orchestration", "antigravity", "agy", "review", "tickets"]

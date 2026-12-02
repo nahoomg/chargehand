@@ -34,7 +34,7 @@ Docs, read by path (don't @-import them): spec `docs/SPEC.md`, phases `docs/PLAN
 - Never touch the user's working tree, index, stash, hooks or config. Refs may only be written under `refs/chargehand/` and the integration branch (`refs/heads/<prefix>/integration/*`), and only with compare-and-swap `update-ref` (ADR 0002).
 - Workers run only the unmodified `agy` binary. Chargehand never reads, copies or passes on files from agy's state directory. It only bind-mounts the directory in place for the sandbox. It never calls Google endpoints itself (ADR 0001).
 - No account switching or rotation, in code, config or docs. One `agy` login per machine user.
-- Never push. Chargehand has no push code path. The plugin's guard hook blocks `git push` for the lead session.
+- Chargehand never pushes: it has no push code path, and the plugin's guard hook blocks `git push` for the lead session. Pushes while developing Chargehand follow the Git rules below.
 - Every worker process, verify command and probe gets a process group, a timeout and cleanup. Killing the leader alone isn't enough.
 - stdout carries the command's result (text, or JSON with `--json`) and nothing else. Diagnostics go to stderr.
 - Errors are typed (`ChargehandError` subclasses, each carrying an exit code). No bare `except:`. Never crash on bad ticket content: a ticket that doesn't parse gets a warning.

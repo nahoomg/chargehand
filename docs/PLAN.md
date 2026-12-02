@@ -27,11 +27,15 @@ Each `feat` commit includes the tests for what it adds.
 - [ ] Create the repo: `gh repo create chargehand --public --source . --remote origin --push` (or the name and visibility confirmed in the first session).
 - [ ] Allow merge commits only: `gh repo edit --enable-merge-commit --enable-squash-merge=false --enable-rebase-merge=false --delete-branch-on-merge`.
 - [ ] `git switch -c phase-0-scaffold`
-- [ ] `pyproject.toml` exactly as SPEC §8.3, `Makefile` as §8.4, `.github/workflows/ci.yml` as §8.5. Run `uv lock` and commit `uv.lock`.
+- [ ] `pyproject.toml` exactly as SPEC §8.3, `Makefile` as §8.4, `.github/workflows/ci.yml` as §8.5. Run `uv lock` and commit `uv.lock`. So that every commit passes `make check`:
+  - the docs commit comes first, because hatchling won't build without README.md;
+  - the build commit also adds `src/chargehand/__init__.py` and `tests/test_package.py`, because pytest exits 5 when it collects no tests;
+  - the build commit makes `plugin/hooks/guard.py` pass ruff without changing what it blocks: wrap the long `WRITES` line and use `Path(path).name`.
 - [ ] `src/chargehand/__init__.py` (`__version__ = "0.1.0"`), `__main__.py`, and `cli.py`:
   - argparse with a `--version` flag that prints `chargehand 0.1.0`;
   - subcommands are registered as later phases add them;
-  - an unknown subcommand exits 2 with argparse's usage error.
+  - an unknown subcommand exits 2 with argparse's usage error;
+  - with no subcommand, it prints usage to stderr and exits 2.
 - [ ] Docs and repo files:
   - LICENSE: MIT, 2026, with the name from `gh api user`
   - README stub: a one-sentence pitch and status "in development"
@@ -43,20 +47,21 @@ Each `feat` commit includes the tests for what it adds.
   - sets stdin to `/dev/null` or to a pty;
   - optionally wraps the command in the SPEC §6.5 bwrap prefix;
   - records the exit code, duration, stdout and stderr into `spike/out/<probe>/`.
-  Every probe runs in a throwaway git repo under `/tmp`, never in this repo. Ask the human before each probe that calls `agy`; together they use about ten tiny prompts. Record answers, with evidence (exact commands, output excerpts and versions), in `docs/SPIKE.md`:
+  Every probe runs in a throwaway git repo under `/tmp`, never in this repo. Ask the human before each probe that calls `agy`; together they use about ten tiny prompts. P2–P7 run in the worker environment of SPEC §6.4 (built from scratch, with the default `env_allow`). If P2 fails on sign-in, rerun it once in the full environment to find the cause. Record answers, with evidence (exact commands, output excerpts and versions), in `docs/SPIKE.md`:
   - P1: `agy --version`, `agy --help`, `agy models`, and `readlink -f "$(command -v agy)"`. Which install directories must the sandbox ro-bind?
   - P2: `agy -p "Reply with the single word ok" --output-format json --print-timeout 2m`, run through the harness with stdin `/dev/null` and a 180 s watchdog. Does it finish? What are the envelope keys?
   - P3: P2 with stdin on a pty.
   - P4: In a temp repo, without `--dangerously-skip-permissions`, use `--output-format stream-json` and the task "Create hello.txt containing hi, then git add it and commit with message 'test: hello'". Was it committed? What is the exact stderr text of any soft-deny, and which event types appeared?
   - P5: P4 with `--dangerously-skip-permissions`, inside the SPEC §6.5 bwrap prefix with the agy state dir bound. Does sign-in work in the sandbox? Does it reach the network? Was it committed?
-  - P6: P4 or P5 with `--json-schema` pointing at SPEC §4.7's schema. Is `structured_output` present and valid?
+  - P6: P4 or P5 with `--json-schema` pointing at SPEC §4.7's schema, kept at `<run>/schema.json` outside the repo as Chargehand will keep it (in bwrap, ro-bound as in SPEC §6.5). Is `structured_output` present and valid?
   - P7: A temp repo with `.agents/skills/secret-word/SKILL.md` (description: "Use when asked for the secret word. The secret word is kumquat."). Prompt: "What is the secret word? Check your skills." Was the skill found in headless mode?
   - P8: From `agy --help` and the headless docs, what is the exact stdin event shape for `--input-format stream-json`? Try it once only if P2 and P3 both hang.
-  - P9 (only if the human has a Gemini API key; skip otherwise): how does `agy` select API-key mode, and which variable does it read?
+  - P9 (skipped by decision on 2026-12-02: the spike uses no API key; record what `agy --help` and the docs say about key mode): how does `agy` select API-key mode, and which variable does it read?
 - [ ] Update SPEC from the spike:
   - §4.2 defaults: `stdin_mode`, `prompt_via`, `soft_deny_patterns`, the `api_key_env` note, and `ro_paths` for agy's install directories;
   - §4.1 `doctor`: the minimum agy version;
-  - §9.2: the `softdeny` text.
+  - §9.2: the `softdeny` text;
+  - any other name or shape the spike contradicts: result and event types and status values (§6.3, §9.2), envelope and usage keys (§4.5, §6.3), and flags (§6.4).
   Record each change in PROGRESS.
 - [ ] **Go or no-go** on the first line of `docs/SPIKE.md`. GO needs both:
   - P2 or P3 finishes inside the watchdog;
@@ -74,21 +79,23 @@ Each `feat` commit includes the tests for what it adds.
 - `make check` exits 0 locally, and CI is green on the PR.
 - `uv run chargehand --version` prints `chargehand 0.1.0`.
 - An unknown subcommand prints usage to stderr and exits 2.
+- Bare `chargehand` prints usage to stderr and exits 2.
 - `docs/SPIKE.md` answers P1–P8 with evidence and starts with `GO` or `NO-GO`.
 - main requires the `ci` check, and the repo allows merge commits only.
 
-**Tests to add:** `test_cli_version` and `test_cli_unknown_command_exits_2` in `tests/test_cli.py`.
+**Tests to add:** `test_cli_version`, `test_cli_unknown_command_exits_2` and `test_cli_no_command_exits_2` in `tests/test_cli.py`; `test_version_matches_pyproject` in `tests/test_package.py`.
 
 **Verification (expected output)**
 - `make check`: exits 0.
 - `uv run chargehand --version`: `chargehand 0.1.0`.
+- `uv run chargehand nosuch` and `uv run chargehand`: usage on stderr, exit 2.
 - `head -3 docs/SPIKE.md`: the GO or NO-GO line and the agy version.
 
 **Planned commits**
-1. `build: add pyproject, lockfile, ruff and Makefile`
-2. `ci: add lint and test workflow`
-3. `feat(cli): add version flag and usage errors`
-4. `docs: add license, readme stub and contributing guide`
+1. `docs: add license, readme stub and contributing guide` (first, because hatchling needs README.md)
+2. `build: add pyproject, lockfile, ruff and Makefile`
+3. `ci: add lint and test workflow`
+4. `feat(cli): add version flag and usage errors`
 5. `docs: add agy spike harness and findings`
 6. `docs: align spec defaults with spike findings`
 
@@ -98,7 +105,13 @@ Each `feat` commit includes the tests for what it adds.
 **Goal:** `chargehand` reads tickets, computes the frontier, and prepares a run (clone, branch, brief, state) without touching the user's checkout. The worker doesn't start yet.
 
 **Tasks**
-- [ ] Ask the human for the real `/to-tickets` sample (see "One thing to do before Phase 1" in handoff.md). Copy it into `tests/fixtures/tickets/real/`. If it differs from SPEC §6.1, update the SPEC first and note it in PROGRESS.
+- [ ] Ask the human for a real `/to-tickets` sample, made in any scratch repo:
+  1. install the skills with `npx skills@latest add mattpocock/skills -a claude-code`;
+  2. run `/setup-matt-pocock-skills` and pick the local markdown tracker;
+  3. give `/to-spec`, then `/to-tickets`, a toy idea small enough for 3–4 tickets, where at least one ticket depends on another;
+  4. keep the generated `.scratch/<feature>/issues/` folder.
+
+  Copy it into `tests/fixtures/tickets/real/`. If it differs from SPEC §6.1, update the SPEC first and note it in PROGRESS.
 - [ ] `errors.py`, `paths.py`, `config.py` (SPEC §4.2: strict keys, durations, `~` expansion).
 - [ ] `gitx.py`: the safe environment of SPEC §6.2, and helpers for rev-parse, update-ref (with old value), clone, fetch, worktree list, diff numstat and name-status, and merge-tree.
 - [ ] `tickets.py`: SPEC §6.1 and the derived states of §4.4. Fixtures: `tests/fixtures/tickets/{basic,cycle,real}/`.
@@ -237,7 +250,8 @@ Each `feat` commit includes the tests for what it adds.
 - [ ] `doctor.py` and `chargehand doctor [--live]` (AC8.4).
 - [ ] Plugin:
   - check `plugin/.claude-plugin/plugin.json`, `plugin/hooks/hooks.json` and `.claude-plugin/marketplace.json` against the current Claude Code docs (plugins reference and marketplace reference), and fix any drift;
-  - run `claude plugin validate ./plugin` and `claude plugin validate .`.
+  - run `claude plugin validate ./plugin` and `claude plugin validate .`;
+  - make the guard fail closed on any input that isn't a JSON object with the expected fields (exit 2; a crash exits 1, which Claude Code treats as allow), and block `agy` started through `env`, `nohup`, `command` or `exec`. AC9.1's test covers each case.
 - [ ] Tests for the guard and the manifest. The live smoke test in `tests/live/`.
 - [ ] Ask the human to:
   - install the plugin in a scratch repo with `/plugin marketplace add <abs path>` and `/plugin install chargehand@chargehand`;
