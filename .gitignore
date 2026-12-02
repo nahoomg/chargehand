@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Local agent state and the handoff file
+.claude/state/
+.claude/settings.local.json
+handoff.md
+
+# Spike scratch output (the findings go in docs/SPIKE.md)
+/spike/out/
+
+# Secrets
+.env
+.env.*

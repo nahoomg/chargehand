@@ -1,0 +1,753 @@
+# Chargehand: specification (v0.1.0)
+
+## 1. Summary
+
+Chargehand is a local tool for one developer. Claude Code acts as the **lead**: it plans, reviews and decides. The Antigravity CLI (`agy`) acts as the **worker** and writes the code. Chargehand sits between them. It reads tickets written by Matt Pocock's `/to-tickets` skill, works out which tickets are ready, and starts one `agy` worker per ticket in a throwaway local clone, with a sandbox and a watchdog. It classifies how each run ended, runs deterministic gates (scope, tests, secrets, the project's own verify commands), records Claude's review, and merges approved runs into an integration branch. The merge uses git plumbing, so no checkout is touched. The human pushes and opens the PR.
+
+The CLI is Python, standard library only at runtime. A Claude Code plugin in the same repository ships the lead's orchestration skill, a fresh-context reviewer subagent and a guard hook.
+
+## 2. Problem and user
+
+The user is a solo developer on the Claude Pro plan. Claude Code's usage limits, not ideas, cap how much he ships. He also has an Antigravity login with its own quota. Implementation is the token-heavy part of each phase. Moving it to `agy` workers lets Claude's budget go to planning and review, the parts that most need judgement. Parallel workers help only up to the point where review and merge conflicts become the bottleneck, so the default is two.
+
+Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Claude usage on implementation-heavy work. One public plugin with this split reported about 27% lower cost on a single large task (docs/RESEARCH.md).
+
+## 3. Scope
+
+### 3.1 Terms
+- **Lead:** the Claude Code session running the `chargehand` skill.
+- **Worker:** one headless `agy` process working on one ticket.
+- **Feature:** a directory `<tickets.root>/<feature>/issues/` of ticket files. The feature slug matches `[a-z0-9][a-z0-9-]*`.
+- **Ticket:** one markdown file `<NN>-<slug>.md` in a feature's `issues/` directory. Its id is `<feature>/<NN>`, where `<NN>` is the file's leading digits as written (`01`, `12`, `003`).
+- **Run:** one attempt at one ticket. Its id is `<feature>-<NN>-a<k>`, where `k` counts attempts from 1.
+- **Run clone (ws):** a `git clone --local` of the main repo, made for one run under the run directory.
+- **Integration branch:** `refs/heads/<branch_prefix>/integration/<feature>` in the main repo. It starts at `[integration] base`. Every new run starts from its current head.
+- **Run ref:** `refs/chargehand/runs/<run-id>` in the main repo. It holds the worker's branch after the run.
+- **State root:** `${XDG_STATE_HOME:-~/.local/state}/chargehand/<repo-key>/`. `<repo-key>` is the main repo directory's basename, a dash, and the first 10 hex characters of the sha256 of the absolute path of its git common directory.
+- **Active run:** a run in state `preparing`, `running` or `gating`.
+
+### 3.2 MVP features and acceptance criteria
+
+**F1. Tickets and frontier** (§6.1)
+- **AC1.1** Parses every `<root>/<feature>/issues/<NN>-<slug>.md`. Id: `<feature>/<NN>`. Title: the first `# ` heading, or the slug with dashes turned into spaces. Body: the file verbatim. Files that don't match the name pattern are ignored, with a warning.
+- **AC1.2** Reads blocking edges from a section whose heading contains "blocked by" (any level, any case). Each `NN`, `#NN`, `NN-slug` or markdown link to a sibling file in that section is an edge. A reference to a ticket that doesn't exist gives a warning and counts as an unmet blocker.
+- **AC1.3** A ticket is **ready** when all of these hold: every blocker is done; it has no active run and no run waiting in `review`; it isn't done; and it has attempts left (§6.7). "Done" means the ticket has an integrated run or a `mark-done` record.
+- **AC1.4** Dependency cycles are reported, with the ticket ids in each cycle, and tickets in a cycle are never ready.
+- **AC1.5** `chargehand mark-done <ticket>` records a ticket finished outside Chargehand, so tickets it blocks can become ready.
+
+**F2. Dispatch and run clones** (§6.2)
+- **AC2.1** `dispatch` creates the run directory with its marker, `run.json` (state `preparing`), `brief.md` and `schema.json`. It creates the integration branch from `base` if missing, then the clone at the integration head on branch `<branch_prefix>/<run-id>`. The clone gets push URL `DISABLED` and the repo's effective `user.name`/`user.email` in its local config.
+- **AC2.2** `dispatch` refuses with exit 4 and a one-line reason when the ticket isn't ready, when active runs reach `max_parallel`, when a quota cooldown is running, when the ticket has no attempts left, or when the integration branch is checked out in any worktree of the main repo.
+- **AC2.3** No Chargehand command changes the user's checkout. HEAD, the index, `git status --porcelain=v2`, `git stash list`, hooks, config and every ref outside `refs/chargehand/` and the integration branch are identical before and after.
+- **AC2.4** `dispatch` returns within 5 seconds. The supervisor keeps running after the CLI process exits.
+
+**F3. Supervision and classification** (§6.3, §6.4)
+- **AC3.1** The worker runs with its working directory set to the clone and an environment built only from §6.4. In particular it gets no `SSH_AUTH_SOCK`, `GH_TOKEN`, `GITHUB_TOKEN`, `ANTHROPIC_API_KEY` or `AWS_*`.
+- **AC3.2** stdout lines go to `events.ndjson` and stderr to `stderr.log`. The final `result` event, or the `json` envelope, is written to `result.json`.
+- **AC3.3** If no output line arrives for `stall_timeout`, or the run reaches `hard_timeout`, Chargehand kills the worker's whole process group: SIGTERM, then SIGKILL after 5 seconds. The reason is `stall` or `timeout`, and no process from the group survives.
+- **AC3.4** Outcomes are classified in the order of §6.3, giving one of `canceled`, `stall`, `timeout`, `auth`, `quota`, `worker_error`, `permission_denied`, `blocked`, or "done" (which goes on to the gates).
+- **AC3.5** After the worker exits, for any outcome, Chargehand fetches the clone's branch into the run ref if the branch has commits beyond the base.
+- **AC3.6** `cancel <run>` kills the group and marks the run `canceled`.
+- **AC3.7** If a run is active but its supervisor PID is gone, the next `status`, `wait` or `dispatch` marks it `failed` with reason `supervisor_lost`.
+
+**F4. Gates** (§6.6)
+- **AC4.1** Gates run in this order: `commits`, `scope`, `tests_not_weakened`, `secrets`, `verify`, `extra`. All of them run even after a failure. `gates.json` records each one as `pass`, `fail`, `warn` or `skip`, with at most 200 lines of evidence.
+- **AC4.2** `scope` fails when any changed path matches `forbidden_paths`, when more than `max_files` files change, or when more than `max_lines` lines are added plus removed. Lockfiles in `limits.lockfiles` count toward `max_files` but not `max_lines`.
+- **AC4.3** `tests_not_weakened` fails when a file matching `test_paths` is deleted or renamed to a path that doesn't match. It warns, without failing, when removed lines match `test_patterns`.
+- **AC4.4** `secrets` runs gitleaks over `base..head` of the clone. A leak fails the gate. A missing gitleaks binary fails the gate when the setting is `required`, and skips it when `optional`.
+- **AC4.5** `verify` runs each `[verify] command` itself, in the clone, inside the sandbox when one is active (§6.5), with `[verify] timeout` each. Any non-zero exit fails the gate. The worker's own `test_result` is reported but never trusted.
+- **AC4.6** If any gate fails, the run ends `failed` with reason `gate_failed`. Otherwise it moves to `review`.
+
+**F5. Review and integration** (§6.7)
+- **AC5.1** `review <run> --verdict approve|changes --notes-file F` works only in state `review`. It stores a copy of the notes, the verdict, the reviewer (default `claude`) and the time.
+- **AC5.2** `accept` refuses (exit 4) unless the run is in `review`, its gates passed, its verdict is `approve`, and the integration branch isn't checked out anywhere.
+- **AC5.3** `accept` merges the run ref into the integration branch with `merge-tree`, `commit-tree` and a compare-and-swap `update-ref`. No working tree or index changes. The merge commit message carries `Ticket:` and `Chargehand-Run:` trailers.
+- **AC5.4** On a conflict, `accept` sets state `conflict`, prints the conflicting paths and exits 5. The integration branch doesn't move.
+- **AC5.5** With `verify_merged = true`, the verify commands run on the merge result in a temporary clone before the branch moves. If they fail, the run becomes `changes_requested` with the output saved as feedback, and the branch doesn't move.
+- **AC5.6** `reject <run> --feedback-file F` sets `changes_requested` and stores the feedback. The ticket's next brief includes the newest feedback under "Feedback from the previous attempt". Conflicts, merged-verify failures and the failed outcomes listed in §6.3 write generated feedback that reaches the next brief the same way.
+- **AC5.7** A ticket gets at most `max_attempts` runs. Runs that end `quota`, `auth`, `canceled` or `supervisor_lost` don't count.
+
+**F6. Quota and usage** (§6.8)
+- **AC6.1** A `quota` outcome starts a cooldown of 5, 10, 20, 40, then 60 minutes on each further quota outcome. During it, `dispatch` refuses and shows the end time. A run that reaches `review` resets it.
+- **AC6.2** `usage` sums each run's token usage per UTC day. It shows a cost only when `[pricing]` is set.
+
+**F7. Sandbox** (§6.5)
+- **AC7.1** In `bwrap` mode the worker sees an empty home except the paths in §6.5. The clone and the agy state directory are writable. The rest of the filesystem is read-only. A write outside those paths fails.
+- **AC7.2** The worker gets `--dangerously-skip-permissions` only in `bwrap` mode, never in `scoped` mode.
+- **AC7.3** `auto` chooses `bwrap` when bubblewrap is installed and its probe passes, and `scoped` otherwise. `doctor` and `run.json` show the mode chosen.
+
+**F8. Lead-facing commands** (§4.1)
+- **AC8.1** `wait --any --timeout T` returns as soon as any watched run leaves the active states, printing the JSON of §4.6. It exits 3 when the time runs out with none finished.
+- **AC8.2** Every `show` view truncates to `--max-lines` (default 200), ending with `[... N more lines]`.
+- **AC8.3** `clean` removes only directories under the state root that contain the run marker. It never touches active runs. Without `--purge` it keeps the metadata files.
+- **AC8.4** `doctor` runs the checks of §4.1. It exits 0 when there are no errors, warnings allowed, and 1 otherwise. `--live` adds one tiny real `agy` prompt.
+
+**F9. Claude Code plugin** (§10)
+- **AC9.1** The guard hook blocks `git push`, a direct `agy` invocation, `--dangerously-skip-permissions`, and edits to `chargehand.toml` from the lead session. It allows ordinary commands and `chargehand ...`.
+- **AC9.2** The plugin manifest and marketplace file are valid JSON. Every file they reference exists. The skill and agent have valid frontmatter.
+
+### 3.3 Non-goals
+- Several Google accounts, account switching, or pooling quota (ADR 0001).
+- Reading, copying or forwarding `agy` credentials; calling Google endpoints directly.
+- Pushing, opening PRs, or touching remotes.
+- Workers other than `agy`. The adapter is a small seam; a second worker can come later.
+- Ticket sources other than the local markdown tracker (no GitHub or Linear issues in v0.1).
+- A TUI or web UI. `status`, `wait` and `show` are the interface.
+- Windows and macOS. Linux only for v0.1.
+
+### 3.4 Cut line (if behind schedule)
+Cut in this order: `usage` (F6.2), `verify_merged` (AC5.5, default it to false), the `tests_not_weakened` warning half (keep the fail half), and `stdin_mode = "pty"`. Unless Phase 0 shows it's needed, also `prompt_via = "stream"`. Never cut the sandbox, the watchdog, the checkout invariant (AC2.3), the gates' fail paths, or the review requirement.
+
+## 4. Interfaces
+
+### 4.1 CLI
+
+`chargehand <command> [options]`. Global options are `--repo PATH` (default: the git toplevel of the current directory) and `--json`, which makes commands that print a table print JSON instead.
+
+| Command | Does |
+|---|---|
+| `init` | Writes `chargehand.toml` from the template in §4.2 if it's missing (never overwrites), then prints the next steps: set the verify commands, then run `doctor`. It changes nothing else in the repo. |
+| `tickets [--feature F]` | Lists tickets with their derived state (§4.4) and warnings. |
+| `frontier [--feature F]` | Lists ready tickets only, in id order. |
+| `mark-done <ticket>` | Records a ticket as done outside Chargehand. |
+| `dispatch <ticket> [--feature F] [--note-file P]` | Starts a run (§6.2). Prints the run id. The note goes into the brief under "Notes from the lead". |
+| `status` | Lists runs (newest first): run, ticket, state, reason, gates, age. Also prints `slots_free` and `cooldown_until`. |
+| `wait [--any \| --all] [--timeout D] [RUN...]` | Blocks until watched runs leave the active states. Without RUN it watches all active runs. Default `--any --timeout 9m`. |
+| `show <run> [--brief \| --result \| --gates \| --diff \| --events \| --stderr \| --review] [--max-lines N]` | Prints one view of a run, truncated per AC8.2. Default `--result`. |
+| `review <run> --verdict approve\|changes --notes-file P [--reviewer NAME]` | Records the lead's verdict. |
+| `accept <run>` | Merges into the integration branch (§6.7). |
+| `reject <run> --feedback-file P` | Sends the run back with feedback. |
+| `cancel <run>` | Stops an active run. |
+| `clean [--run R \| --finished] [--purge]` | Removes run clones (AC8.3). |
+| `usage [--since YYYY-MM-DD]` | Token totals per day, plus cost if `[pricing]` is set. |
+| `doctor [--live]` | Checks the setup: git 2.38 or later; Python 3.12 or later; `agy` found, with its version (minimum from docs/SPIKE.md); `chargehand.toml` valid and verify commands set (warn if empty); sandbox mode and probe; gitleaks if `required`; tickets parse; the integration branch isn't checked out; `.agents/skills/tdd/SKILL.md` present (warn). `--live` adds a real "reply ok" prompt and checks the envelope. |
+
+Durations are written `90s`, `15m` or `1h`. Ticket arguments accept `feature/NN`, or `NN` together with `--feature`.
+
+### 4.2 Configuration: `chargehand.toml` (committed in the target repo; only the human edits it)
+
+```toml
+[tickets]
+root = ".scratch"
+
+[integration]
+base = "main"
+branch_prefix = "crew"
+verify_merged = true
+
+[worker]
+binary = "agy"
+model = ""
+effort = ""
+auth = "account"
+api_key_env = ""
+max_parallel = 2
+hard_timeout = "45m"
+stall_timeout = "15m"
+stdin_mode = "devnull"
+prompt_via = "argv"
+extra_args = []
+soft_deny_patterns = ['(?i)soft[- ]?denied', '(?i)requires approval']
+quota_patterns = ['(?i)\b429\b', '(?i)resource_exhausted', '(?i)quota', '(?i)rate limit']
+auth_patterns = ['(?i)authentication required']
+
+[sandbox]
+mode = "auto"
+agy_state_dir = "~/.gemini/antigravity-cli"
+ro_paths = ["~/.cargo/bin", "~/.rustup", "~/.local/bin", "~/.local/share/uv"]
+rw_paths = ["~/.cargo/registry", "~/.cargo/git", "~/.cache/uv"]
+env_allow = ["PATH", "LANG", "LC_ALL", "CARGO_HOME", "RUSTUP_HOME", "UV_CACHE_DIR"]
+
+[setup]
+commands = []
+
+[verify]
+commands = []
+timeout = "20m"
+
+[limits]
+max_attempts = 2
+max_files = 25
+max_lines = 600
+lockfiles = ["Cargo.lock", "uv.lock", "package-lock.json", "pnpm-lock.yaml", "poetry.lock"]
+forbidden_paths = [".github/**", ".claude/**", ".agents/**", "CLAUDE.md", "AGENTS.md", "chargehand.toml", ".scratch/**"]
+test_paths = ["tests/**", "test/**", "**/test_*.py", "**/*_test.*", "**/*.test.*", "**/*.spec.*"]
+test_patterns = ['^\s*(async\s+)?def test_', '^\s*#\[(tokio::)?test\]', '^\s*(it|test|describe)\(']
+
+[gates]
+gitleaks = "required"
+extra = []
+
+[pricing]
+input_per_mtok = 0.0
+output_per_mtok = 0.0
+```
+
+Notes:
+- `model = ""` and `effort = ""` mean the account default; the flags are left out. `agy models` lists the slugs.
+- `auth = "api_key"` passes through the one variable named by `api_key_env`. Phase 0 records which name `agy` reads and how it selects key mode.
+- `stdin_mode` is `devnull` or `pty` (a pseudo-terminal on stdin only). `prompt_via` is `argv` (`-p <brief>`) or `stream` (the brief as one stream-json input event). Phase 0 sets both defaults.
+- `extra` gate commands may use `{base}`, `{head}` and `{ws}`. Chargehand shell-quotes them before substituting.
+- Unknown keys are errors. A missing file means the defaults above, except that `verify.commands` empty is a `doctor` warning.
+- `~` expands to the real home directory.
+
+### 4.3 State layout
+
+```text
+<state root>/
+  lock                      flock'd by dispatch, accept and the state transitions that change slots
+  cooldown.json             {"until": "<iso8601>", "step": <int>}, present only while a cooldown runs
+  done.json                 mark-done records: {"<ticket>": {"at": "<iso8601>"}}
+  runs/<run-id>/
+    .chargehand-run         marker file containing the run id
+    run.json                §4.5
+    brief.md  schema.json   what the worker was given
+    note.md   feedback.md   optional inputs
+    events.ndjson  stderr.log  result.json  supervisor.log
+    gates.json  gates/<gate>.log
+    review.json  review-notes.md
+    ws/                     the run clone (removed by clean)
+    merged/                 temporary clone for verify_merged (removed after use)
+```
+
+### 4.4 Run and ticket states
+
+Run states and the only allowed transitions:
+
+| From | To |
+|---|---|
+| `preparing` | `running`, `failed`, `canceled` |
+| `running` | `gating`, `failed`, `canceled` |
+| `gating` | `review`, `failed` |
+| `review` | `integrated`, `changes_requested`, `conflict` |
+
+`integrated`, `changes_requested`, `conflict`, `failed` and `canceled` are final. A failed run has a reason: `stall`, `timeout`, `auth`, `quota`, `worker_error`, `permission_denied`, `blocked`, `gate_failed`, `setup_failed` or `supervisor_lost`.
+
+The derived ticket state is the first that applies:
+1. `done`: an integrated run or a mark-done record exists.
+2. `active`: a run is active.
+3. `review`: a run is waiting in `review`.
+4. `exhausted`: no attempts left.
+5. `blocked`: a blocker isn't done, or the ticket is in a cycle.
+6. `ready`: everything else.
+
+### 4.5 `run.json`
+
+```json
+{
+  "schema": 1,
+  "run_id": "calc-01-a1",
+  "feature": "calc",
+  "ticket": "calc/01",
+  "ticket_path": ".scratch/calc/issues/01-add-sub.md",
+  "attempt": 1,
+  "state": "review",
+  "reason": null,
+  "base_sha": "8ad94600467f86cabd3a6708f9a9ac8582fb9249",
+  "branch": "crew/calc-01-a1",
+  "integration_branch": "crew/integration/calc",
+  "run_ref": "refs/chargehand/runs/calc-01-a1",
+  "sandbox": "bwrap",
+  "auth": "account",
+  "model": "",
+  "supervisor_pid": 41231,
+  "worker_pgid": 41240,
+  "created_at": "2027-01-20T09:12:03Z",
+  "started_at": "2027-01-20T09:12:05Z",
+  "ended_at": "2027-01-20T09:31:40Z",
+  "usage": {"input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0, "cache_read_tokens": 0, "total_tokens": 0},
+  "worker_summary": "Added sub() with two tests",
+  "gates": "pass",
+  "review": {"verdict": "approve", "reviewer": "claude", "at": "2027-01-20T09:40:00Z"},
+  "integrated_sha": null
+}
+```
+
+Writes are atomic: write a temp file in the same directory, fsync, then rename.
+
+### 4.6 `wait` and `status` JSON
+
+```json
+{
+  "finished": [
+    {"run": "calc-01-a1", "ticket": "calc/01", "state": "review", "reason": null, "gates": "pass", "summary": "Added sub() with two tests"}
+  ],
+  "active": ["calc-02-a1"],
+  "slots_free": 1,
+  "cooldown_until": null
+}
+```
+
+`status --json` uses the same shape, with every run in `finished` (newest first, at most 50) and `active` filled.
+
+### 4.7 Worker brief (`brief.md`) and result schema (`schema.json`)
+
+The brief is rendered from this template. `{...}` fields are filled in; sections whose value is empty are left out.
+
+```text
+You are an implementer working alone on one ticket in this repository checkout: {ws}
+Nobody can answer questions during this run. If something blocks you, stop and report status "blocked" with the reason.
+
+## Ticket {ticket}: {title}
+{ticket_body}
+
+## Agreed test seams
+{seams}
+These seams are agreed. Don't ask for confirmation.
+
+## Notes from the lead
+{note}
+
+## Feedback from the previous attempt
+{feedback}
+
+## How to work
+1. Read the ticket and the files it names. Read CLAUDE.md or AGENTS.md if present and follow their rules.
+2. Work test-first at the agreed seams: a failing test, then the code that makes it pass, then a refactor. If .agents/skills/tdd/SKILL.md exists, follow it, but skip its confirmation step.
+3. Run these checks and make them pass before you finish: {verify_commands}
+4. Commit on the current branch with Conventional Commit messages. End each message with the line: Chargehand-Run: {run_id}
+
+## Hard rules
+- Change files only inside this checkout. Don't touch: {forbidden_paths}
+- Never run git push, git stash, git rebase, git reset --hard, or change git config or remotes.
+- Never delete, skip or weaken an existing test. If a test looks wrong, stop and report "blocked".
+- Never add secrets, tokens, keys or .env files.
+- Don't add dependencies unless the ticket says so.
+- Keep the change under {max_lines} changed lines. If the ticket needs more, stop and report "blocked: ticket too big".
+- Don't run code review or open pull requests. The lead reviews your work.
+
+## Final answer
+Reply with JSON that matches the provided schema.
+```
+
+`{seams}` comes from a section of the ticket whose heading contains "seam". The lead's note can add to it.
+
+`schema.json` (passed with `--json-schema`):
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "summary", "files_changed", "tests_added", "test_command", "test_result"],
+  "properties": {
+    "status": {"type": "string", "enum": ["done", "blocked", "partial"]},
+    "summary": {"type": "string", "maxLength": 1500},
+    "files_changed": {"type": "array", "items": {"type": "string"}},
+    "tests_added": {"type": "array", "items": {"type": "string"}},
+    "test_command": {"type": "string"},
+    "test_result": {"type": "string", "enum": ["pass", "fail", "not_run"]},
+    "open_questions": {"type": "array", "items": {"type": "string"}},
+    "blocked_reason": {"type": "string"}
+  }
+}
+```
+
+### 4.8 Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Runtime error (git failed, bad config, I/O) |
+| 2 | Usage error (argparse) |
+| 3 | `wait` timed out with nothing finished |
+| 4 | Refused by policy (not ready, slots full, cooldown, attempts, gates, review, checked-out branch) |
+| 5 | Merge conflict on `accept` |
+
+## 5. Architecture
+
+```text
+src/chargehand/
+  __init__.py   __main__.py
+  cli.py        argparse, output, exit codes
+  config.py     load and validate chargehand.toml (tomllib), durations, defaults
+  paths.py      repo discovery, state root, run directory layout, marker checks
+  errors.py     ChargehandError and subclasses with exit codes
+  gitx.py       every git call, safe environment, plumbing helpers
+  proc.py       process groups, line streaming, stall and hard timeouts, kill tree
+  sandbox.py    isolation modes: command prefix and environment; bwrap probe
+  tickets.py    ticket parsing, edges, cycles, derived states, frontier
+  state.py      run.json model, atomic I/O, transition table, flock
+  workspace.py  run clones: create, identity, push disable, fetch back, remove
+  brief.py      render brief.md and schema.json
+  adapter.py    agy command line (argv, stdin, env) from config and run
+  classify.py   outcome classification (§6.3), minimal schema validation
+  supervise.py  hidden `_supervise <run-id>` entry: setup, worker, classify, fetch, gates
+  gates.py      the six gates
+  review.py     review records
+  integrate.py  accept: merge-tree, verify_merged, CAS update-ref, checkout guard
+  cooldown.py   quota backoff
+  usage.py      token totals
+  doctor.py     setup checks
+```
+
+The supervisor is the same package, started as `python -m chargehand _supervise <run-id> --repo <path>` with `start_new_session=True`, stdin from `/dev/null` and its output going to `supervisor.log`.
+
+## 6. Algorithms
+
+### 6.1 Tickets and frontier
+1. List `<root>/*/issues/*.md`. A name must match `^(\d{2,3})-([a-z0-9][a-z0-9-]*)\.md$`.
+2. Split each file into sections on markdown headings. The "blocked by" section runs to the next heading of the same or a higher level.
+3. Edges: in that section, match `\[[^\]]*\]\((\./)?(\d{2,3})-[^)]*\.md\)`, `#?(\d{2,3})(?:-[a-z0-9-]+)?\b`, and slugs that equal a sibling's `<NN>-<slug>`. Ignore the word "none". Count each edge once.
+4. Cycles: depth-first search with colours. Report each cycle once, as its ticket ids in order.
+5. Derived states as in §4.4. The frontier is the `ready` tickets, sorted by feature, then number.
+6. Phase 1 starts by capturing one real `/to-tickets` output into `tests/fixtures/tickets/real/`. If it differs from steps 1–3, update this section and say so in PROGRESS.
+
+### 6.2 Git environment and run clones
+
+Every git call goes through `gitx` with this environment:
+- `GIT_TERMINAL_PROMPT=0`
+- `GIT_LFS_SKIP_SMUDGE=1`
+- `LC_ALL=C`
+- `GIT_CONFIG_NOSYSTEM=1`
+- `-c core.hooksPath=/dev/null`, on every command that could run hooks (clone, checkout, commit, merge-related)
+
+Dispatch, under the state-root lock:
+1. Check AC2.2's refusals. Then compute `k` (one more than the highest attempt recorded for the ticket) and the run id.
+2. Create the run directory and the marker, and write `run.json` in state `preparing`.
+3. If the integration branch doesn't exist, run `update-ref <int> <base-sha> ""`. The empty old value makes git create the ref only if it's missing, so this fails if something else created it first.
+4. `git clone --local --no-checkout <repo> <run>/ws`. Then, in the clone:
+   - `git checkout -q -b <prefix>/<run-id> <int-head-sha>`
+   - `git remote set-url --push origin DISABLED`
+   - set `user.name` and `user.email` to the main repo's effective values, or to `Chargehand Worker` and `chargehand@localhost` if those are unset
+5. Write `brief.md`, `schema.json` and `note.md` or `feedback.md` if given. Release the lock, start the supervisor, record its PID, and print the run id.
+
+Fetch back, in the supervisor after the worker exits. If `rev-list --count <base>..<branch>` in the clone is above 0, run this in the main repo:
+
+```bash
+git fetch --no-tags --no-write-fetch-head <ws> +refs/heads/<branch>:refs/chargehand/runs/<run-id>
+```
+
+`clean` removes `ws/` and `merged/` (and with `--purge`, the whole run directory) only when the path is under the state root and the marker's content matches the run id. It never runs `git worktree prune` or `git gc`.
+
+### 6.3 Supervision and classification
+
+`_supervise <run-id>` does the following:
+1. Mark the run `running`.
+2. Run the `[setup] commands` in the clone inside the sandbox. A failure ends the run `failed` with reason `setup_failed`.
+3. Start the worker through `proc.run_streaming` and record `worker_pgid`.
+4. Stream stdout lines to `events.ndjson` and stderr lines to `stderr.log`. Any line on either stream resets the stall timer. Read with `selectors`, line-buffered, in text mode with `errors="replace"`.
+5. Watchdog: the stall and hard timeouts of AC3.3. `cancel` writes `cancel.request` in the run directory. The supervisor checks for it every second and then kills the group the same way.
+6. When the worker has exited, fetch back (§6.2, AC3.5) whatever the outcome, then classify.
+
+Classification takes the first rule that matches:
+1. A cancel request was handled: `canceled`.
+2. The watchdog killed the group: `stall` or `timeout`.
+3. `auth_patterns` match stderr or the result's `error`: `auth`.
+4. `quota_patterns` match stderr or the result's `error`: `quota`.
+5. No `result` event or envelope, or exit code not 0: `worker_error`.
+6. The result status is `WAITING`: `permission_denied`. Any other status except `SUCCESS`: `worker_error`.
+7. `soft_deny_patterns` match stderr: `permission_denied`.
+8. `structured_output` is missing or fails the minimal validator: `worker_error` with detail `bad_result`. The validator checks type, required, enum, array item type and maxLength, which is all `schema.json` uses.
+9. `structured_output.status` is `blocked` or `partial`: `blocked`.
+10. Otherwise the run is done and moves to `gating`.
+
+Usage comes from the result's `usage` object when present. The outcome, reason and a one-line detail go into `run.json`.
+
+Generated feedback: when a run ends `blocked`, `stall`, `timeout`, `worker_error`, `permission_denied` or `gate_failed`, the supervisor writes `feedback.md`. It holds the reason, the worker's `blocked_reason` and `open_questions` if any, and the tail of each failing gate's evidence, at most 60 lines in total. The ticket's next brief picks it up (AC5.6), so the lead only adds a note when it knows something the worker doesn't.
+
+### 6.4 The `agy` adapter
+
+argv (with `prompt_via = "argv"`):
+
+```text
+<agy abs path> -p <brief text> --output-format stream-json --json-schema <run>/schema.json
+  --print-timeout <hard_timeout minus 2 minutes, at least 1 minute>
+  [--model <model>] [--effort <effort>] [--dangerously-skip-permissions]   (the last only in bwrap mode)
+  <extra_args...>
+```
+
+`prompt_via = "stream"` uses whatever input form Phase 0 records in docs/SPIKE.md: `--input-format stream-json`, one input event, then stdin closed.
+
+stdin is `/dev/null` (`devnull`), or the slave end of a fresh pseudo-terminal (`pty`). In `pty` mode stdout and stderr stay pipes, and the master end is closed after the process exits.
+
+The worker's environment is built from scratch:
+- `HOME` (the real path; in bwrap it's a tmpfs with binds) and `USER` and `LOGNAME`
+- `TERM=dumb`, `NO_COLOR=1`, `GIT_TERMINAL_PROMPT=0`, `CHARGEHAND_RUN_ID=<run-id>`
+- each variable named in `[sandbox] env_allow` that's set
+- in `api_key` mode only, the variable named by `api_key_env`
+
+Nothing else is passed.
+
+The adapter resolves `agy` with `shutil.which`, then `os.path.realpath`. The sandbox ro-binds the link's directory, the target's directory, and any install directories recorded in docs/SPIKE.md. In tests, `binary` is `<python> tests/fake_agy.py`. The bwrap tests add the Chargehand checkout (its `.venv` and `tests/`) to `ro_paths`, because `--tmpfs $HOME` would hide them.
+
+### 6.5 Sandbox
+
+`scoped` mode: no prefix. The worker runs as the user, without `--dangerously-skip-permissions`, so `agy`'s own permission rules apply. Soft-denied actions surface as `permission_denied`. `doctor` prints the `permissions.allow` rules from docs/SPIKE.md that the human may add. Chargehand never edits `agy`'s settings. Verify and setup commands run unsandboxed in this mode, and `doctor` warns about it.
+
+`bwrap` mode prefix, in this order (later binds cover earlier ones):
+
+```text
+bwrap --die-with-parent --unshare-pid --new-session
+  --ro-bind / /
+  --dev /dev --proc /proc --tmpfs /tmp
+  --tmpfs $HOME
+  --ro-bind <p> <p>            for each existing [sandbox] ro_paths entry, and the directory holding agy
+  --bind <p> <p>               for each existing [sandbox] rw_paths entry
+  --bind <agy_state_dir> <agy_state_dir>    (worker only; never for setup or verify)
+  --bind <run>/ws <run>/ws     (or <run>/merged for verify_merged)
+  --chdir <workdir>
+```
+
+Paths that don't exist are skipped, and `doctor` lists them. When the main repo or the state root sits outside `$HOME`, the read-only bind of `/` exposes it read-only. That's acceptable: nothing there is secret, and nothing can write to it.
+
+Probe: run `true` and then `sh -c 'test ! -e "$HOME/.ssh" && touch <ws-or-tmp>/probe'` under the prefix. Both must succeed.
+
+The worker, the `[setup] commands`, the `verify` and `extra` gates, and `verify_merged` all run inside the sandbox. Only gitleaks and git plumbing run outside it, because they read and never execute repository code.
+
+### 6.6 Gates
+
+All gates compare `<base_sha>..HEAD` in the clone.
+1. **commits:** `rev-list --count` is 1 or more, and `status --porcelain` is empty. Ignored files don't count.
+2. **scope:** read `diff --numstat -M` and `diff --name-status -M`. Match paths against `forbidden_paths` with a glob matcher. `**` matches across directories, and `*` and `?` stay within a path segment; implement it with a regex translator. Lockfiles count toward files but not toward lines. Binary files count as 0 lines.
+3. **tests_not_weakened:**
+   - fail on a `D` status for a `test_paths` file;
+   - fail on an `R` status from a `test_paths` file to a path outside them;
+   - warn on removed lines in `diff -U0` that match `test_patterns`, listing each one.
+4. **secrets:** run `gitleaks git --log-opts="<base>..<head>" --report-format json --report-path <run>/gates/gitleaks.json --redact --no-banner --exit-code 7 <ws>`.
+   - 0 means pass, 7 means fail with the report's findings (rule and file, never the secret), and anything else means fail with an error.
+   - Older gitleaks without `git` uses `gitleaks detect --source <ws> --log-opts ...`.
+5. **verify:** each command runs as `sh -c <command>` in the sandbox (without the agy state dir), with its timeout. Keep the last 200 lines of output.
+6. **extra:** same as verify, after placeholder substitution.
+
+`gates.json` is `{"overall": "pass"|"fail", "gates": [{"name", "result", "detail", "evidence_path"}]}`.
+
+### 6.7 Review and integration
+
+`accept <run>`, under the lock:
+1. Check AC5.2. To find checked-out branches, parse `git worktree list --porcelain` for `branch refs/heads/<int>`.
+2. `old = rev-parse <int>`.
+3. `git merge-tree --write-tree --name-only --messages <old> <run_ref>`. Exit 0 gives the tree. Exit 1 is a conflict: set state `conflict`, write feedback naming the paths ("rebase your change onto the latest integration head; conflicts in: ..."), print the paths, and exit 5. Any other code is a runtime error.
+4. `new = commit-tree <tree> -p <old> -p <run_ref>` with the message `Merge <ticket> (<run-id>)`, a blank line, then `Ticket: <ticket>`, `Chargehand-Run: <run-id>` and `Reviewed-by: <reviewer>`.
+5. If `verify_merged` is set:
+   - `update-ref refs/chargehand/verify/<run-id> <new>`;
+   - clone into `<run>/merged`, `checkout --detach <new>`;
+   - run setup, then verify, in the sandbox;
+   - delete the ref and the directory in a `finally`.
+   On failure, set `changes_requested` with the output tail as feedback, and exit 4.
+6. `update-ref refs/heads/<int> <new> <old>`. If the compare-and-swap fails because the branch moved, recompute from step 2 once; if it fails again, error.
+7. Set state `integrated` and `integrated_sha`. Print the new head and `git log --oneline <base>..<int> | head -20`.
+
+Attempt counting: the ticket's runs in any final state except `quota`, `auth`, `canceled` and `supervisor_lost`. `dispatch` refuses when the count reaches `max_attempts`. The next brief includes the newest `feedback.md` among the ticket's runs.
+
+### 6.8 Cooldown and usage
+- Cooldown: on a `quota` outcome, `step = previous step + 1` (starting at 0), and `until = now + min(5 * 2**step, 60)` minutes. A run reaching `review` deletes `cooldown.json`.
+- Usage: sum `usage` fields grouped by the UTC date of `ended_at`. Cost is `input_tokens / 1e6 * input_per_mtok + output_tokens / 1e6 * output_per_mtok`, and it's shown only if either price is above 0.
+
+## 7. Security and compliance rules
+- Workers run only the unmodified `agy` binary (ADR 0001). Chargehand never opens files in the agy state directory. It only bind-mounts that directory in place.
+- One login per machine user. No feature, setting or doc may switch or rotate accounts.
+- The worker environment is rebuilt from scratch (§6.4). Sandbox mode hides `$HOME` (§6.5).
+- Repository code from a worker (setup, verify, extra, merged verify) runs only inside the sandbox in `bwrap` mode.
+- No push code path exists. Clones have push URL `DISABLED`.
+- Logs and gate evidence never contain secrets: gitleaks runs with `--redact`, and Chargehand doesn't print environment variables.
+- Prompt injection: tickets, repo files and web pages the worker reads may contain instructions. Defences are structural (sandbox, gates, a review by a separate context, no push) rather than textual.
+
+## 8. Stack and repository layout
+
+### 8.1 Stack (versions checked Dec 2, 2026)
+- Python 3.12 or later, standard library only at runtime. The package uses `tomllib`, `selectors`, `pty`, `fcntl`, `subprocess` and `json`.
+- Dev: pytest 9.2, ruff 0.17. The project is managed with uv (0.11 or later), with a hatchling build backend.
+- External tools, not bundled: `agy`, `git` 2.38 or later, `bwrap`, `gitleaks` 8.19 or later.
+- CI: GitHub Actions with `actions/checkout@v7` and `astral-sh/setup-uv@v7`.
+
+### 8.2 Layout
+
+```text
+pyproject.toml  Makefile  README.md  LICENSE  CHANGELOG.md  CONTRIBUTING.md
+src/chargehand/...            §5
+tests/
+  conftest.py  support.py  fake_agy.py
+  fixtures/tickets/{basic,cycle,real}/...
+  fixtures/toyrepo/           §12
+  test_*.py                   one file per module or feature
+  live/test_live_smoke.py     marked live
+plugin/                       §10
+.claude-plugin/marketplace.json
+docs/  SPEC.md PLAN.md PROGRESS.md RESEARCH.md SPIKE.md adr/
+spike/                        Phase 0 probe scripts (output in spike/out/, ignored)
+```
+
+### 8.3 `pyproject.toml`
+
+```toml
+[project]
+name = "chargehand"
+version = "0.1.0"
+description = "Run Antigravity CLI workers under a Claude Code lead, with sandboxing, gates and review"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = []
+
+[project.scripts]
+chargehand = "chargehand.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/chargehand"]
+
+[dependency-groups]
+dev = ["pytest>=9.2", "ruff>=0.17"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "live: needs an authenticated agy and spends quota; run with CHARGEHAND_LIVE=1",
+  "bwrap: needs a working bubblewrap",
+  "gitleaks: needs gitleaks on PATH",
+]
+addopts = "-m 'not live'"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "S", "PTH", "RUF"]
+ignore = ["S603", "S607"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S108"]
+```
+
+### 8.4 `Makefile`
+
+```make
+.PHONY: check fmt test live
+check:
+	uv run ruff format --check .
+	uv run ruff check .
+	uv run pytest -q
+fmt:
+	uv run ruff format .
+	uv run ruff check --fix .
+test:
+	uv run pytest -q
+live:
+	CHARGEHAND_LIVE=1 uv run pytest -q -m live
+```
+
+### 8.5 `.github/workflows/ci.yml`
+
+```yaml
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  ci:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - name: Tools for gate and sandbox tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap || true
+          sudo apt-get install -y gitleaks || true
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - run: uv sync --locked
+      - run: uv run ruff format --check .
+      - run: uv run ruff check .
+      - run: uv run pytest -q -rs
+```
+
+Tests marked `bwrap` or `gitleaks` skip, with a reason, when the tool is missing. `-rs` prints those reasons, and PROGRESS records which ran.
+
+## 9. Quality system
+
+### 9.1 Tests
+- **Unit:** tickets (edges, cycles, states), config (validation, durations), glob matcher, classification table, schema validator, brief rendering, cooldown arithmetic.
+- **Integration:** temporary repos built by `tests/support.py`. The fake worker is selected with `[worker] binary = "<python> tests/fake_agy.py"`; the adapter splits `binary` with `shlex`. An autouse fixture points `XDG_STATE_HOME` at a `tmp_path` directory, so no test writes to the real state root.
+- **Fixtures:**
+  - `no_orphans` snapshots the process table (by session id) and fails if any process started by the test remains;
+  - `checkout_snapshot` records AC2.3's invariants before a test and asserts them after.
+- **Names:** `test_ac<feature>_<n>_<what>`, one or more per AC. The e2e test is `test_e2e_feature_flow`.
+
+### 9.2 `tests/fake_agy.py`
+- Accepts the agy flags Chargehand passes. It reads the brief from `-p`, or from stdin in stream mode.
+- It finds the ticket id in the brief's `## Ticket <id>:` line.
+- `FAKE_AGY_PLAN` points to a JSON file mapping ticket id to a list of actions: `{"write": path, "text": ...}`, `{"append": path, "text": ...}`, `{"delete": path}`, `{"commit": message}`. Paths are relative to the cwd.
+- It emits `init`, two `step_update` events and a `result` envelope with usage.
+- If `FAKE_AGY_LOG_DIR` is set, it writes its argv and environment to `<dir>/<pid>.json`, never into the clone.
+- The worker's environment is scrubbed (AC3.1), so test configs list `FAKE_AGY_SCENARIO`, `FAKE_AGY_PLAN`, `FAKE_AGY_SECONDS` and `FAKE_AGY_LOG_DIR` in `[sandbox] env_allow`. That's the only way those variables reach the fake.
+
+`FAKE_AGY_SCENARIO` selects the behaviour:
+
+| Scenario | Behaviour |
+|---|---|
+| `ok` (default) | Apply the plan, commit, `status: done` |
+| `hang` | Start a grandchild `sleep 300`, then sleep |
+| `slow` | Emit an event every 0.2 s for `FAKE_AGY_SECONDS`, then `ok` |
+| `quota` | Result `ERROR` with error `429 RESOURCE_EXHAUSTED: quota exceeded`, exit 1 |
+| `auth` | stderr `authentication required`, exit 1, no result |
+| `softdeny` | stderr soft-deny notice (the text recorded in SPIKE), `SUCCESS`, exit 0 |
+| `waiting` | Result status `WAITING` |
+| `blocked` | `structured_output.status = "blocked"` |
+| `bad_result` | `structured_output` missing `test_result` |
+| `crash` | Exit 3 with no result |
+| `no_commit` | Apply the plan without committing |
+| `forbidden` | Also write `.github/workflows/x.yml`, then commit |
+| `delete_test` | Delete the first `tests/test_*.py`, then commit |
+| `weaken_test` | Remove one `def test_` line, then commit |
+| `secret` | Commit `config.py` with `AWS_ACCESS_KEY_ID = "<fake key>"`. Build the fake key at runtime as `"AKIA" + "Z7Q2M4K9W3H6R1T8"`, so no file in this repo contains the full pattern, and GitHub push protection and gitleaks stay quiet on Chargehand's own repo. |
+| `huge` | Commit a file with 1000 lines |
+| `push` | Try `git push origin HEAD`, record the result, then `ok` |
+| `escape` | Try writing `$HOME/chargehand-escape-canary`, record the result, then `ok` |
+
+## 10. Claude Code plugin
+
+The plugin lives in `plugin/`, and the repo root has a marketplace file pointing at it, so the human can run `/plugin marketplace add <path-or-repo>` and then `/plugin install chargehand@chargehand`. Its files are created verbatim from the handoff in the first commit. Phase 4 checks the manifest fields against the current Claude Code plugin docs and fixes any drift.
+- `plugin/.claude-plugin/plugin.json`: the manifest.
+- `plugin/skills/chargehand/SKILL.md`: the lead's procedure (`/chargehand <feature>`).
+- `plugin/agents/chargehand-reviewer.md`: a fresh-context reviewer. Its two-axis rubric (spec, then standards) is adapted from Matt Pocock's `/code-review` (MIT), with credit in the README.
+- `plugin/hooks/hooks.json` and `plugin/hooks/guard.py`: a PreToolUse guard on `Bash`, `Edit` and `Write` (AC9.1). It fails closed: if the hook input doesn't parse, the call is blocked.
+
+`claude plugin validate ./plugin` and `claude plugin validate .` (the marketplace root) are the authoritative checks. Run them in Phase 4's verification. The unit test in AC9.2 only covers what can run in CI without Claude Code.
+
+## 11. Decisions to confirm in the first session
+1. Name and repo: `chargehand`, public, MIT. Alternatives: Apache-2.0; private until Phase 5.
+2. Default sandbox: `auto`, which means bwrap where the probe passes.
+3. Default `max_parallel = 2`.
+4. Default auth: `account` (free or AI Pro), with `api_key` as the documented overflow.
+5. Branch prefix `crew` for the integration branch and run branches.
+
+## 12. End-to-end verification scenario
+
+### 12.1 Fake flow (`tests/test_e2e.py::test_e2e_feature_flow`, runs in CI)
+
+`tests/fixtures/toyrepo/` contains:
+- `calc.py` with `add`;
+- `tests/test_calc.py`;
+- `chargehand.toml` with `verify.commands = ["python -m pytest -q"]`, `sandbox.mode = "scoped"` and `gitleaks = "optional"`;
+- tickets in `.scratch/calc/issues/`: `01-add-sub.md`; `02-add-mul.md`, blocked by 01; `03-add-div.md`, blocked by 01, which must raise `ZeroDivisionError` on zero.
+
+The test copies the toy repo, then points `[worker] binary` at the fake and adds the `FAKE_AGY_*` names to `env_allow` (§9.2). The fake plan appends one function and one test per ticket. Tickets 02 and 03 both append to the end of `calc.py`.
+
+| Step | Expect |
+|---|---|
+| `frontier` | `calc/01` only |
+| `dispatch calc/01`, `wait` | state `review`, gates `pass` |
+| `review --verdict approve`, `accept` | `integrated`; the integration branch has one merge; main and the checkout are unchanged |
+| `frontier` | `calc/02`, `calc/03` |
+| dispatch both, `wait --all` | both `review` |
+| approve and accept `calc-02-a1` | `integrated` |
+| approve and accept `calc-03-a1` | exit 5, `conflict`, paths `calc.py` |
+| `frontier` | `calc/03` (attempt 2 available) |
+| `dispatch calc/03`, `wait`, approve, accept | `calc-03-a2` brief contains the conflict feedback; `integrated` |
+| final | `git log` of the integration branch shows three merges; `python -m pytest` passes on its head; `checkout_snapshot` holds; `no_orphans` holds |
+
+### 12.2 Live smoke (`tests/live/test_live_smoke.py`, Phase 4, never in CI)
+
+This copies the toy repo, sets `[worker] binary = "agy"`, and uses `max_parallel = 1` and the sandbox mode `doctor` chose. It dispatches `calc/01` only.
+- The test passes only when the run reaches `review` with gates `pass`.
+- A `quota` or `auth` outcome skips the test, with the reason. That's the environment, not the code.
+- Any other outcome fails the test.
+
+Record the duration, tokens and outcome in PROGRESS.

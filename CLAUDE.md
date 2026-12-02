@@ -1,0 +1,65 @@
+# Chargehand
+
+Chargehand is a Python CLI and a Claude Code plugin. Claude Code (the lead) uses it to run a feature's tickets through Antigravity CLI (`agy`) workers. Each run gets its own local clone outside the repo, with a sandbox, a watchdog and deterministic gates. Claude reviews each result, and accepted runs merge into an integration branch without touching the user's checkout.
+
+Docs, read by path (don't @-import them): spec `docs/SPEC.md`, phases `docs/PLAN.md`, session log `docs/PROGRESS.md`, decisions `docs/adr/`, background `docs/RESEARCH.md`, spike findings `docs/SPIKE.md` (from Phase 0).
+
+## Session protocol (every session)
+1. Read `docs/PLAN.md` and `docs/PROGRESS.md` first, then the `docs/SPEC.md` sections the current phase cites.
+2. Work only on the next unchecked phase. Never start the phase after it.
+3. Before ending: tick finished tasks in `docs/PLAN.md`, append a `docs/PROGRESS.md` entry from its template, and commit both.
+4. The `ship-phase` skill (`/ship-phase`) runs the whole loop for one phase.
+
+## Commands
+- Set up: `uv sync`
+- Run: `uv run chargehand <command>` (see SPEC §4.1)
+- Before every commit: `make check` (ruff format check, ruff lint, all non-live tests)
+- All tests: `uv run pytest -q`
+- One test: `uv run pytest -q -k ac3_3`
+- Live tests against the real `agy` (spend quota; never in CI): `CHARGEHAND_LIVE=1 uv run pytest -q -m live`
+- Format: `make fmt`
+
+## Architecture boundaries (what may import what)
+- `cli` parses arguments, prints, and maps errors to exit codes. It's the only module that writes to stdout or calls `sys.exit`.
+- `gitx` runs every git process, with the safe environment of SPEC §6.2. No other module calls git.
+- `proc` spawns every child process (workers, verify commands, probes) in its own process group, with timeouts and kill-on-cancel. No other module uses `subprocess` directly, except `gitx`.
+- `sandbox` builds the command prefix and environment for an isolation mode. It never starts processes itself.
+- `workspace` creates, fetches from and removes run clones. It imports `gitx`, `paths` and `proc`, and it never writes to the user's checkout.
+- `tickets` parses the tickets directory and derives ticket states from data it is handed (run summaries, done marks). It reads no other files, and imports nothing from Chargehand except `paths` and `errors`.
+- `supervise` drives one run: adapter → classify → fetch back → gates → state. `gates`, `classify`, `integrate`, `review`, `cooldown` and `usage` never import `cli`.
+- `state` owns `run.json` reads, writes and transitions. Every state change goes through `state.transition`.
+
+## Rules that differ from defaults
+- Runtime code uses the Python standard library only. Dev tools are `pytest` and `ruff`. Ask the human before adding any dependency.
+- Never touch the user's working tree, index, stash, hooks or config. Refs may only be written under `refs/chargehand/` and the integration branch (`refs/heads/<prefix>/integration/*`), and only with compare-and-swap `update-ref` (ADR 0002).
+- Workers run only the unmodified `agy` binary. Chargehand never reads, copies or passes on files from agy's state directory. It only bind-mounts the directory in place for the sandbox. It never calls Google endpoints itself (ADR 0001).
+- No account switching or rotation, in code, config or docs. One `agy` login per machine user.
+- Never push. Chargehand has no push code path. The plugin's guard hook blocks `git push` for the lead session.
+- Every worker process, verify command and probe gets a process group, a timeout and cleanup. Killing the leader alone isn't enough.
+- stdout carries the command's result (text, or JSON with `--json`) and nothing else. Diagnostics go to stderr.
+- Errors are typed (`ChargehandError` subclasses, each carrying an exit code). No bare `except:`. Never crash on bad ticket content: a ticket that doesn't parse gets a warning.
+
+## Testing rules
+- Every acceptance criterion in `docs/SPEC.md` has at least one test named after it (`test_ac3_3_stall_kills_whole_group`).
+- Tests use `tests/fake_agy.py` as the worker binary through `[worker] binary`. Its behaviour is chosen by `FAKE_AGY_SCENARIO` (SPEC §9.2). Tests never call the real `agy` unless they're marked `live`.
+- Tests build temporary repos in `tmp_path` with `tests/support.py`. They never touch the developer's own repos or `~/.gemini`.
+- Every test that starts a supervisor or worker must leave no process behind. The `no_orphans` fixture checks this.
+- Never weaken, skip or delete a test to make it pass. If a test is wrong, fix it in its own `test:` commit that explains why.
+
+## Git rules
+- One branch per phase, `phase-<N>-<slug>`, cut from an up-to-date main: `git switch main && git pull --ff-only`.
+- Conventional Commits, one logical change per commit, subject at most 72 characters. Use the planned messages in `docs/PLAN.md`.
+- From the first code commit on, every commit passes `make check`.
+- Never commit secrets, `.env` files, or `.claude/state/`.
+- Never force-push and never push to main. The only push to main is Phase 0's initial `gh repo create --push`.
+- One PR per phase, opened with `gh pr create`. The human merges it with a merge commit.
+
+## Known gotchas
+- `agy -p` has hung in non-TTY subprocesses on Linux (antigravity-cli issue #318, closed but reported again on 1.2.x). Phase 0 measures this on the installed version. The adapter's `stdin_mode` setting and the watchdog exist because of it.
+- In headless mode, `agy` soft-denies an action it can't get approval for: the run continues, exits 0, and prints a notice on stderr. Exit 0 doesn't mean the work happened. That's why the classifier reads stderr (SPEC §6.3).
+- `git clone --local` hardlinks object files, so a run clone is cheap and stays valid even if the main repo later runs `git gc`. If the state root is on another filesystem, git copies the objects instead: slower, still correct. Never use `--shared`, which would make clones depend on the main repo's objects.
+- `git merge-tree --write-tree` exits 1 on conflicts and prints the tree OID followed by the conflicted paths (with `--name-only`). Any other non-zero exit is an error.
+- bubblewrap: later mounts cover earlier ones. Bind `--tmpfs $HOME` before re-binding the paths workers may see. Run with `--die-with-parent --unshare-pid --new-session`.
+- The supervisor must outlive the Claude Code Bash call that started it, so spawn it with `start_new_session=True`. Phase 2 verifies this from a real Claude Code session.
+- The Stop hook blocks the end of a turn while ruff or the tests fail, and gives up after 3 tries. Only the human may create `.claude/state/allow-red` to pause it.
+- Pro plan limits: one phase per session. If usage runs low, stop at a green commit, write PROGRESS with the exact next step, and end the session.

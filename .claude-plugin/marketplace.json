@@ -1,0 +1,14 @@
+{
+  "name": "chargehand",
+  "owner": {
+    "name": "<owner-name>"
+  },
+  "description": "Chargehand: Claude Code leads a feature while Antigravity CLI workers implement its tickets",
+  "plugins": [
+    {
+      "name": "chargehand",
+      "source": "./plugin",
+      "description": "The lead's orchestration skill, a fresh-context reviewer agent and a guard hook for Chargehand"
+    }
+  ]
+}
