@@ -37,13 +37,19 @@ def sleeps_with(marker: str) -> list[int]:
 
 
 @pytest.fixture
-def sleeper():
-    """A `sleep` duration no other process uses, and no such sleep left after the test."""
-    marker = str(900_000_000 + secrets.randbelow(99_999_999))
-    yield marker
-    for pid in sleeps_with(marker):
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGKILL)
+def new_sleeper():
+    """Makes `sleep` durations no other process uses, and leaves no such sleep behind."""
+    made: list[str] = []
+
+    def make() -> str:
+        made.append(str(900_000_000 + secrets.randbelow(99_999_999)))
+        return made[-1]
+
+    yield make
+    for marker in made:
+        for pid in sleeps_with(marker):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
 
 
 def start_harness(tmp_path: Path, *args: str) -> subprocess.Popen:
@@ -65,10 +71,14 @@ def wait_until(condition, timeout: float = 15.0) -> None:
 
 
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM], ids=["SIGINT", "SIGTERM"])
-def test_interrupting_the_harness_stops_the_probe(tmp_path, sleeper, signum):
-    harness = start_harness(tmp_path, "--timeout", "600", "--", "sleep", sleeper)
+def test_interrupting_the_harness_stops_the_probe(tmp_path, new_sleeper, signum):
+    # Two group members: one works in the probe's directory, the other in /, where only
+    # killing the whole process group reaches it.
+    inside, outside = new_sleeper(), new_sleeper()
+    script = f"(cd / && exec sleep {outside}) & exec sleep {inside}"
+    harness = start_harness(tmp_path, "--timeout", "600", "--", "sh", "-c", script)
     try:
-        wait_until(lambda: sleeps_with(sleeper))
+        wait_until(lambda: sleeps_with(inside) and sleeps_with(outside))
         harness.send_signal(signum)
         _, stderr = harness.communicate(timeout=30)
     finally:
@@ -77,11 +87,13 @@ def test_interrupting_the_harness_stops_the_probe(tmp_path, sleeper, signum):
             harness.wait()
     assert harness.returncode == 128 + signum
     assert "the probe was stopped" in stderr
-    assert sleeps_with(sleeper) == []
+    assert sleeps_with(inside) == []
+    assert sleeps_with(outside) == []
     assert list(tmp_path.glob("chargehand-spike-*")) == []
 
 
-def test_a_large_stdin_feed_keeps_the_watchdog(tmp_path, sleeper):
+def test_a_large_stdin_feed_keeps_the_watchdog(tmp_path, new_sleeper):
+    sleeper = new_sleeper()
     feed = tmp_path / "feed"
     feed.write_bytes(b"x" * (1 << 20))  # far more than a pipe holds; sleep never reads it
     started = time.monotonic()
