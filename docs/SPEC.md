@@ -450,7 +450,7 @@ Rules 3 and 4 skip successful runs, so a run whose stderr merely mentions a quot
 agy's output (docs/SPIKE.md P2, P4, P6):
 - With `--output-format stream-json`, each stdout line is an event keyed by `event`: `{"event": "init", "init": {...}}`, `{"event": "step_update", "step_update": {...}}`, and last `{"event": "result", "result": {...}}`.
 - The `result` object, like the `json` envelope, has `conversation_id`, `status`, `response`, `duration_seconds`, `num_turns` and `usage`, plus `structured_output` and `json_schema` with `--json-schema`, and `error` and `finished_reason` on failures.
-- Statuses are `SUCCESS`, `ERROR`, `CANCELED`, `INTERRUPTED`, `INVALID`, `WAITING` and `RUNNING`.
+- Statuses, according to agy's headless docs, are `SUCCESS`, `ERROR`, `CANCELED`, `INTERRUPTED`, `INVALID`, `WAITING` and `RUNNING`. Phase 0 saw `SUCCESS` and `ERROR`.
 - A quota failure exits 3 and also prints `AGY_ERROR: {...}` on stderr, with `"status": "RESOURCE_EXHAUSTED"` and `"error_code": 429`.
 
 Usage comes from the result's `usage` object when present. The outcome, reason and a one-line detail go into `run.json`.
@@ -475,7 +475,7 @@ stdin is `/dev/null` (`devnull`), or the slave end of a fresh pseudo-terminal (`
 The worker's environment is built from scratch:
 - `HOME` (the real path; in bwrap it's a tmpfs with binds) and `USER` and `LOGNAME`
 - `TERM=dumb`, `NO_COLOR=1`, `GIT_TERMINAL_PROMPT=0`, `CHARGEHAND_RUN_ID=<run-id>`
-- `AGY_CLI_DISABLE_AUTO_UPDATE=true`: otherwise agy starts a self-updater that leaves the worker's process group and outlives the run (docs/SPIKE.md P1). The human updates agy with `agy update`.
+- `AGY_CLI_DISABLE_AUTO_UPDATE=true`: otherwise agy starts a self-updater that leaves the worker's process group and outlives the run (docs/SPIKE.md P1). The variable comes from agy's troubleshooting docs, and Phase 4's live run confirms it. The human updates agy with `agy update`.
 - each variable named in `[sandbox] env_allow` that's set
 - in `api_key` mode only, the variable named by `api_key_env`
 

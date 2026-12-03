@@ -34,6 +34,7 @@ GO — agy 1.5.17, probed 2026-12-03. Both GO conditions hold; P6 was cut short 
 ### P1: version, help, models, install directories
 Commands: `agy --version`, `agy --help` and `agy models`, with 30–60 s watchdogs.
 - `agy --version` printed `1.5.17` on stdout (exit 0, 0.4 s).
+- `readlink -f "$(command -v agy)"` printed `~/.local/bin/agy`, the path itself: a regular file of 278,438,600 bytes.
 - `agy --help` printed 44 lines of Go's `Usage of agy:` on **stderr** (exit 0). Flags that matter beyond the documented headless ones:
   - `--settings`: "Settings for this session only, never saved", inline JSON or a file path;
   - `--mode`: `accept-edits`, `auto` or `plan`;
@@ -46,6 +47,7 @@ Commands: `agy --version`, `agy --help` and `agy models`, with 30–60 s watchdo
 **Answer:**
 - The only install directory to bind is `~/.local/bin`, which is already in §4.2's `ro_paths`.
 - agy updates itself in a detached process unless `AGY_CLI_DISABLE_AUTO_UPDATE=true`, a setting documented on agy's troubleshooting page.
+- The spike didn't test that variable. P2–P6 ran with it and left no process behind, but agy's 15-minute update debounce could explain that as well.
 
 ### P2: one prompt, stdin `/dev/null`
 Command: `agy -p "Reply with the single word ok" --output-format json --print-timeout 2m`, with a 180 s watchdog.
@@ -156,6 +158,6 @@ From agy's docs:
    - failed results add `error` and `finished_reason`;
    - a quota failure exits 3 and also prints `AGY_ERROR: {json}` on stderr;
    - the fake worker should emit these shapes (P4, P6).
-8. **§6.4.** Set `AGY_CLI_DISABLE_AUTO_UPDATE=true` for workers, so no updater escapes the process group (P1).
+8. **§6.4.** Set `AGY_CLI_DISABLE_AUTO_UPDATE=true` for workers, so no updater escapes the process group (P1). The variable comes from agy's docs, and Phase 4's live run confirms it.
 9. **§6.5.** The session-bus exposure is a known gap for Phase 4 to close, either by exposing only what agy's sign-in needs or by recording an accepted risk (P5b).
 10. **§6.8.** agy's quota error says when the quota resets, here almost 7 days away. A cooldown capped at 60 minutes would keep dispatching into the same error, so the cooldown should run until the reported reset (P6).
