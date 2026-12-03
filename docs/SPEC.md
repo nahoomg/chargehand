@@ -475,7 +475,7 @@ stdin is `/dev/null` (`devnull`), or the slave end of a fresh pseudo-terminal (`
 The worker's environment is built from scratch:
 - `HOME` (the real path; in bwrap it's a tmpfs with binds) and `USER` and `LOGNAME`
 - `TERM=dumb`, `NO_COLOR=1`, `GIT_TERMINAL_PROMPT=0`, `CHARGEHAND_RUN_ID=<run-id>`
-- `AGY_CLI_DISABLE_AUTO_UPDATE=true`: otherwise agy starts a self-updater that leaves the worker's process group and outlives the run (docs/SPIKE.md P1). The variable comes from agy's troubleshooting docs, and Phase 4's live run confirms it. The human updates agy with `agy update`.
+- `AGY_CLI_DISABLE_AUTO_UPDATE=true`: otherwise agy starts a self-updater that leaves the worker's process group and outlives the run (docs/SPIKE.md P1). The variable comes from agy's troubleshooting docs, and Phase 4 confirms it outside agy's 15-minute update debounce. The human updates agy with `agy update`.
 - each variable named in `[sandbox] env_allow` that's set
 - in `api_key` mode only, the variable named by `api_key_env`
 

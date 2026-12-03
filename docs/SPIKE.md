@@ -158,6 +158,6 @@ From agy's docs:
    - failed results add `error` and `finished_reason`;
    - a quota failure exits 3 and also prints `AGY_ERROR: {json}` on stderr;
    - the fake worker should emit these shapes (P4, P6).
-8. **§6.4.** Set `AGY_CLI_DISABLE_AUTO_UPDATE=true` for workers, so no updater escapes the process group (P1). The variable comes from agy's docs, and Phase 4's live run confirms it.
+8. **§6.4.** Set `AGY_CLI_DISABLE_AUTO_UPDATE=true` for workers, so no updater escapes the process group (P1). The variable comes from agy's docs, and Phase 4 confirms it outside the 15-minute update debounce.
 9. **§6.5.** The session-bus exposure is a known gap for Phase 4 to close, either by exposing only what agy's sign-in needs or by recording an accepted risk (P5b).
 10. **§6.8.** agy's quota error says when the quota resets, here almost 7 days away. A cooldown capped at 60 minutes would keep dispatching into the same error, so the cooldown should run until the reported reset (P6).
