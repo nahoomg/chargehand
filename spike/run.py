@@ -11,12 +11,14 @@ command in the SPEC §6.5 bubblewrap prefix.
 
 The command runs in its own process group. When the watchdog fires, the group gets
 SIGTERM, then SIGKILL after 5 seconds. Processes left behind with a working
-directory inside the probe's directory are killed and reported too.
+directory inside the probe's directory are killed and reported too. If the harness
+itself is interrupted (Ctrl-C, SIGTERM or SIGHUP), it stops the probe's group and
+those leftovers before it exits.
 
 The command may use {ws} (the repository), {run} (its parent directory) and
 {schema} (the --schema file, copied to {run}/schema.json). Results go to
-spike/out/<probe>/. Values from this environment are never recorded, only their
-names; values given with --set are recorded.
+spike/out/<probe>/, or to <--out>/<probe>/. Values from this environment are never
+recorded, only their names; values given with --set are recorded.
 """
 
 import argparse
@@ -48,6 +50,15 @@ AGY_STATE_DIR = "~/.gemini/antigravity-cli"
 KILL_GRACE = 5.0
 EXIT_GRACE = 5.0
 GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+class Interrupted(Exception):
+    """Raised by the signal handlers, so every exit path runs the cleanup."""
+
+
+def raise_interrupted(signum: int, _frame: object) -> None:
+    raise Interrupted(signum)
 
 
 def git(ws: Path, *args: str) -> str:
@@ -185,7 +196,11 @@ def leftover_processes(run: Path) -> list[dict]:
 def run_probe(
     argv: list[str], ws: Path, env: dict[str, str], stdin_spec: str, timeout: float, out: Path
 ) -> dict:
-    """Run argv with a watchdog, stream its output to `out`, and return the facts."""
+    """Run argv with a watchdog, stream its output to `out`, and return the facts.
+
+    Whatever ends the watch early (an interruption or an error), the probe's process
+    group is stopped before the exception goes on.
+    """
     master = None
     feed = None
     if stdin_spec == "devnull":
@@ -207,14 +222,26 @@ def run_probe(
         stderr=subprocess.PIPE,
         start_new_session=True,
     )
-    pgid = proc.pid
     if master is not None:
         os.close(stdin)  # the child keeps its own copy of the pseudo-terminal's slave end
-    if feed is not None:
-        with contextlib.suppress(BrokenPipeError):
-            proc.stdin.write(feed)
-            proc.stdin.close()
+    try:
+        if feed is not None:
+            with contextlib.suppress(BrokenPipeError):
+                proc.stdin.write(feed)
+                proc.stdin.close()
+        return watch(proc, master, start, timeout, out)
+    except BaseException:
+        for signum in STOP_SIGNALS:  # a second Ctrl-C mustn't cut the cleanup short
+            signal.signal(signum, signal.SIG_IGN)
+        kill_group(proc, proc.pid)
+        raise
 
+
+def watch(
+    proc: subprocess.Popen, master: int | None, start: float, timeout: float, out: Path
+) -> dict:
+    """Stream the probe's output to `out` until it ends or the watchdog fires, then reap it."""
+    pgid = proc.pid
     sinks = {
         proc.stdout.fileno(): (out / "stdout.log").open("wb"),
         proc.stderr.fileno(): (out / "stderr.log").open("wb"),
@@ -357,6 +384,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=Path, help="files copied into the repo before its commit")
     parser.add_argument("--timeout", type=float, default=180.0, help="watchdog, in seconds")
     parser.add_argument("--keep", action="store_true", help="keep the temporary directory")
+    parser.add_argument("--out", type=Path, default=OUT, help="results go to OUT/<probe>/")
     return parser
 
 
@@ -371,7 +399,10 @@ def main(argv: list[str]) -> int:
     if args.stdin not in ("devnull", "pty") and not args.stdin.startswith("file:"):
         build_parser().error("--stdin is devnull, pty or file:PATH")
 
-    out = OUT / args.probe
+    for signum in STOP_SIGNALS:
+        signal.signal(signum, raise_interrupted)
+
+    out = args.out / args.probe
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     run = Path(tempfile.mkdtemp(prefix=f"chargehand-spike-{args.probe}-"))
@@ -411,10 +442,16 @@ def main(argv: list[str]) -> int:
         (out / "summary.json").write_text(json.dumps(facts, indent=2) + "\n")
         print(json.dumps(facts, indent=2))
     finally:
+        leftover_processes(run)  # on every exit path, so nothing outlives the harness
         if not args.keep:
             shutil.rmtree(run, ignore_errors=True)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Interrupted as stop:
+        name = signal.Signals(stop.args[0]).name
+        print(f"run.py: stopped by {name}; the probe was stopped too", file=sys.stderr)
+        sys.exit(128 + stop.args[0])
