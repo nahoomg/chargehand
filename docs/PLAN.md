@@ -246,6 +246,8 @@ Each `feat` commit includes the tests for what it adds.
 
 **Tasks**
 - [ ] `sandbox.py`: `scoped`, `bwrap` and `auto` with the probe (SPEC §6.5). Apply it to the worker, setup, verify, extra and `verify_merged`.
+- [ ] Close the session-bus gap in SPEC §6.5 (docs/SPIKE.md P5b). Either expose only what agy's sign-in needs, for example the bus socket alone or a D-Bus proxy limited to the Secret Service, and test that `systemd --user` and the SSH and gpg agent sockets are unreachable from the sandbox; or record the accepted risk in an ADR.
+- [ ] Rerun SPIKE P6 (`structured_output`) and P7 (workspace skills) once the agy quota allows, and update SPEC where they disagree with agy's docs.
 - [ ] `adapter.py`: apply the SPIKE findings (pty stdin and stream input if needed, agy install paths).
 - [ ] `doctor.py` and `chargehand doctor [--live]` (AC8.4).
 - [ ] Plugin:
