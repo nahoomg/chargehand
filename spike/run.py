@@ -35,8 +35,10 @@ import subprocess
 import sys
 import tempfile
 import termios
+import threading
 import time
 from pathlib import Path
+from typing import IO
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "spike" / "out"
@@ -226,15 +228,24 @@ def run_probe(
         os.close(stdin)  # the child keeps its own copy of the pseudo-terminal's slave end
     try:
         if feed is not None:
-            with contextlib.suppress(BrokenPipeError):
-                proc.stdin.write(feed)
-                proc.stdin.close()
+            threading.Thread(target=write_feed, args=(proc.stdin, feed), daemon=True).start()
         return watch(proc, master, start, timeout, out)
     except BaseException:
         for signum in STOP_SIGNALS:  # a second Ctrl-C mustn't cut the cleanup short
             signal.signal(signum, signal.SIG_IGN)
         kill_group(proc, proc.pid)
         raise
+
+
+def write_feed(pipe: IO[bytes], data: bytes) -> None:
+    """Write `data` to the probe's stdin and close it.
+
+    This runs in a thread, so a probe that never reads its stdin can't hold up the watchdog.
+    """
+    with contextlib.suppress(OSError):  # the probe exited or was killed first
+        pipe.write(data)
+    with contextlib.suppress(OSError):
+        pipe.close()
 
 
 def watch(

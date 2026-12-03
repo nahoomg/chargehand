@@ -5,6 +5,7 @@ not keep running, or spending quota, after the harness exits.
 """
 
 import contextlib
+import json
 import os
 import secrets
 import signal
@@ -78,3 +79,25 @@ def test_interrupting_the_harness_stops_the_probe(tmp_path, sleeper, signum):
     assert "the probe was stopped" in stderr
     assert sleeps_with(sleeper) == []
     assert list(tmp_path.glob("chargehand-spike-*")) == []
+
+
+def test_a_large_stdin_feed_keeps_the_watchdog(tmp_path, sleeper):
+    feed = tmp_path / "feed"
+    feed.write_bytes(b"x" * (1 << 20))  # far more than a pipe holds; sleep never reads it
+    started = time.monotonic()
+    harness = start_harness(
+        tmp_path, f"--stdin=file:{feed}", "--timeout", "2", "--", "sleep", sleeper
+    )
+    try:
+        harness.communicate(timeout=30)
+    finally:
+        if harness.poll() is None:
+            harness.kill()
+            harness.wait()
+    elapsed = time.monotonic() - started
+    summary = json.loads((tmp_path / "out" / "probe" / "summary.json").read_text())
+    assert harness.returncode == 0
+    assert summary["timed_out"] is True
+    assert summary["duration_s"] < 5
+    assert elapsed < 15
+    assert sleeps_with(sleeper) == []
