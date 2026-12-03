@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "summary", "files_changed", "tests_added", "test_command", "test_result"],
+  "properties": {
+    "status": {"type": "string", "enum": ["done", "blocked", "partial"]},
+    "summary": {"type": "string", "maxLength": 1500},
+    "files_changed": {"type": "array", "items": {"type": "string"}},
+    "tests_added": {"type": "array", "items": {"type": "string"}},
+    "test_command": {"type": "string"},
+    "test_result": {"type": "string", "enum": ["pass", "fail", "not_run"]},
+    "open_questions": {"type": "array", "items": {"type": "string"}},
+    "blocked_reason": {"type": "string"}
+  }
+}
