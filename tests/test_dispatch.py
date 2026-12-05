@@ -224,6 +224,22 @@ def test_dispatch_failure_leaves_no_run(toy, capsys, monkeypatch):
     assert repo.state_root.is_relative_to(paths.state_home())
 
 
+def test_dispatch_reports_a_failed_write_in_one_line(toy, capsys, monkeypatch):
+    def disk_full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(state, "write_json", disk_full)
+        assert run_cli(capsys, "--repo", toy, "dispatch", "calc/01") == (
+            1,
+            "",
+            "chargehand: No space left on device\n",
+        )
+    repo = Repo.discover(toy)
+    assert list(repo.runs_dir.iterdir()) == []
+    assert dispatch(capsys, toy, "calc/01") == "calc-01-a1"
+
+
 def test_ac2_3_user_checkout_untouched(toy, tmp_path, capsys, checkout_snapshot):
     # A busy checkout: a stash, a hook, local config, more refs, and staged, unstaged
     # and untracked changes.

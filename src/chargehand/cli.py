@@ -90,6 +90,13 @@ def run(argv: Sequence[str] | None = None) -> int:
         message = str(e).replace("\n", " ")
         print(f"chargehand: {message}", file=sys.stderr)
         return e.exit_code
+    except OSError as e:  # I/O on the state root or the files named on the command line
+        reason = e.strerror or str(e)
+        print(
+            f"chargehand: {reason}: {e.filename}" if e.filename else f"chargehand: {reason}",
+            file=sys.stderr,
+        )
+        return ChargehandError.exit_code
 
 
 def main(argv: Sequence[str] | None = None) -> NoReturn:

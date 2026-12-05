@@ -10,6 +10,7 @@ from support import copy_toyrepo, git, make_repo, run_cli, write
 
 import chargehand
 from chargehand import cli, config
+from chargehand.paths import Repo
 
 ENTRY_POINTS = {
     "script": [str(Path(sys.executable).with_name("chargehand"))],
@@ -112,3 +113,15 @@ def test_errors_are_one_line_with_their_exit_code(tmp_path, capsys):
     code, out, err = run_cli(capsys, "--repo", repo, "status")
     assert (code, out) == (1, "")
     assert err == f"chargehand: {repo / 'chargehand.toml'}: unknown key 'max_paralel' in [worker]\n"
+
+
+def test_io_errors_are_one_line_with_exit_1(tmp_path, capsys, monkeypatch):
+    toy = copy_toyrepo(tmp_path / "toy")
+    blocker = tmp_path / "a file"
+    blocker.write_text("not a directory\n")
+    monkeypatch.setenv("XDG_STATE_HOME", str(blocker))
+    assert run_cli(capsys, "--repo", toy, "mark-done", "calc/01") == (
+        1,
+        "",
+        f"chargehand: Not a directory: {Repo.discover(toy).state_root}\n",
+    )
