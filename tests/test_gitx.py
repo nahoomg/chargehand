@@ -205,3 +205,29 @@ def test_discover_outside_a_checkout_is_an_error(tmp_path):
         Repo.discover(tmp_path)
     with pytest.raises(ChargehandError, match="not a directory"):
         Repo.discover(tmp_path / "missing")
+
+
+def test_clone_checkout_and_fetch_back_never_recurse_into_submodules(repo, tmp_path):
+    upstream = make_repo(tmp_path / "upstream", {"lib.txt": "v1\n"})
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(upstream), "sub")
+    git(repo, "commit", "-q", "-m", "add sub")
+    git(repo, "config", "--global", "submodule.recurse", "true")
+    git(repo, "config", "--global", "protocol.file.allow", "always")
+    moved_on = commit(upstream, {"lib.txt": "v2\n"}, "v2")
+
+    def submodule_refs() -> str:
+        return git(repo / "sub", "for-each-ref", "--format=%(refname) %(objectname)")
+
+    before = submodule_refs()
+    ws = tmp_path / "run" / "ws"
+    ws.parent.mkdir()
+    gitx.clone_local(repo / ".git", ws)
+    gitx.checkout_new_branch(ws, "crew/calc-01-a1", gitx.rev_parse(repo, "HEAD"))
+    assert not (ws / "sub" / "lib.txt").exists()  # the submodule wasn't checked out
+    git(ws, "update-index", "--cacheinfo", f"160000,{moved_on},sub")
+    git(ws, "commit", "-q", "-m", "bump sub")
+    gitx.fetch_branch(repo, ws, "crew/calc-01-a1", "refs/chargehand/runs/calc-01-a1")
+    assert submodule_refs() == before
+    # A plain fetch would have gone to the submodule's remote and moved its refs.
+    git(repo, "fetch", "-q", str(ws), "+refs/heads/crew/calc-01-a1:refs/chargehand/runs/control")
+    assert moved_on in submodule_refs()

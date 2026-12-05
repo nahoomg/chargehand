@@ -1,7 +1,8 @@
 """Every git process Chargehand starts, with the safe environment of SPEC §6.2.
 
 No other module runs git. Refs are written only under `refs/chargehand/` and integration
-branches, and only with compare-and-swap `update-ref` (ADR 0002).
+branches, and only with compare-and-swap `update-ref` (ADR 0002). No command recurses into
+submodules, which would contact their remotes and write refs in `.git/modules/`.
 """
 
 import os
@@ -156,6 +157,7 @@ def clone_local(source: Path, dest: Path) -> None:
         "clone",
         "--local",
         "--no-checkout",
+        "--no-recurse-submodules",
         "--quiet",
         "--",
         str(source),
@@ -165,7 +167,7 @@ def clone_local(source: Path, dest: Path) -> None:
 
 
 def checkout_new_branch(ws: Path, branch: str, start: str) -> None:
-    run(ws, "checkout", "-q", "-b", branch, start, timeout=SLOW_TIMEOUT)
+    run(ws, "checkout", "-q", "--no-recurse-submodules", "-b", branch, start, timeout=SLOW_TIMEOUT)
 
 
 def set_push_url(ws: Path, remote: str, url: str) -> None:
@@ -186,6 +188,7 @@ def fetch_branch(repo: Path, source: Path, branch: str, dest_ref: str) -> None:
         "fetch",
         "--no-tags",
         "--no-write-fetch-head",
+        "--no-recurse-submodules",
         "--quiet",
         "--",
         str(source),

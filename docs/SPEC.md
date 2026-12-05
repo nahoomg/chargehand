@@ -412,8 +412,8 @@ Dispatch, under the state-root lock:
 1. Check AC2.2's refusals. Then compute `k` (one more than the highest attempt recorded for the ticket) and the run id.
 2. Create the run directory and the marker, and write `run.json` in state `preparing`.
 3. If the integration branch doesn't exist, run `update-ref <int> <base-sha> ""`. The empty old value makes git create the ref only if it's missing, so this fails if something else created it first.
-4. `git clone --local --no-checkout <repo> <run>/ws`. Then, in the clone:
-   - `git checkout -q -b <prefix>/<run-id> <int-head-sha>`
+4. `git clone --local --no-checkout --no-recurse-submodules <repo> <run>/ws`. Then, in the clone:
+   - `git checkout -q --no-recurse-submodules -b <prefix>/<run-id> <int-head-sha>`
    - `git remote set-url --push origin DISABLED`
    - set `user.name` and `user.email` to the main repo's effective values, or to `Chargehand Worker` and `chargehand@localhost` if those are unset
 5. Write `brief.md`, `schema.json`, and `note.md` if given. The brief already contains the newest feedback (§6.7), so `feedback.md` isn't copied. Release the lock, start the supervisor, record its PID, and print the run id.
@@ -421,8 +421,10 @@ Dispatch, under the state-root lock:
 Fetch back, in the supervisor after the worker exits. If `rev-list --count <base>..<branch>` in the clone is above 0, run this in the main repo:
 
 ```bash
-git fetch --no-tags --no-write-fetch-head <ws> +refs/heads/<branch>:refs/chargehand/runs/<run-id>
+git fetch --no-tags --no-write-fetch-head --no-recurse-submodules <ws> +refs/heads/<branch>:refs/chargehand/runs/<run-id>
 ```
+
+No command recurses into submodules, even when the user's config says `submodule.recurse = true`. A recursing fetch would contact each submodule's remote and write refs in the user's `.git/modules/`.
 
 `clean` removes `ws/` and `merged/` (and with `--purge`, for final runs only, the whole run directory and the run ref) only when the path is under the state root and the marker's content matches the run id. The run ref is deleted with `update-ref -d <ref> <old>`. It never runs `git worktree prune` or `git gc`.
 
