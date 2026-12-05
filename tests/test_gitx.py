@@ -1,0 +1,233 @@
+"""The safe git runner and its plumbing helpers (SPEC §6.2, ADR 0002)."""
+
+import re
+
+import pytest
+from support import commit, git, install_hook, make_repo
+
+from chargehand import gitx
+from chargehand.errors import ChargehandError, GitError
+from chargehand.paths import Repo
+
+INT = "refs/heads/crew/integration/calc"
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return make_repo(tmp_path / "repo", {"calc.py": "def add(a, b):\n    return a + b\n"})
+
+
+def test_env_drops_repository_overrides(monkeypatch):
+    monkeypatch.setenv("GIT_DIR", "/elsewhere/.git")
+    monkeypatch.setenv("GIT_INDEX_FILE", "/elsewhere/index")
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'core.hookspath'='/elsewhere'")
+    monkeypatch.setenv("GIT_NAMESPACE", "other")
+    env = gitx.env()
+    for name in ["GIT_DIR", "GIT_INDEX_FILE", "GIT_CONFIG_PARAMETERS", "GIT_NAMESPACE"]:
+        assert name not in env
+    assert env["GIT_TERMINAL_PROMPT"] == "0"
+    assert env["GIT_LFS_SKIP_SMUDGE"] == "1"
+    assert env["LC_ALL"] == "C"
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+
+
+def test_inherited_git_dir_cannot_redirect_a_command(repo, tmp_path, monkeypatch):
+    other = make_repo(tmp_path / "other", {"x.txt": "other\n"})
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    head = git(repo, "--git-dir", str(repo / ".git"), "rev-parse", "HEAD").strip()
+    assert gitx.rev_parse(repo, "HEAD") == head
+
+
+def test_every_command_disables_hooks_gc_and_maintenance(repo):
+    assert gitx.run(repo, "config", "--get", "core.hooksPath").stdout == "/dev/null\n"
+    assert gitx.run(repo, "config", "--get", "gc.auto").stdout == "0\n"
+    assert gitx.run(repo, "config", "--get", "maintenance.auto").stdout == "false\n"
+
+
+def test_update_ref_skips_the_reference_transaction_hook(repo, tmp_path):
+    marker = tmp_path / "hook-ran"
+    install_hook(repo / ".git" / "hooks", "reference-transaction", marker)
+    head = gitx.rev_parse(repo, "HEAD")
+    gitx.update_ref(repo, "refs/chargehand/runs/calc-01-a1", head, "")
+    assert not marker.exists()
+    git(repo, "update-ref", "refs/chargehand/runs/calc-01-a2", head)  # the hook does work
+    assert marker.exists()
+
+
+def test_clone_and_checkout_skip_template_hooks(repo, tmp_path):
+    # A user's init.templateDir puts hooks into every new clone.
+    marker = tmp_path / "hook-ran"
+    template = tmp_path / "template"
+    install_hook(template / "hooks", "post-checkout", marker)
+    git(repo, "config", "--global", "init.templateDir", str(template))
+    ws = tmp_path / "run" / "ws"
+    ws.parent.mkdir()
+    gitx.clone_local(repo, ws)
+    gitx.checkout_new_branch(ws, "crew/calc-01-a1", gitx.rev_parse(repo, "HEAD"))
+    assert not marker.exists()
+    git(ws, "checkout", "-q", "-b", "control")  # the hook does work
+    assert marker.exists()
+
+
+def test_update_ref_compare_and_swap(repo):
+    first = gitx.rev_parse(repo, "HEAD")
+    second = commit(repo, {"calc.py": "# changed\n"})
+    gitx.update_ref(repo, INT, first, "")
+    with pytest.raises(GitError, match="reference already exists"):
+        gitx.update_ref(repo, INT, second, "")
+    with pytest.raises(GitError, match="but expected"):
+        gitx.update_ref(repo, INT, second, second)
+    gitx.update_ref(repo, INT, second, first)
+    assert gitx.rev_parse(repo, INT) == second
+    with pytest.raises(GitError, match="but expected"):
+        gitx.delete_ref(repo, INT, first)
+    gitx.delete_ref(repo, INT, second)
+    assert gitx.rev_parse(repo, INT) is None
+
+
+@pytest.mark.parametrize(
+    "ref", ["refs/heads/main", "refs/tags/v1", "refs/heads/crew/calc-01-a1", "HEAD"]
+)
+def test_only_chargehand_refs_and_integration_branches_are_written(repo, ref):
+    head = gitx.rev_parse(repo, "HEAD")
+    with pytest.raises(ChargehandError, match="refusing to write"):
+        gitx.update_ref(repo, ref, head, "")
+    with pytest.raises(ChargehandError, match="refusing to write"):
+        gitx.delete_ref(repo, ref, head)
+    assert git(repo, "for-each-ref", "--format=%(refname)").split() == ["refs/heads/main"]
+
+
+def test_rev_parse_and_commit_of(repo):
+    head = git(repo, "rev-parse", "HEAD").strip()
+    assert gitx.rev_parse(repo, "main") == head
+    assert gitx.commit_of(repo, "main") == head
+    assert gitx.rev_parse(repo, "nosuch") is None
+    assert gitx.commit_of(repo, "--help") is None
+    git(repo, "tag", "-a", "-m", "v1", "v1")
+    assert gitx.commit_of(repo, "v1") == head
+
+
+def test_config_get_reads_the_effective_value(repo):
+    assert gitx.config_get(repo, "user.name") == "Test User"
+    assert gitx.config_get(repo, "user.signingkey") is None
+    git(repo, "config", "--local", "user.name", "Local Name")
+    assert gitx.config_get(repo, "user.name") == "Local Name"
+
+
+def test_checked_out_branches_lists_every_worktree(repo, tmp_path):
+    head = gitx.rev_parse(repo, "HEAD")
+    gitx.update_ref(repo, INT, head, "")
+    linked = tmp_path / "linked tree"
+    git(repo, "worktree", "add", "-q", str(linked), "crew/integration/calc")
+    assert gitx.checked_out_branches(repo) == {
+        "refs/heads/main": repo,
+        INT: linked,
+    }
+
+
+def test_clone_commit_and_fetch_back(repo, tmp_path):
+    base = gitx.rev_parse(repo, "HEAD")
+    ws = tmp_path / "run" / "ws"
+    ws.parent.mkdir()
+    gitx.clone_local(repo, ws)
+    gitx.checkout_new_branch(ws, "crew/calc-01-a1", base)
+    gitx.set_push_url(ws, "origin", "DISABLED")
+    assert git(ws, "remote", "get-url", "--push", "origin").strip() == "DISABLED"
+    assert gitx.count_commits(ws, base, "HEAD") == 0
+    head = commit(ws, {"calc.py": "def sub(a, b):\n    return a - b\n"}, "feat: sub")
+    assert gitx.count_commits(ws, base, "HEAD") == 1
+    gitx.fetch_branch(repo, ws, "crew/calc-01-a1", "refs/chargehand/runs/calc-01-a1")
+    assert gitx.rev_parse(repo, "refs/chargehand/runs/calc-01-a1") == head
+    assert not (repo / ".git" / "FETCH_HEAD").exists()
+    with pytest.raises(ChargehandError, match="refusing to write"):
+        gitx.fetch_branch(repo, ws, "crew/calc-01-a1", "refs/heads/main")
+
+
+def test_diff_numstat_and_name_status(repo):
+    base = commit(repo, {"old.txt": "x\n", "f.txt": "a\nb\nc\n"}, "more files")
+    git(repo, "mv", "old.txt", "new name.txt")
+    (repo / "bin.dat").write_bytes(b"\x00\x01")
+    (repo / "calc.py").unlink()
+    head = commit(repo, {"f.txt": "a\nB\nc\nd\n"}, "edit")
+    assert sorted(gitx.diff_numstat(repo, base, head), key=lambda s: s.path) == [
+        gitx.NumStat("bin.dat", None, None),
+        gitx.NumStat("calc.py", 0, 2),
+        gitx.NumStat("f.txt", 2, 1),
+        gitx.NumStat("new name.txt", 0, 0, old_path="old.txt"),
+    ]
+    assert sorted(gitx.diff_name_status(repo, base, head), key=lambda c: c.path) == [
+        gitx.Change("A", "bin.dat"),
+        gitx.Change("D", "calc.py"),
+        gitx.Change("M", "f.txt"),
+        gitx.Change("R", "new name.txt", old_path="old.txt"),
+    ]
+
+
+def test_merge_tree_clean_and_conflicting(repo):
+    commit(repo, {"f.txt": "a\nb\nc\n", "g.txt": "g\n"}, "base")
+    git(repo, "switch", "-q", "-c", "side")
+    side = commit(repo, {"f.txt": "a\nSIDE\nc\n"}, "side")
+    git(repo, "switch", "-q", "main")
+    other = commit(repo, {"g.txt": "G\n"}, "other file")
+    clean = gitx.merge_tree(repo, other, side)
+    assert clean.conflicts == ()
+    assert git(repo, "show", f"{clean.tree}:f.txt") == "a\nSIDE\nc\n"
+    assert git(repo, "show", f"{clean.tree}:g.txt") == "G\n"
+
+    ours = commit(repo, {"f.txt": "a\nMAIN\nc\n"}, "main edit")
+    conflict = gitx.merge_tree(repo, ours, side)
+    assert conflict.conflicts == ("f.txt",)
+    assert re.fullmatch(r"[0-9a-f]{40}", conflict.tree)
+    assert "CONFLICT (content): Merge conflict in f.txt" in conflict.messages
+    assert gitx.rev_parse(repo, "main") == ours  # nothing moved
+
+
+def test_git_errors_are_typed(tmp_path):
+    with pytest.raises(GitError, match=r"git rev-parse .* exited 128: fatal: not a git repository"):
+        gitx.locate(tmp_path)
+
+
+def test_discover_finds_the_toplevel_and_shared_state_root(repo, tmp_path):
+    (repo / "pkg").mkdir()
+    found = Repo.discover(repo / "pkg")
+    assert found.root == repo
+    assert found.common_dir == repo / ".git"
+    linked = tmp_path / "linked"
+    git(repo, "worktree", "add", "-q", "-b", "other", str(linked))
+    from_linked = Repo.discover(linked)
+    assert from_linked.root == linked
+    assert from_linked.state_root == found.state_root
+
+
+def test_discover_outside_a_checkout_is_an_error(tmp_path):
+    with pytest.raises(ChargehandError, match="not inside a git checkout"):
+        Repo.discover(tmp_path)
+    with pytest.raises(ChargehandError, match="not a directory"):
+        Repo.discover(tmp_path / "missing")
+
+
+def test_clone_checkout_and_fetch_back_never_recurse_into_submodules(repo, tmp_path):
+    upstream = make_repo(tmp_path / "upstream", {"lib.txt": "v1\n"})
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(upstream), "sub")
+    git(repo, "commit", "-q", "-m", "add sub")
+    git(repo, "config", "--global", "submodule.recurse", "true")
+    git(repo, "config", "--global", "protocol.file.allow", "always")
+    moved_on = commit(upstream, {"lib.txt": "v2\n"}, "v2")
+
+    def submodule_refs() -> str:
+        return git(repo / "sub", "for-each-ref", "--format=%(refname) %(objectname)")
+
+    before = submodule_refs()
+    ws = tmp_path / "run" / "ws"
+    ws.parent.mkdir()
+    gitx.clone_local(repo / ".git", ws)
+    gitx.checkout_new_branch(ws, "crew/calc-01-a1", gitx.rev_parse(repo, "HEAD"))
+    assert not (ws / "sub" / "lib.txt").exists()  # the submodule wasn't checked out
+    git(ws, "update-index", "--cacheinfo", f"160000,{moved_on},sub")
+    git(ws, "commit", "-q", "-m", "bump sub")
+    gitx.fetch_branch(repo, ws, "crew/calc-01-a1", "refs/chargehand/runs/calc-01-a1")
+    assert submodule_refs() == before
+    # A plain fetch would have gone to the submodule's remote and moved its refs.
+    git(repo, "fetch", "-q", str(ws), "+refs/heads/crew/calc-01-a1:refs/chargehand/runs/control")
+    assert moved_on in submodule_refs()
