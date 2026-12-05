@@ -1,0 +1,280 @@
+"""Every git process Chargehand starts, with the safe environment of SPEC §6.2.
+
+No other module runs git. Refs are written only under `refs/chargehand/` and integration
+branches, and only with compare-and-swap `update-ref` (ADR 0002).
+"""
+
+import os
+import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+from chargehand.errors import ChargehandError, GitError
+
+# `git rev-parse --local-env-vars`, plus GIT_NAMESPACE. Inherited from the caller, they
+# would point git at another repository, index or ref namespace, or inject config.
+_DROPPED_ENV = frozenset(
+    {
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_GRAFT_FILE",
+        "GIT_INDEX_FILE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_PREFIX",
+        "GIT_SHALLOW_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_NAMESPACE",
+    }
+)
+
+SAFE_ENV = {
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_LFS_SKIP_SMUDGE": "1",
+    "LC_ALL": "C",
+    "GIT_CONFIG_NOSYSTEM": "1",
+}
+
+# On every command, so no hook runs (including the reference-transaction hook of update-ref
+# and fetch) and git never starts gc or maintenance in the main repo.
+SAFE_CONFIG = ("-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false")
+
+TIMEOUT = 120  # seconds, for plumbing
+SLOW_TIMEOUT = 900  # seconds, for clone, checkout and fetch on a large repository
+
+_WRITABLE_REF = re.compile(r"refs/chargehand/\S+|refs/heads/\S+/integration/[a-z0-9][a-z0-9-]*")
+
+
+def env() -> dict[str, str]:
+    """The caller's environment without the variables above, plus SAFE_ENV."""
+    safe = {name: value for name, value in os.environ.items() if name not in _DROPPED_ENV}
+    safe.update(SAFE_ENV)
+    return safe
+
+
+def run(
+    cwd: Path, *args: str, ok: tuple[int, ...] = (0,), timeout: float = TIMEOUT
+) -> subprocess.CompletedProcess[str]:
+    """Run `git <args>` in `cwd`. An exit code outside `ok` raises GitError."""
+    argv = ["git", *SAFE_CONFIG, *args]
+    try:
+        result = subprocess.run(
+            argv,
+            cwd=cwd,
+            env=env(),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as e:
+        stderr = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else ""
+        raise GitError(list(args), None, stderr) from None
+    except OSError as e:
+        raise GitError(list(args), None, str(e)) from None
+    if result.returncode not in ok:
+        raise GitError(list(args), result.returncode, result.stderr)
+    return result
+
+
+def locate(path: Path) -> tuple[Path, Path]:
+    """The top level of the checkout holding `path`, and the absolute git common directory."""
+    out = run(
+        path, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"
+    ).stdout
+    toplevel, common_dir = out.splitlines()[:2]
+    return Path(toplevel), Path(common_dir)
+
+
+def rev_parse(repo: Path, rev: str) -> str | None:
+    """The object id `rev` names, or None when it names nothing. `rev` may be any revision."""
+    result = run(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", rev, ok=(0, 1))
+    return result.stdout.strip() or None
+
+
+def commit_of(repo: Path, rev: str) -> str | None:
+    """The commit `rev` names (tags peeled), or None when it names no commit."""
+    return rev_parse(repo, f"{rev}^{{commit}}")
+
+
+def _check_writable(ref: str) -> None:
+    if not _WRITABLE_REF.fullmatch(ref):
+        raise ChargehandError(
+            f"refusing to write {ref}: Chargehand writes only refs/chargehand/ "
+            "and integration branches"
+        )
+
+
+def update_ref(repo: Path, ref: str, new: str, old: str) -> None:
+    """Point `ref` at `new` only while it still holds `old`. With `old` "", it must not exist."""
+    _check_writable(ref)
+    run(repo, "update-ref", "--no-deref", "-m", "chargehand", ref, new, old)
+
+
+def delete_ref(repo: Path, ref: str, old: str) -> None:
+    """Delete `ref` only while it still holds `old`."""
+    _check_writable(ref)
+    if not old:
+        raise ChargehandError(f"refusing to delete {ref} without its old value")
+    run(repo, "update-ref", "--no-deref", "-d", ref, old)
+
+
+def config_get(repo: Path, key: str) -> str | None:
+    """The effective value of `key` (local, then global config), or None when it's unset."""
+    result = run(repo, "config", "--get", key, ok=(0, 1))
+    return result.stdout.rstrip("\n") if result.returncode == 0 else None
+
+
+def config_set_local(repo: Path, key: str, value: str) -> None:
+    run(repo, "config", "--local", key, value)
+
+
+def checked_out_branches(repo: Path) -> dict[str, Path]:
+    """Each branch ref checked out in a worktree of the repository, with that worktree's path."""
+    branches = {}
+    for record in run(repo, "worktree", "list", "--porcelain", "-z").stdout.split("\0\0"):
+        fields = dict(field.split(" ", 1) for field in record.split("\0") if " " in field)
+        if "branch" in fields and "worktree" in fields:
+            branches[fields["branch"]] = Path(fields["worktree"])
+    return branches
+
+
+def clone_local(source: Path, dest: Path) -> None:
+    """`git clone --local --no-checkout`: hardlinked objects, independent of the source later."""
+    run(
+        dest.parent,
+        "clone",
+        "--local",
+        "--no-checkout",
+        "--quiet",
+        "--",
+        str(source),
+        str(dest),
+        timeout=SLOW_TIMEOUT,
+    )
+
+
+def checkout_new_branch(ws: Path, branch: str, start: str) -> None:
+    run(ws, "checkout", "-q", "-b", branch, start, timeout=SLOW_TIMEOUT)
+
+
+def set_push_url(ws: Path, remote: str, url: str) -> None:
+    run(ws, "remote", "set-url", "--push", remote, url)
+
+
+def count_commits(repo: Path, base: str, head: str) -> int:
+    """How many commits `head` has beyond `base`."""
+    return int(run(repo, "rev-list", "--count", f"{base}..{head}").stdout.strip())
+
+
+def fetch_branch(repo: Path, source: Path, branch: str, dest_ref: str) -> None:
+    """Copy `branch` of the repository at `source` into `dest_ref` of `repo`."""
+    _check_writable(dest_ref)
+    refspec = f"+refs/heads/{branch}:{dest_ref}"
+    run(
+        repo,
+        "fetch",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--quiet",
+        "--",
+        str(source),
+        refspec,
+        timeout=SLOW_TIMEOUT,
+    )
+
+
+@dataclass(frozen=True)
+class NumStat:
+    path: str
+    added: int | None  # None for a binary file
+    removed: int | None
+    old_path: str | None = None  # set for a rename or copy
+
+
+def diff_numstat(repo: Path, base: str, head: str) -> list[NumStat]:
+    """`git diff --numstat -M base head`, one entry per changed path."""
+    fields = run(repo, "diff", "--numstat", "-z", "-M", base, head, "--").stdout.split("\0")
+    stats, i = [], 0
+    while i < len(fields) and fields[i]:
+        added, removed, path = fields[i].split("\t", 2)
+        old_path = None
+        if not path:  # a rename: the old and new paths follow as their own fields
+            old_path, path = fields[i + 1], fields[i + 2]
+            i += 2
+        stats.append(
+            NumStat(
+                path,
+                None if added == "-" else int(added),
+                None if removed == "-" else int(removed),
+                old_path,
+            )
+        )
+        i += 1
+    return stats
+
+
+@dataclass(frozen=True)
+class Change:
+    status: str  # one letter: A, C, D, M, R, T, U or X
+    path: str
+    old_path: str | None = None  # set for R and C
+
+
+def diff_name_status(repo: Path, base: str, head: str) -> list[Change]:
+    """`git diff --name-status -M base head`, one entry per changed path."""
+    fields = run(repo, "diff", "--name-status", "-z", "-M", base, head, "--").stdout.split("\0")
+    changes, i = [], 0
+    while i < len(fields) and fields[i]:
+        status = fields[i][0]
+        if status in "RC":
+            changes.append(Change(status, fields[i + 2], fields[i + 1]))
+            i += 3
+        else:
+            changes.append(Change(status, fields[i + 1]))
+            i += 2
+    return changes
+
+
+@dataclass(frozen=True)
+class MergeResult:
+    tree: str
+    conflicts: tuple[str, ...]  # conflicted paths; empty when the merge is clean
+    messages: tuple[str, ...]  # git's informational messages
+
+
+def merge_tree(repo: Path, ours: str, theirs: str) -> MergeResult:
+    """`git merge-tree --write-tree --name-only --messages`. Exit 1 means conflicts (SPEC §6.7)."""
+    result = run(
+        repo,
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--messages",
+        "-z",
+        ours,
+        theirs,
+        ok=(0, 1),
+    )
+    fields = result.stdout.split("\0")
+    end = fields.index("", 1)
+    conflicts = tuple(fields[1:end])
+    messages, i = [], end + 1
+    # Each message is: a path count, that many paths, a conflict type, then the text.
+    while i < len(fields) and fields[i].isdigit():
+        i += 1 + int(fields[i])
+        messages.append(fields[i + 1].rstrip("\n"))
+        i += 2
+    if result.returncode == 1 and not conflicts:
+        raise GitError(["merge-tree", ours, theirs], 1, "conflict reported without paths")
+    return MergeResult(fields[0], conflicts, tuple(messages))

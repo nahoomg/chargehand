@@ -9,6 +9,9 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from chargehand import gitx
+from chargehand.errors import ChargehandError, GitError
+
 MARKER = ".chargehand-run"
 RUN_JSON = "run.json"
 BRIEF = "brief.md"
@@ -53,6 +56,17 @@ class Repo:
     @classmethod
     def at(cls, root: Path, common_dir: Path) -> "Repo":
         return cls(root, common_dir, state_home() / "chargehand" / repo_key(common_dir))
+
+    @classmethod
+    def discover(cls, path: Path) -> "Repo":
+        """The repository whose checkout holds `path` (SPEC §4.1 `--repo`)."""
+        if not path.is_dir():
+            raise ChargehandError(f"not a directory: {path}")
+        try:
+            toplevel, common_dir = gitx.locate(path)
+        except GitError as e:
+            raise ChargehandError(f"not inside a git checkout: {path} ({e})") from None
+        return cls.at(toplevel, common_dir.resolve())
 
     @property
     def runs_dir(self) -> Path:
