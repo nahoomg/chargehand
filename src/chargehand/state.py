@@ -7,6 +7,7 @@ import contextlib
 import fcntl
 import json
 import os
+import shutil
 import tempfile
 import time
 from collections.abc import Iterator
@@ -124,7 +125,11 @@ def write_json(path: Path, data: object) -> None:
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
-    dir_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    _fsync_dir(path.parent)
+
+
+def _fsync_dir(path: Path) -> None:
+    dir_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(dir_fd)
     finally:
@@ -143,8 +148,8 @@ def read_run(run_dir: Path) -> Run:
 def load_runs(repo: Repo) -> tuple[list[Run], list[str]]:
     """Every run under the state root, newest first, and a warning for each broken record.
 
-    Directories without a matching marker aren't runs. A run whose `run.json` doesn't exist
-    yet (dispatch writes it right after the marker) is skipped without a warning.
+    Directories without a matching marker aren't runs. `create_run` makes a run directory
+    complete or not at all, so a marked one without `run.json` gets a warning.
     """
     if not repo.runs_dir.is_dir():
         return [], []
@@ -153,6 +158,7 @@ def load_runs(repo: Repo) -> tuple[list[Run], list[str]]:
         if not repo.is_run_dir(run_dir, run_dir.name):
             continue
         if not (run_dir / paths.RUN_JSON).exists():
+            warnings.append(f"skipped run {run_dir.name}: run.json is missing")
             continue
         try:
             run = read_run(run_dir)
@@ -168,17 +174,26 @@ def load_runs(repo: Repo) -> tuple[list[Run], list[str]]:
 
 
 def create_run(repo: Repo, run: Run) -> Path:
-    """Make the run's directory, its marker and its `run.json`. The caller holds the lock."""
+    """Make the run's directory with its marker and `run.json`. The caller holds the lock.
+
+    Both files are written in a staging directory that is then renamed into place, so
+    `runs/<run-id>` either exists complete or not at all, even if the write fails.
+    """
     if run.state != "preparing":
         raise StateError(f"{run.run_id}: a new run starts in preparing, not {run.state}")
     run_dir = repo.run_dir(run.run_id)
     repo.runs_dir.mkdir(parents=True, exist_ok=True)
+    if run_dir.exists() or run_dir.is_symlink():
+        raise StateError(f"{run_dir} already exists")
+    staging = Path(tempfile.mkdtemp(prefix=f".{run.run_id}.", dir=repo.runs_dir))
     try:
-        run_dir.mkdir(mode=0o700)
-    except FileExistsError:
-        raise StateError(f"{run_dir} already exists") from None
-    paths.write_marker(run_dir, run.run_id)
-    write_json(run_dir / paths.RUN_JSON, run.to_json())
+        paths.write_marker(staging, run.run_id)
+        write_json(staging / paths.RUN_JSON, run.to_json())
+        staging.rename(run_dir)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    _fsync_dir(repo.runs_dir)
     return run_dir
 
 

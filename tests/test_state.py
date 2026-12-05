@@ -114,6 +114,18 @@ def test_writes_are_atomic(repo, monkeypatch):
     assert sorted(p.name for p in run_dir.iterdir()) == [paths.MARKER, paths.RUN_JSON]
 
 
+def test_create_run_leaves_nothing_when_a_write_fails(repo, monkeypatch):
+    def fail(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(state, "write_json", fail)
+        with state.locked(repo), pytest.raises(OSError, match="No space left"):
+            state.create_run(repo, new_run())
+    assert list(repo.runs_dir.iterdir()) == []
+    assert state.read_run(make_run(repo)).run_id == RUN_ID
+
+
 def test_create_run_is_exclusive_and_starts_preparing(repo):
     run_dir = make_run(repo)
     assert (run_dir / paths.MARKER).read_text() == f"{RUN_ID}\n"
@@ -135,14 +147,15 @@ def test_load_runs_newest_first_and_skips_broken_records(repo):
     renamed = make_run(repo, "calc-05-a1")
     data = json.loads((renamed / paths.RUN_JSON).read_text())
     (renamed / paths.RUN_JSON).write_text(json.dumps({**data, "run_id": "calc-06-a1"}))
-    (make_run(repo, "calc-07-a1") / paths.RUN_JSON).unlink()  # still being created
+    (make_run(repo, "calc-07-a1") / paths.RUN_JSON).unlink()
     (repo.runs_dir / "calc-08-a1").mkdir()  # no marker: not a run
     runs, warnings = state.load_runs(repo)
     assert [r.run_id for r in runs] == ["calc-02-a1", "web-01-a1", "calc-01-a1"]
-    assert len(warnings) == 3
+    assert len(warnings) == 4
     assert warnings[0].startswith("skipped run calc-03-a1: can't read")
     assert warnings[1].endswith("unknown keys colour")
     assert warnings[2] == "skipped run calc-05-a1: run.json names calc-06-a1"
+    assert warnings[3] == "skipped run calc-07-a1: run.json is missing"
 
 
 def test_mark_done_records_once(repo):
