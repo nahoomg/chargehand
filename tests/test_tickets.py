@@ -1,12 +1,15 @@
 """Tickets, blocking edges, cycles, derived states and the frontier (SPEC §4.4, §6.1)."""
 
+import json
+import re
 from pathlib import Path
 
 import pytest
-from support import write
+from support import copy_toyrepo, run_cli, write
 
-from chargehand import tickets
+from chargehand import state, tickets
 from chargehand.errors import NotFoundError, UsageError
+from chargehand.paths import Repo
 from chargehand.tickets import RunSummary
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "tickets"
@@ -302,3 +305,31 @@ def test_ticket_arguments(arg, feature, expected):
 def test_bad_ticket_arguments(arg, feature, message):
     with pytest.raises(UsageError, match=message):
         tickets.parse_ticket_arg(arg, feature)
+
+
+def test_ac1_5_mark_done(tmp_path, capsys):
+    toy = copy_toyrepo(tmp_path / "toy")
+    assert run_cli(capsys, "--repo", toy, "frontier") == (0, "calc/01\n", "")
+    assert run_cli(capsys, "--repo", toy, "mark-done", "calc/01") == (
+        0,
+        "calc/01 marked done\n",
+        "",
+    )
+    assert run_cli(capsys, "--repo", toy, "frontier") == (0, "calc/02\ncalc/03\n", "")
+    done = state.load_done(Repo.discover(toy))
+    assert list(done) == ["calc/01"]
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", done["calc/01"]["at"])
+    assert run_cli(capsys, "--repo", toy, "mark-done", "1", "--feature", "calc") == (
+        0,
+        "calc/01 was already marked done\n",
+        "",
+    )
+    assert run_cli(capsys, "--repo", toy, "mark-done", "calc/09") == (
+        1,
+        "",
+        "chargehand: no ticket calc/09\n",
+    )
+    code, out, _ = run_cli(capsys, "--repo", toy, "--json", "tickets")
+    assert code == 0
+    states_by_id = {t["ticket"]: t["state"] for t in json.loads(out)["tickets"]}
+    assert states_by_id == {"calc/01": "done", "calc/02": "ready", "calc/03": "ready"}

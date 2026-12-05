@@ -11,7 +11,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from chargehand import state
+from chargehand import cli, state
 
 SPEC = Path(__file__).resolve().parent.parent / "docs" / "SPEC.md"
 TOYREPO = Path(__file__).resolve().parent / "fixtures" / "toyrepo"
@@ -63,6 +63,16 @@ def make_repo(path: Path, files: dict[str, str] | None = None) -> Path:
     git(path, "init", "-q", "-b", "main")
     commit(path, files or {"README.md": "# demo\n"}, "initial")
     return path
+
+
+def run_cli(capsys, *args: object) -> tuple[int, str, str]:
+    """Run `chargehand <args>` in this process. Returns the exit code, stdout and stderr."""
+    try:
+        code = cli.run([str(arg) for arg in args])
+    except SystemExit as e:  # argparse's own usage errors
+        code = e.code
+    out, err = capsys.readouterr()
+    return code, out, err
 
 
 def copy_toyrepo(dest: Path) -> Path:

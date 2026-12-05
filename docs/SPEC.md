@@ -371,6 +371,7 @@ src/chargehand/
   tickets.py    ticket parsing, edges, cycles, derived states, frontier
   state.py      run.json model, atomic I/O, transition table, flock
   workspace.py  run clones: create, identity, push disable, fetch back, remove
+  runs.py       under the state-root lock: dispatch (§6.2) and clean (AC8.3); ticket overview
   brief.py      render brief.md and schema.json
   adapter.py    agy command line (argv, stdin, env) from config and run
   classify.py   outcome classification (§6.3), minimal schema validation
