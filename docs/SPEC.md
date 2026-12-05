@@ -29,8 +29,8 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 ### 3.2 MVP features and acceptance criteria
 
 **F1. Tickets and frontier** (§6.1)
-- **AC1.1** Parses every `<root>/<feature>/issues/<NN>-<slug>.md`. Id: `<feature>/<NN>`. Title: the first `# ` heading, or the slug with dashes turned into spaces. Body: the file verbatim. Files that don't match the name pattern are ignored, with a warning.
-- **AC1.2** Reads blocking edges from a section whose heading contains "blocked by" (any level, any case). Each `NN`, `#NN`, `NN-slug` or markdown link to a sibling file in that section is an edge. A reference to a ticket that doesn't exist gives a warning and counts as an unmet blocker.
+- **AC1.1** Parses every `<root>/<feature>/issues/<NN>-<slug>.md`. Id: `<feature>/<NN>`. Title: the first `# ` heading, without a leading number that repeats the file's number (the `/to-tickets` template writes `# 01: Title`), or the slug with dashes turned into spaces. Body: the file verbatim. Files that don't match the name pattern are ignored, with a warning.
+- **AC1.2** Reads blocking edges from a section whose heading contains "blocked by" (any level, any case), and from a `Blocked by:` label line (`**Blocked by:** 01, 02`, the `/to-tickets` local template's form). Each `NN`, `#NN`, `NN-slug` or markdown link to a sibling file in that section is an edge. A reference to a ticket that doesn't exist gives a warning and counts as an unmet blocker.
 - **AC1.3** A ticket is **ready** when all of these hold: every blocker is done; it has no active run and no run waiting in `review`; it isn't done; and it has attempts left (§6.7). "Done" means the ticket has an integrated run or a `mark-done` record.
 - **AC1.4** Dependency cycles are reported, with the ticket ids in each cycle, and tickets in a cycle are never ready.
 - **AC1.5** `chargehand mark-done <ticket>` records a ticket finished outside Chargehand, so tickets it blocks can become ready.
@@ -389,11 +389,13 @@ The supervisor is the same package, started as `python -m chargehand _supervise 
 
 ### 6.1 Tickets and frontier
 1. List `<root>/*/issues/*.md`. A name must match `^(\d{2,3})-([a-z0-9][a-z0-9-]*)\.md$`.
-2. Split each file into sections on markdown headings. The "blocked by" section runs to the next heading of the same or a higher level.
-3. Edges: in that section, match `\[[^\]]*\]\((\./)?(\d{2,3})-[^)]*\.md\)`, `(?<![\w-])#?(\d{2,3})(?:-[a-z0-9-]+)?\b`, and slugs that equal a sibling's `<NN>-<slug>`. The lookbehind keeps dates and longer numbers from becoming edges. Ignore the word "none". Count each edge once.
+2. Find the "blocked by" sections. Headings inside fenced code blocks or YAML front matter don't count.
+   - **Heading form:** split the file into sections on markdown headings. A section whose heading contains "blocked by" runs to the next heading of the same or a higher level.
+   - **Label form:** a line that starts with the label `Blocked by:` (any case; it may be bold or a list item) opens a section. The section is the rest of that line plus the lines after it, up to a blank line, a heading or the next bold label such as `**Status:**`. When nothing follows the label, the section is the next paragraph or list instead.
+3. Edges: in those sections, match `\[[^\]]*\]\((\./)?(\d{2,3})-[^)]*\.md\)`, `(?<![\w-])#?(\d{2,3})(?:-[a-z0-9-]+)?\b`, and slugs that equal a sibling's `<NN>-<slug>`. The lookbehind keeps dates and longer numbers from becoming edges. Ignore the word "none". Count each edge once.
 4. Cycles: depth-first search with colours. Report each cycle once, as its ticket ids in order.
 5. Derived states as in §4.4. The frontier is the `ready` tickets, sorted by feature, then number.
-6. Phase 1 starts by capturing one real `/to-tickets` output into `tests/fixtures/tickets/real/`. If it differs from steps 1–3, update this section and say so in PROGRESS.
+6. The `/to-tickets` local template (mattpocock/skills, checked 2026-12-05) writes the label form and `# <NN>: <title>` headings; its issue template uses the heading form. Phase 1 captures one real `/to-tickets` output into `tests/fixtures/tickets/real/`. If it differs from steps 1–3, update this section and say so in PROGRESS.
 
 ### 6.2 Git environment and run clones
 
