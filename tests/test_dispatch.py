@@ -6,7 +6,7 @@ import re
 import pytest
 from support import commit, copy_toyrepo, git, install_hook, run_cli, snapshot, write
 
-from chargehand import brief, config, gitx, state, workspace
+from chargehand import brief, config, gitx, paths, state, workspace
 from chargehand.errors import ChargehandError
 from chargehand.paths import Repo
 
@@ -210,16 +210,18 @@ def test_dispatch_failure_leaves_no_run(toy, capsys, monkeypatch):
     def broken_clone(*args, **kwargs):
         raise ChargehandError("clone failed: disk full")
 
-    monkeypatch.setattr(workspace, "create", broken_clone)
-    assert run_cli(capsys, "--repo", toy, "dispatch", "calc/01") == (
-        1,
-        "",
-        "chargehand: clone failed: disk full\n",
-    )
+    # monkeypatch.context(), not monkeypatch.undo(): undo would also drop isolated_env.
+    with monkeypatch.context() as patch:
+        patch.setattr(workspace, "create", broken_clone)
+        assert run_cli(capsys, "--repo", toy, "dispatch", "calc/01") == (
+            1,
+            "",
+            "chargehand: clone failed: disk full\n",
+        )
     repo = Repo.discover(toy)
     assert list(repo.runs_dir.iterdir()) == []
-    monkeypatch.undo()
     assert dispatch(capsys, toy, "calc/01") == "calc-01-a1"  # no attempt was spent
+    assert repo.state_root.is_relative_to(paths.state_home())
 
 
 def test_ac2_3_user_checkout_untouched(toy, tmp_path, capsys, checkout_snapshot):

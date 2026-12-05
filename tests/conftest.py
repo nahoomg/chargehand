@@ -3,6 +3,8 @@
 import pytest
 from support import snapshot
 
+from chargehand import paths
+
 # The toy repo's own tests belong to the toy repo, not to this suite.
 collect_ignore_glob = ["fixtures/*"]
 
@@ -26,6 +28,19 @@ GIT_LOCAL_VARS = (
     "GIT_COMMON_DIR",
     "GIT_NAMESPACE",
 )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def real_state_root_untouched():
+    """Fail the run if any test wrote to the developer's real state root (SPEC §9.1).
+
+    It is set up before any test's isolated_env, so it sees the real location.
+    """
+    root = paths.state_home() / "chargehand"
+    before = sorted(p.name for p in root.iterdir()) if root.is_dir() else []
+    yield
+    after = sorted(p.name for p in root.iterdir()) if root.is_dir() else []
+    assert after == before, f"a test wrote to the real state root {root}"
 
 
 @pytest.fixture(autouse=True)
