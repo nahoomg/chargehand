@@ -1,6 +1,7 @@
 """Tickets, blocking edges, cycles, derived states and the frontier (SPEC §4.4, §6.1)."""
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -249,6 +250,31 @@ def test_bad_ticket_files_warn_instead_of_failing(tmp_path):
         "tickets/calc/issues/01-a.md isn't valid UTF-8; bad bytes were replaced",
         "ignored tickets/calc/issues/02-b.md: No such file or directory",
     )
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads unreadable directories")
+@pytest.mark.parametrize(
+    ("locked", "warning"),
+    [
+        ("other/issues", "ignored tickets/other/issues: Permission denied"),
+        ("other", "ignored tickets/other/issues: Permission denied"),
+    ],
+)
+def test_unreadable_directories_warn_instead_of_failing(tmp_path, locked, warning):
+    root = tmp_path / "tickets"
+    write(root, {"ok/issues/01-a.md": "# A\n", "other/issues/01-b.md": "# B\n"})
+    (root / locked).chmod(0)
+    try:
+        board = tickets.load(root)
+        assert [t.id for t in board.tickets] == ["ok/01"]
+        assert board.warnings == (warning,)
+        assert tickets.load(root, "other").warnings == (warning,)
+        (root / locked).chmod(0o755)
+        root.chmod(0)
+        assert tickets.load(root).warnings == ("ignored tickets: Permission denied",)
+    finally:
+        root.chmod(0o755)
+        (root / locked).chmod(0o755)
 
 
 def test_bad_feature_names_are_ignored_with_a_warning(tmp_path):

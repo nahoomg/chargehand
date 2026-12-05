@@ -5,6 +5,7 @@ It reads only the tickets directory. Run summaries and done marks are handed in
 """
 
 import re
+import stat
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -106,13 +107,16 @@ def load(root: Path, feature: str | None = None) -> Board:
     if feature is not None:
         if not FEATURE.fullmatch(feature):
             raise UsageError(f"not a feature name: {feature!r}")
-        if not (root / feature / "issues").is_dir():
+        if not _is_dir(root / feature / "issues", root, warnings):
+            if warnings:
+                return Board((), (), frozenset(), tuple(warnings))
             raise NotFoundError(f"no feature {feature!r}: {root / feature / 'issues'} is missing")
         feature_dirs = [root / feature]
-    elif not root.is_dir():
-        return Board((), (), frozenset(), (f"no tickets: {root} is missing",))
+    elif not _is_dir(root, root, warnings):
+        return Board((), (), frozenset(), (*warnings, f"no tickets: {root} is missing"))
     else:
-        feature_dirs = sorted(p for p in root.iterdir() if (p / "issues").is_dir())
+        entries = _listing(root, root, warnings)
+        feature_dirs = [p for p in entries if _is_dir(p / "issues", root, warnings)]
     tickets: list[Ticket] = []
     for feature_dir in feature_dirs:
         if FEATURE.fullmatch(feature_dir.name):
@@ -190,11 +194,33 @@ def _show(root: Path, path: Path) -> str:
     return str(Path(root.name) / path.relative_to(root))
 
 
+def _is_dir(path: Path, root: Path, warnings: list[str]) -> bool:
+    """Whether `path` is a directory. A missing path is quietly not one; any other error
+    gives a warning. (`Path.is_dir` hides permission errors on some Python versions.)
+    """
+    try:
+        return stat.S_ISDIR(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as e:
+        warnings.append(f"ignored {_show(root, path)}: {e.strerror}")
+        return False
+
+
+def _listing(root: Path, directory: Path, warnings: list[str]) -> list[Path]:
+    """The entries of `directory`, sorted. One that can't be read gets a warning."""
+    try:
+        return sorted(directory.iterdir())
+    except OSError as e:
+        warnings.append(f"ignored {_show(root, directory)}: {e.strerror}")
+        return []
+
+
 def _load_feature(root: Path, feature: str, warnings: list[str]) -> list[Ticket]:
     issues = root / feature / "issues"
     by_number: dict[int, list[tuple[Path, str, str]]] = {}
-    for path in sorted(issues.iterdir()):
-        if path.suffix != ".md" or path.is_dir():
+    for path in _listing(root, issues, warnings):
+        if path.suffix != ".md" or _is_dir(path, root, warnings):
             continue
         match = _TICKET_FILE.fullmatch(path.name)
         if match:
