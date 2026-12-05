@@ -4,8 +4,27 @@ Everything here works under `tmp_path`, with the git config that the autouse
 `isolated_env` fixture sets up. Tests never touch the developer's own repos.
 """
 
+import re
 import subprocess
 from pathlib import Path
+
+SPEC = Path(__file__).resolve().parent.parent / "docs" / "SPEC.md"
+
+
+def spec_block(heading: str, lang: str) -> str:
+    """The first fenced `lang` block after `heading` in docs/SPEC.md."""
+    text = SPEC.read_text(encoding="utf-8")
+    match = re.compile(rf"^```{lang}\n(.*?)^```$", re.S | re.M).search(text, text.index(heading))
+    assert match, f"no {lang} block after {heading}"
+    return match[1]
+
+
+def spec_section(heading: str) -> str:
+    """The text of the SPEC section that starts at `heading`, up to the next heading."""
+    text = SPEC.read_text(encoding="utf-8")
+    start = text.index(heading)
+    end = re.compile(r"^#{2,3} ", re.M).search(text, start + len(heading))
+    return text[start : end.start() if end else len(text)]
 
 
 def git(repo: Path, *args: str) -> str:

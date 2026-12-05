@@ -4,19 +4,10 @@ import re
 from pathlib import Path
 
 import pytest
+from support import spec_block
 
 from chargehand import config
 from chargehand.errors import ConfigError
-
-SPEC = Path(__file__).resolve().parent.parent / "docs" / "SPEC.md"
-
-
-def spec_block(heading: str, lang: str) -> str:
-    """The first fenced `lang` block after `heading` in docs/SPEC.md."""
-    text = SPEC.read_text(encoding="utf-8")
-    match = re.compile(rf"^```{lang}\n(.*?)^```$", re.S | re.M).search(text, text.index(heading))
-    assert match, f"no {lang} block after {heading}"
-    return match[1]
 
 
 def test_template_matches_spec():
