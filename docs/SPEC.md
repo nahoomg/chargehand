@@ -394,7 +394,7 @@ The supervisor is the same package, started as `python -m chargehand _supervise 
    - **Heading form:** split the file into sections on markdown headings. A section whose heading contains "blocked by" runs to the next heading of the same or a higher level.
    - **Label form:** a line that starts with the label `Blocked by:` (any case; it may be bold or a list item) opens a section. The section is the rest of that line plus the lines after it, up to a blank line, a heading or the next bold label such as `**Status:**`. When nothing follows the label, the section is the next paragraph or list instead.
 3. Edges: in those sections, match `\[[^\]]*\]\((\./)?(\d{2,3})-[^)]*\.md\)`, `(?<![\w-])#?(\d{2,3})(?:-[a-z0-9-]+)?\b`, and slugs that equal a sibling's `<NN>-<slug>`. The lookbehind keeps dates and longer numbers from becoming edges. Ignore the word "none". Count each edge once.
-4. Cycles: depth-first search with colours. Report each cycle once, as its ticket ids in order.
+4. Cycles: depth-first search with colours. Report each cycle once, as its ticket ids in order. A ticket that can reach itself through its blockers but sits on none of the cycles the search found gets one more report, the shortest cycle through it, so every ticket in a cycle appears in a reported one.
 5. Derived states as in §4.4. The frontier is the `ready` tickets, sorted by feature, then number.
 6. The `/to-tickets` local template (mattpocock/skills, checked 2026-12-05) writes the label form and `# <NN>: <title>` headings; its issue template uses the heading form. Phase 1 captures one real `/to-tickets` output into `tests/fixtures/tickets/real/`. If it differs from steps 1–3, update this section and say so in PROGRESS.
 

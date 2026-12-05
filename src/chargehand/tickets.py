@@ -6,6 +6,7 @@ It reads only the tickets directory. Run summaries and done marks are handed in
 
 import re
 import stat
+from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -59,7 +60,7 @@ class Board:
 
     tickets: tuple[Ticket, ...]
     cycles: tuple[tuple[str, ...], ...]  # each cycle once, starting at its lowest number
-    in_cycle: frozenset[str]  # every ticket that can reach itself through its blockers
+    in_cycle: frozenset[str]  # every ticket on a reported cycle: all that can reach themselves
     warnings: tuple[str, ...]
 
     def get(self, ticket_id: str) -> Ticket | None:
@@ -127,7 +128,9 @@ def load(root: Path, feature: str | None = None) -> Board:
     order = [t.id for t in tickets]
     known = set(order)
     graph = {t.id: [b for b in t.blocked_by if b in known] for t in tickets}
-    return Board(tuple(tickets), _find_cycles(graph, order), _in_cycle(graph), tuple(warnings))
+    cycles = _find_cycles(graph, order)
+    in_cycle = frozenset(ticket_id for cycle in cycles for ticket_id in cycle)
+    return Board(tuple(tickets), cycles, in_cycle, tuple(warnings))
 
 
 def derive(
@@ -374,10 +377,22 @@ def _references(text: str) -> list[str]:
 
 
 def _find_cycles(graph: dict[str, list[str]], order: list[str]) -> tuple[tuple[str, ...], ...]:
-    """Depth-first search with colours. Each cycle found once, rotated to its lowest ticket."""
+    """Each cycle once, rotated to start at its lowest ticket (SPEC §6.1 step 4).
+
+    Depth-first search with colours finds most of them. A ticket that can reach itself but
+    sits on none of those then gets the shortest cycle through it, so every ticket in a
+    cycle appears in a reported one.
+    """
     rank = {ticket_id: i for i, ticket_id in enumerate(order)}
-    colour = dict.fromkeys(graph, 0)  # 0 unvisited, 1 on the current path, 2 finished
     cycles: list[tuple[str, ...]] = []
+
+    def report(cycle: list[str]) -> None:
+        low = min(range(len(cycle)), key=lambda k: rank[cycle[k]])
+        rotated = tuple(cycle[low:] + cycle[:low])
+        if rotated not in cycles:
+            cycles.append(rotated)
+
+    colour = dict.fromkeys(graph, 0)  # 0 unvisited, 1 on the current path, 2 finished
     for start in order:
         if colour[start]:
             continue
@@ -393,25 +408,26 @@ def _find_cycles(graph: dict[str, list[str]], order: list[str]) -> tuple[tuple[s
                 path.append(nxt)
                 pending.append(iter(graph[nxt]))
             elif colour[nxt] == 1:
-                cycle = path[path.index(nxt) :]
-                low = min(range(len(cycle)), key=lambda k: rank[cycle[k]])
-                rotated = tuple(cycle[low:] + cycle[:low])
-                if rotated not in cycles:
-                    cycles.append(rotated)
+                report(path[path.index(nxt) :])
+    for start in order:
+        if not any(start in cycle for cycle in cycles) and (cycle := _shortest_cycle(graph, start)):
+            report(cycle)
     return tuple(cycles)
 
 
-def _in_cycle(graph: dict[str, list[str]]) -> frozenset[str]:
-    """Every ticket that can reach itself through its blockers."""
-    cyclic = set()
-    for ticket_id, blockers in graph.items():
-        seen, todo = set(), list(blockers)
-        while todo:
-            other = todo.pop()
-            if other == ticket_id:
-                cyclic.add(ticket_id)
-                break
-            if other not in seen:
-                seen.add(other)
-                todo.extend(graph[other])
-    return frozenset(cyclic)
+def _shortest_cycle(graph: dict[str, list[str]], start: str) -> list[str] | None:
+    """The shortest path from `start` through its blockers back to itself, if there is one."""
+    parents: dict[str, str] = {}
+    queue = deque([start])
+    while queue:
+        node = queue.popleft()
+        for nxt in graph[node]:
+            if nxt == start:
+                cycle = [node]
+                while cycle[-1] != start:
+                    cycle.append(parents[cycle[-1]])
+                return cycle[::-1]
+            if nxt not in parents:
+                parents[nxt] = node
+                queue.append(nxt)
+    return None

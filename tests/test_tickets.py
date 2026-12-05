@@ -3,10 +3,11 @@
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 
 import pytest
-from support import copy_toyrepo, run_cli, write
+from support import copy_toyrepo, make_repo, run_cli, write
 
 from chargehand import state, tickets
 from chargehand.errors import NotFoundError, UsageError
@@ -204,12 +205,14 @@ def test_frontier_sorts_by_feature_then_number(tmp_path):
 
 def test_ac1_4_cycles_never_ready():
     board = tickets.load(FIXTURES / "cycle")
+    # The DFS finds the first three. 07 is on none of them but reaches itself through 06, 04
+    # and 05, so the shortest cycle through it is reported too.
     assert board.cycles == (
         ("loop/01", "loop/02"),
         ("loop/03",),
         ("loop/04", "loop/05", "loop/06"),
+        ("loop/04", "loop/05", "loop/07", "loop/06"),
     )
-    # 07 is on no reported cycle, but it reaches itself through 06, 04 and 05.
     assert board.in_cycle == {f"loop/0{n}" for n in range(1, 8)}
     assert set(states(board).values()) == {"blocked"}
 
@@ -221,6 +224,26 @@ def test_ac1_4_cycles_never_ready():
     assert not derived["loop/08"].in_cycle
     assert derived["loop/08"].waiting_on == ("loop/01",)
     assert tickets.frontier(derived) == []
+
+
+def test_ac1_4_cycles_reported_by_the_cli(tmp_path, capsys):
+    repo = make_repo(tmp_path / "repo")
+    shutil.copytree(FIXTURES / "cycle", repo / ".scratch")
+    expected = [
+        ["loop/01", "loop/02"],
+        ["loop/03"],
+        ["loop/04", "loop/05", "loop/06"],
+        ["loop/04", "loop/05", "loop/07", "loop/06"],
+    ]
+    warnings = [
+        f"chargehand: warning: dependency cycle: {' -> '.join([*cycle, cycle[0]])}"
+        for cycle in expected
+    ]
+    code, out, err = run_cli(capsys, "--repo", repo, "--json", "tickets")
+    assert (code, json.loads(out)["cycles"], err.splitlines()) == (0, expected, warnings)
+    assert run_cli(capsys, "--repo", repo, "frontier") == (0, "", "\n".join(warnings) + "\n")
+    code, out, _ = run_cli(capsys, "--repo", repo, "tickets")
+    assert "loop/07  blocked  G (waiting on loop/06; in a dependency cycle)" in out.splitlines()
 
 
 def test_tickets_sharing_a_number_are_skipped(tmp_path):
