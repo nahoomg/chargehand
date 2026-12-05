@@ -79,7 +79,7 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 **F8. Lead-facing commands** (§4.1)
 - **AC8.1** `wait --any --timeout T` returns as soon as any watched run leaves the active states, printing the JSON of §4.6. It exits 3 when the time runs out with none finished. `wait --all` returns when every watched run has left the active states; if the time runs out first, it exits 3 and still lists the runs that finished.
 - **AC8.2** Every `show` view truncates to `--max-lines` (default 200), ending with `[... N more lines]`.
-- **AC8.3** `clean` removes only directories under the state root that contain the run marker. It never touches active runs. Without `--purge` it keeps the metadata files. `--purge` applies only to runs in a final state, and also deletes the run ref (`refs/chargehand/runs/<run-id>`) with a compare-and-swap `update-ref -d`.
+- **AC8.3** `clean` removes only directories under the state root that contain the run marker. It never touches active runs. Without `--purge` it keeps the metadata files. `--purge` applies only to runs in a final state: it deletes everything in the run directory except the marker and `run.json`, which ticket states and attempt counts come from, and deletes the run ref (`refs/chargehand/runs/<run-id>`) with a compare-and-swap `update-ref -d`.
 - **AC8.4** `doctor` runs the checks of §4.1. It exits 0 when there are no errors, warnings allowed, and 1 otherwise. `--live` adds one tiny real `agy` prompt.
 
 **F9. Claude Code plugin** (§10)
@@ -118,7 +118,7 @@ Cut in this order: `usage` (F6.2), `verify_merged` (AC5.5, default it to false),
 | `accept <run>` | Merges into the integration branch (§6.7). |
 | `reject <run> --feedback-file P` | Sends the run back with feedback. |
 | `cancel <run>` | Stops an active run. |
-| `clean [--run R \| --finished] [--purge]` | Removes run clones (AC8.3). |
+| `clean [--run R \| --finished] [--purge]` | Removes run clones (AC8.3). Without `--run` it takes every run in a final state. |
 | `usage [--since YYYY-MM-DD]` | Token totals per day, plus cost if `[pricing]` is set. |
 | `doctor [--live]` | Checks the setup: git 2.38 or later; Python 3.12 or later; `agy` found, with its version (1.5.17 or later, from docs/SPIKE.md); `chargehand.toml` valid and verify commands set (warn if empty); sandbox mode and probe; gitleaks 8.16 or later if `required`; tickets parse; the integration branch isn't checked out; `.agents/skills/tdd/SKILL.md` present (warn). `--live` adds a real "reply ok" prompt and checks the envelope. |
 
@@ -426,7 +426,7 @@ git fetch --no-tags --no-write-fetch-head --no-recurse-submodules <ws> +refs/hea
 
 No command recurses into submodules, even when the user's config says `submodule.recurse = true`. A recursing fetch would contact each submodule's remote and write refs in the user's `.git/modules/`.
 
-`clean` removes `ws/` and `merged/` (and with `--purge`, for final runs only, the whole run directory and the run ref) only when the path is under the state root and the marker's content matches the run id. The run ref is deleted with `update-ref -d <ref> <old>`. It never runs `git worktree prune` or `git gc`.
+`clean` removes `ws/` and `merged/` (and with `--purge`, for final runs only, everything but the marker and `run.json`, plus the run ref) only when the path is under the state root and the marker's content matches the run id. `run.json` stays because derived ticket states and attempt counts come from the run records (§4.4, §6.7). The run ref is deleted with `update-ref -d <ref> <old>`. It never runs `git worktree prune` or `git gc`.
 
 ### 6.3 Supervision and classification
 

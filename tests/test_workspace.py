@@ -110,9 +110,13 @@ def test_remove_needs_the_marker(repo, tmp_path):
     (run_dir / paths.MARKER).write_text("calc-02-a1\n")
     with pytest.raises(ChargehandError, match="has no marker for calc-01-a1"):
         workspace.remove_clones(repo, RUN_ID)
+    for action in (workspace.purge_run, workspace.discard_run):
+        with pytest.raises(ChargehandError, match="has no marker"):
+            action(repo, RUN_ID)
     with pytest.raises(ChargehandError, match="has no marker"):
-        workspace.remove_run(repo, RUN_ID)
+        workspace.fetch_back(repo, RUN_ID, "crew/calc-01-a1", "0" * 40)
     assert (run_dir / "ws").is_dir()
+    assert (run_dir / "run.json").is_file()
 
 
 def test_remove_does_not_follow_a_linked_clone(repo, tmp_path):
@@ -126,13 +130,29 @@ def test_remove_does_not_follow_a_linked_clone(repo, tmp_path):
     assert not (run_dir / "ws").exists()
 
 
-def test_remove_run_deletes_the_run_ref_and_directory(repo, toy):
+def test_purge_run_keeps_only_the_record_and_drops_the_run_ref(repo, toy):
     start = workspace.ensure_integration_branch(repo, INT, "main")
     run_dir = make_run_dir(repo)
     ws = workspace.create(repo, run_dir, "crew/calc-01-a1", start)
     commit(ws, {"calc.py": "# changed\n"})
     workspace.fetch_back(repo, RUN_ID, "crew/calc-01-a1", start)
-    workspace.remove_run(repo, RUN_ID)
-    assert not run_dir.exists()
+    (run_dir / "brief.md").write_text("brief\n")
+    assert workspace.purge_run(repo, RUN_ID) == [
+        "refs/chargehand/runs/calc-01-a1",
+        "brief.md",
+        "ws",
+    ]
+    assert sorted(p.name for p in run_dir.iterdir()) == [paths.MARKER, "run.json"]
+    assert state.read_run(run_dir).run_id == RUN_ID
     assert gitx.rev_parse(toy, workspace.run_ref(RUN_ID)) is None
+    assert gitx.rev_parse(toy, INT) == start
+    assert workspace.purge_run(repo, RUN_ID) == []
+
+
+def test_discard_run_deletes_the_whole_run(repo, toy):
+    start = workspace.ensure_integration_branch(repo, INT, "main")
+    run_dir = make_run_dir(repo)
+    workspace.create(repo, run_dir, "crew/calc-01-a1", start)
+    workspace.discard_run(repo, RUN_ID)
+    assert not run_dir.exists()
     assert gitx.rev_parse(toy, INT) == start

@@ -69,11 +69,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--feature", metavar="F")
     sub.add_argument("--note-file", type=Path, metavar="P", help="a note for the worker's brief")
     command("status", cmd_status, "list runs, free slots and the cooldown")
-    sub = command("clean", cmd_clean, "remove run clones (with --purge, whole finished runs)")
+    sub = command("clean", cmd_clean, "remove run clones (with --purge, all but run.json)")
     which = sub.add_mutually_exclusive_group()
     which.add_argument("--run", metavar="R", help="one run instead of every finished one")
     which.add_argument("--finished", action="store_true", help="every finished run (default)")
-    sub.add_argument("--purge", action="store_true", help="also delete the run and its run ref")
+    sub.add_argument("--purge", action="store_true", help="keep only run.json; delete the run ref")
     return parser
 
 
@@ -279,10 +279,9 @@ def cmd_clean(args: argparse.Namespace) -> int:
     cleaned, warnings = runs.clean(repo, args.run, args.purge)
     _warn(warnings)
     for entry in cleaned:
-        if entry.removed == ("run",):
-            print(f"{entry.run_id}: purged the run and its run ref")
-        elif entry.removed:
-            print(f"{entry.run_id}: removed {' and '.join(entry.removed)}")
+        if entry.removed:
+            *rest, last = entry.removed
+            print(f"{entry.run_id}: removed {', '.join(rest) + ' and ' if rest else ''}{last}")
         else:
             print(f"{entry.run_id}: nothing to remove")
     if not cleaned:

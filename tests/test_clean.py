@@ -69,16 +69,16 @@ def test_ac8_3_clean_only_marked(toy, capsys):
 
     assert run_cli(capsys, "--repo", toy, "clean", "--finished", "--purge") == (
         0,
-        "calc-01-a1: purged the run and its run ref\n",
+        "calc-01-a1: removed refs/chargehand/runs/calc-01-a1, brief.md and schema.json\n",
         "",
     )
-    assert not first.exists()
+    assert names(first) == [paths.MARKER, "run.json"]
     assert gitx.rev_parse(toy, "refs/chargehand/runs/calc-01-a1") is None
     assert names(repo.run_dir("calc-02-a1")) == sorted([*metadata, "ws"])
     assert names(repo.run_dir("calc-03-a1")) == metadata
     assert unmarked.is_dir()
     assert (wrong / "ws").is_dir()
-    assert run_cli(capsys, "--repo", toy, "clean") == (0, "nothing to clean\n", "")
+    assert run_cli(capsys, "--repo", toy, "clean") == (0, "calc-01-a1: nothing to remove\n", "")
 
 
 @pytest.mark.parametrize(
@@ -93,3 +93,25 @@ def test_clean_rejects_bad_runs(toy, capsys, args, code, message):
     result, out, err = run_cli(capsys, "--repo", toy, "clean", *args)
     assert (result, out) == (code, "")
     assert message in err
+
+
+def test_ac8_3_purge_keeps_what_ticket_states_need(toy, capsys):
+    repo = Repo.discover(toy)
+    # An integrated ticket stays done after its run is purged.
+    assert run_cli(capsys, "--repo", toy, "dispatch", "calc/01")[0] == 0
+    for step in ("running", "gating", "review", "integrated"):
+        state.transition(repo, "calc-01-a1", step)
+    assert run_cli(capsys, "--repo", toy, "clean", "--purge")[0] == 0
+    assert run_cli(capsys, "--repo", toy, "frontier") == (0, "calc/02\ncalc/03\n", "")
+    # Spent attempts stay spent, and run ids aren't reused.
+    assert run_cli(capsys, "--repo", toy, "dispatch", "calc/02")[0] == 0
+    state.transition(repo, "calc-02-a1", "failed", reason="gate_failed")
+    assert run_cli(capsys, "--repo", toy, "clean", "--run", "calc-02-a1", "--purge")[0] == 0
+    assert run_cli(capsys, "--repo", toy, "dispatch", "calc/02") == (0, "calc-02-a2\n", "")
+    state.transition(repo, "calc-02-a2", "failed", reason="stall")
+    assert run_cli(capsys, "--repo", toy, "clean", "--purge")[0] == 0
+    assert run_cli(capsys, "--repo", toy, "dispatch", "calc/02") == (
+        4,
+        "",
+        "chargehand: calc/02 has no attempts left (2 of 2)\n",
+    )

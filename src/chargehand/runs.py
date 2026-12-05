@@ -120,7 +120,7 @@ def dispatch(
                 (run_dir / paths.NOTE).write_text(note, encoding="utf-8")
         except BaseException:
             with contextlib.suppress(ChargehandError, OSError):
-                workspace.remove_run(repo, run_id)
+                workspace.discard_run(repo, run_id)
             raise
     return run_id, view.warnings
 
@@ -128,11 +128,11 @@ def dispatch(
 @dataclass(frozen=True)
 class Cleaned:
     run_id: str
-    removed: tuple[str, ...]  # "ws" and "merged", or "run" when the whole run was purged
+    removed: tuple[str, ...]  # names in the run directory, and the run ref when purged
 
 
 def clean(repo: Repo, run_id: str | None, purge: bool) -> tuple[list[Cleaned], list[str]]:
-    """Remove run clones, or with `purge` whole finished runs and their run refs (AC8.3).
+    """Remove run clones, or with `purge` all of a final run but its record (AC8.3).
 
     With no run id it takes every run in a final state. It never touches an active run.
     """
@@ -154,11 +154,10 @@ def clean(repo: Repo, run_id: str | None, purge: bool) -> tuple[list[Cleaned], l
         cleaned = []
         for run in selected:
             if purge:
-                workspace.remove_run(repo, run.run_id)
-                cleaned.append(Cleaned(run.run_id, ("run",)))
+                removed = workspace.purge_run(repo, run.run_id)
             else:
-                removed = workspace.remove_clones(repo, run.run_id)
-                cleaned.append(Cleaned(run.run_id, tuple(p.name for p in removed)))
+                removed = [p.name for p in workspace.remove_clones(repo, run.run_id)]
+            cleaned.append(Cleaned(run.run_id, tuple(removed)))
         return cleaned, warnings
 
 

@@ -83,8 +83,33 @@ def remove_clones(repo: Repo, run_id: str) -> list[Path]:
     return removed
 
 
-def remove_run(repo: Repo, run_id: str) -> None:
-    """Delete the run's ref (compare-and-swap) and its whole directory."""
+def purge_run(repo: Repo, run_id: str) -> list[str]:
+    """Delete the run ref and everything in the run directory but its marker and `run.json`.
+
+    The record stays because ticket states and attempt counts come from it (AC8.3). The ref
+    goes first, with a compare-and-swap, so a ref that moved stops the purge. Returns what
+    was removed.
+    """
+    run_dir = _checked(repo, run_id)
+    removed = []
+    ref = run_ref(run_id)
+    old = gitx.rev_parse(repo.root, ref)
+    if old:
+        gitx.delete_ref(repo.root, ref, old)
+        removed.append(ref)
+    for entry in sorted(run_dir.iterdir()):
+        if entry.name in (paths.MARKER, paths.RUN_JSON):
+            continue
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+        removed.append(entry.name)
+    return removed
+
+
+def discard_run(repo: Repo, run_id: str) -> None:
+    """Delete a run that never started, ref and directory, when its dispatch fails."""
     run_dir = _checked(repo, run_id)
     ref = run_ref(run_id)
     old = gitx.rev_parse(repo.root, ref)
