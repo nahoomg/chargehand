@@ -69,11 +69,15 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--feature", metavar="F")
     sub.add_argument("--note-file", type=Path, metavar="P", help="a note for the worker's brief")
     command("status", cmd_status, "list runs, free slots and the cooldown")
-    sub = command("clean", cmd_clean, "remove run clones (with --purge, all but run.json)")
+    sub = command("clean", cmd_clean, "remove run clones (with --purge, all but the record)")
     which = sub.add_mutually_exclusive_group()
     which.add_argument("--run", metavar="R", help="one run instead of every finished one")
     which.add_argument("--finished", action="store_true", help="every finished run (default)")
-    sub.add_argument("--purge", action="store_true", help="keep only run.json; delete the run ref")
+    sub.add_argument(
+        "--purge",
+        action="store_true",
+        help="keep only run.json and feedback.md, and delete the run ref",
+    )
     return parser
 
 

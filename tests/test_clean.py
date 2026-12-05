@@ -115,3 +115,24 @@ def test_ac8_3_purge_keeps_what_ticket_states_need(toy, capsys):
         "",
         "chargehand: calc/02 has no attempts left (2 of 2)\n",
     )
+
+
+def test_ac8_3_purge_keeps_the_feedback_for_the_next_brief(toy, capsys):
+    (toy / "chargehand.toml").write_text("[limits]\nmax_attempts = 3\n")
+    repo = Repo.discover(toy)
+    assert run_cli(capsys, "--repo", toy, "dispatch", "calc/01")[0] == 0
+    state.transition(repo, "calc-01-a1", "failed", reason="gate_failed")
+    (repo.run_dir("calc-01-a1") / "feedback.md").write_text("F1: the scope gate failed.\n")
+    assert run_cli(capsys, "--repo", toy, "dispatch", "calc/01")[0] == 0
+    for step in ("running", "gating", "review", "changes_requested"):
+        state.transition(repo, "calc-01-a2", step)
+    (repo.run_dir("calc-01-a2") / "feedback.md").write_text("F2: rename sub to subtract.\n")
+    assert run_cli(capsys, "--repo", toy, "clean", "--run", "calc-01-a2", "--purge") == (
+        0,
+        "calc-01-a2: removed brief.md, schema.json and ws\n",
+        "",
+    )
+    assert run_cli(capsys, "--repo", toy, "dispatch", "calc/01") == (0, "calc-01-a3\n", "")
+    brief = (repo.run_dir("calc-01-a3") / "brief.md").read_text()
+    assert "## Feedback from the previous attempt\nF2: rename sub to subtract.\n" in brief
+    assert "F1" not in brief

@@ -83,12 +83,16 @@ def remove_clones(repo: Repo, run_id: str) -> list[Path]:
     return removed
 
 
-def purge_run(repo: Repo, run_id: str) -> list[str]:
-    """Delete the run ref and everything in the run directory but its marker and `run.json`.
+# What a purge keeps: ticket states and attempt counts come from run.json, and the
+# ticket's next brief from the newest feedback.md (AC8.3, SPEC §6.7).
+KEPT_BY_PURGE = (paths.MARKER, paths.RUN_JSON, paths.FEEDBACK)
 
-    The record stays because ticket states and attempt counts come from it (AC8.3). The ref
-    goes first, with a compare-and-swap, so a ref that moved stops the purge. Returns what
-    was removed.
+
+def purge_run(repo: Repo, run_id: str) -> list[str]:
+    """Delete the run ref and everything in the run directory except KEPT_BY_PURGE.
+
+    The ref goes first, with a compare-and-swap, so a ref that moved stops the purge.
+    Returns what was removed.
     """
     run_dir = _checked(repo, run_id)
     removed = []
@@ -98,7 +102,7 @@ def purge_run(repo: Repo, run_id: str) -> list[str]:
         gitx.delete_ref(repo.root, ref, old)
         removed.append(ref)
     for entry in sorted(run_dir.iterdir()):
-        if entry.name in (paths.MARKER, paths.RUN_JSON):
+        if entry.name in KEPT_BY_PURGE:
             continue
         if entry.is_dir() and not entry.is_symlink():
             shutil.rmtree(entry)

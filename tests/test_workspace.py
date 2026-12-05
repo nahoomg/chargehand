@@ -130,19 +130,20 @@ def test_remove_does_not_follow_a_linked_clone(repo, tmp_path):
     assert not (run_dir / "ws").exists()
 
 
-def test_purge_run_keeps_only_the_record_and_drops_the_run_ref(repo, toy):
+def test_purge_run_keeps_the_record_and_feedback_and_drops_the_run_ref(repo, toy):
     start = workspace.ensure_integration_branch(repo, INT, "main")
     run_dir = make_run_dir(repo)
     ws = workspace.create(repo, run_dir, "crew/calc-01-a1", start)
     commit(ws, {"calc.py": "# changed\n"})
     workspace.fetch_back(repo, RUN_ID, "crew/calc-01-a1", start)
     (run_dir / "brief.md").write_text("brief\n")
+    (run_dir / "feedback.md").write_text("Rename sub.\n")
     assert workspace.purge_run(repo, RUN_ID) == [
         "refs/chargehand/runs/calc-01-a1",
         "brief.md",
         "ws",
     ]
-    assert sorted(p.name for p in run_dir.iterdir()) == [paths.MARKER, "run.json"]
+    assert sorted(p.name for p in run_dir.iterdir()) == [paths.MARKER, "feedback.md", "run.json"]
     assert state.read_run(run_dir).run_id == RUN_ID
     assert gitx.rev_parse(toy, workspace.run_ref(RUN_ID)) is None
     assert gitx.rev_parse(toy, INT) == start
