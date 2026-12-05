@@ -1,6 +1,10 @@
 """Fixtures shared by every test."""
 
 import pytest
+from support import snapshot
+
+# The toy repo's own tests belong to the toy repo, not to this suite.
+collect_ignore_glob = ["fixtures/*"]
 
 # Variables that point git at another repository or inject config (`git rev-parse
 # --local-env-vars`). A test must not inherit them from the shell that runs pytest.
@@ -44,3 +48,21 @@ def isolated_env(tmp_path_factory, monkeypatch):
     for name in GIT_LOCAL_VARS:
         monkeypatch.delenv(name, raising=False)
     return base
+
+
+@pytest.fixture
+def checkout_snapshot():
+    """Snapshot a checkout's AC2.3 invariants; each must hold again when the test ends.
+
+    `take(repo)` returns the snapshot, so a test can also compare it at any point.
+    """
+    taken = []
+
+    def take(repo):
+        before = snapshot(repo)
+        taken.append((repo, before))
+        return before
+
+    yield take
+    for repo, before in taken:
+        assert snapshot(repo) == before, f"the checkout at {repo} changed"

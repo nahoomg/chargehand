@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from support import spec_block, spec_section
+from support import new_run, spec_block, spec_section
 
 from chargehand import paths, state, tickets
 from chargehand.errors import StateError
@@ -23,25 +23,6 @@ ALL_PAIRS = [(a, b) for a in sorted(state.STATES) for b in sorted(state.STATES)]
 @pytest.fixture
 def repo(tmp_path):
     return Repo.at(tmp_path / "repo", tmp_path / "repo" / ".git")
-
-
-def new_run(run_id: str = RUN_ID, **overrides) -> state.Run:
-    feature, number, attempt = re.fullmatch(r"(.+)-(\d+)-a(\d+)", run_id).groups()
-    values = {
-        "run_id": run_id,
-        "feature": feature,
-        "ticket": f"{feature}/{number}",
-        "ticket_path": f".scratch/{feature}/issues/{number}-x.md",
-        "attempt": int(attempt),
-        "base_sha": "0" * 40,
-        "branch": f"crew/{run_id}",
-        "integration_branch": f"crew/integration/{feature}",
-        "run_ref": f"refs/chargehand/runs/{run_id}",
-        "auth": "account",
-        "model": "",
-        "created_at": "2027-01-20T09:12:03Z",
-    }
-    return state.Run(**{**values, **overrides})
 
 
 def make_run(repo: Repo, run_id: str = RUN_ID, in_state: str = "preparing", **overrides) -> Path:
