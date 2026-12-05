@@ -112,14 +112,16 @@ Each `feat` commit includes the tests for what it adds.
   4. keep the generated `.scratch/<feature>/issues/` folder.
 
   Copy it into `tests/fixtures/tickets/real/`. If it differs from SPEC §6.1, update the SPEC first and note it in PROGRESS.
-- [ ] `errors.py`, `paths.py`, `config.py` (SPEC §4.2: strict keys, durations, `~` expansion).
-- [ ] `gitx.py`: the safe environment of SPEC §6.2, and helpers for rev-parse, update-ref (with old value), clone, fetch, worktree list, diff numstat and name-status, and merge-tree.
-- [ ] `tickets.py`: SPEC §6.1 and the derived states of §4.4. Fixtures: `tests/fixtures/tickets/{basic,cycle,real}/`.
-- [ ] `state.py`: the `run.json` model, atomic writes, the transition table (SPEC §4.4), and `flock` on `<state root>/lock`.
-- [ ] `workspace.py`: create, fetch back and remove (SPEC §6.2), with the marker check.
-- [ ] `brief.py`: render `brief.md` from SPEC §4.7 and write `schema.json`.
-- [ ] CLI: `init`, `tickets`, `frontier`, `mark-done`, `dispatch` (stops after step 5, leaving the run `preparing` until Phase 2 starts the supervisor), `status`, and `clean`.
-- [ ] `tests/support.py` (temporary repos, the toy repo copy) and the `checkout_snapshot` fixture.
+
+  Still open: asked on 2026-12-05, and the human doesn't have it yet (see PROGRESS). The published template's forms are already in SPEC §6.1.
+- [x] `errors.py`, `paths.py`, `config.py` (SPEC §4.2: strict keys, durations, `~` expansion).
+- [x] `gitx.py`: the safe environment of SPEC §6.2, and helpers for rev-parse, update-ref (with old value), clone, fetch, worktree list, diff numstat and name-status, and merge-tree.
+- [x] `tickets.py`: SPEC §6.1 and the derived states of §4.4. Fixtures: `tests/fixtures/tickets/{basic,cycle,real}/` (`real/` comes with the sample).
+- [x] `state.py`: the `run.json` model, atomic writes, the transition table (SPEC §4.4), and `flock` on `<state root>/lock`.
+- [x] `workspace.py`: create, fetch back and remove (SPEC §6.2), with the marker check.
+- [x] `brief.py`: render `brief.md` from SPEC §4.7 and write `schema.json`.
+- [x] CLI: `init`, `tickets`, `frontier`, `mark-done`, `dispatch` (stops after step 5, leaving the run `preparing` until Phase 2 starts the supervisor), `status`, and `clean`.
+- [x] `tests/support.py` (temporary repos, the toy repo copy) and the `checkout_snapshot` fixture.
 
 **Acceptance criteria:** AC1.1–AC1.5, AC2.1, AC2.2 (all refusals except cooldown, which comes in Phase 2), AC2.3, AC8.3.
 
