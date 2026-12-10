@@ -593,10 +593,15 @@ def test_a_run_that_passes_the_gates_waits_for_review(toy, capsys):
     assert report["overall"] == "pass"
     assert [(g["name"], g["result"], g["detail"]) for g in report["gates"]] == [
         ("commits", "pass", "1 commit, nothing uncommitted"),
-        *((name, "skip", "added in Phase 3") for name in gates.ORDER[1:]),
+        ("scope", "pass", "1 file, 1 line"),
+        ("tests_not_weakened", "pass", "no test file deleted, moved out or retyped"),
+        *((name, "skip", "added in Phase 3") for name in gates.ORDER[3:]),
     ]
-    assert report["gates"][0]["evidence_path"] == "gates/commits.log"
-    assert [g["evidence_path"] for g in report["gates"][1:]] == [None] * 5
+    assert [g["evidence_path"] for g in report["gates"]] == [
+        "gates/commits.log",
+        "gates/scope.log",
+        *[None] * 4,
+    ]
     log = (run_dir(toy, run_id) / "gates" / "commits.log").read_text().splitlines()
     assert log[0].startswith("$ git log --oneline ")
     assert log[1].endswith("feat: calc/01 (fake ok)")

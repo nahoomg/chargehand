@@ -118,10 +118,11 @@ def wait_for(repo: Path, run_id: str, *states: str, timeout: float = WAIT, **fie
         )
         if run.state in states and wanted:
             return run
-        if time.monotonic() >= deadline:
+        # A final state never changes, so waiting longer can't help.
+        if time.monotonic() >= deadline or run.state in state.FINAL_STATES:
             log = run_dir / "supervisor.log"
             raise AssertionError(
-                f"{run_id} is {run.state} {values} after {timeout}s, not {states} {fields}; "
+                f"{run_id} is {run.state} {values}, not {states} {fields}; "
                 f"supervisor.log:\n{log.read_text() if log.exists() else '(none)'}"
             )
         time.sleep(0.05)

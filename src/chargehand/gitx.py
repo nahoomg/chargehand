@@ -261,6 +261,13 @@ def fetch_branch(repo: Path, git_dir: Path, branch: str, dest_ref: str) -> None:
     )
 
 
+# For diffs between two commits: no command that the repository's config or attributes
+# name (an external diff, a textconv filter), no look inside a nested repository even when
+# the user's config says diff.submodule=log, and every gitlink shown, even one that a
+# .gitmodules marks `ignore = all` (SPEC §6.6).
+_TREE_DIFF = ("--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--submodule=short")
+
+
 @dataclass(frozen=True)
 class NumStat:
     path: str
@@ -269,9 +276,11 @@ class NumStat:
     old_path: str | None = None  # set for a rename or copy
 
 
-def diff_numstat(repo: Path, base: str, head: str) -> list[NumStat]:
+def diff_numstat(repo: Path | Clone, base: str, head: str) -> list[NumStat]:
     """`git diff --numstat -M base head`, one entry per changed path."""
-    fields = run(repo, "diff", "--numstat", "-z", "-M", base, head, "--").stdout.split("\0")
+    fields = run(repo, "diff", "--numstat", "-z", "-M", *_TREE_DIFF, base, head, "--").stdout.split(
+        "\0"
+    )
     stats, i = [], 0
     while i < len(fields) and fields[i]:
         added, removed, path = fields[i].split("\t", 2)
@@ -298,9 +307,11 @@ class Change:
     old_path: str | None = None  # set for R and C
 
 
-def diff_name_status(repo: Path, base: str, head: str) -> list[Change]:
+def diff_name_status(repo: Path | Clone, base: str, head: str) -> list[Change]:
     """`git diff --name-status -M base head`, one entry per changed path."""
-    fields = run(repo, "diff", "--name-status", "-z", "-M", base, head, "--").stdout.split("\0")
+    fields = run(
+        repo, "diff", "--name-status", "-z", "-M", *_TREE_DIFF, base, head, "--"
+    ).stdout.split("\0")
     changes, i = [], 0
     while i < len(fields) and fields[i]:
         status = fields[i][0]
@@ -311,6 +322,73 @@ def diff_name_status(repo: Path, base: str, head: str) -> list[Change]:
             changes.append(Change(status, fields[i + 1]))
             i += 2
     return changes
+
+
+@dataclass(frozen=True)
+class Removed:
+    path: str  # the file the line was removed from; git's quoting kept for unusual names
+    line: str  # without the leading "-"
+
+
+def removed_lines(repo: Path | Clone, base: str, head: str) -> list[Removed]:
+    """Every line that `head` removes from `base`, from `git diff -U0 -M`.
+
+    The prefixes and the hunk spacing are given here, so a `diff.noprefix` or
+    `diff.interHunkContext` in the user's config doesn't change what gets parsed.
+    """
+    patch = run(
+        repo,
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "-U0",
+        "--inter-hunk-context=0",
+        "-M",
+        "--no-color",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        *_TREE_DIFF,
+        base,
+        head,
+        "--",
+    ).stdout
+    return parse_removed(patch)
+
+
+_HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
+def parse_removed(patch: str) -> list[Removed]:
+    """The removed lines of a unified diff, read hunk by hunk with the hunks' line counts.
+
+    Counting keeps a removed line that itself starts with "-- " from passing for a file
+    header.
+    """
+    removed, path = [], ""
+    old = new = 0  # lines of the current hunk still to come, on each side
+    for line in patch.split("\n"):
+        if old > 0 or new > 0:
+            kind = line[:1]
+            if kind in ("-", "+", " ", "\\"):  # "\ No newline at end of file" is the hunk's
+                if kind == "-":
+                    removed.append(Removed(path, line[1:]))
+                    old -= 1
+                elif kind == "+":
+                    new -= 1
+                elif kind == " ":  # context, which -U0 shouldn't produce
+                    old, new = old - 1, new - 1
+                continue
+            old = new = 0  # the hunk ended before its header said: read this line as a header
+        if line.startswith("diff --git "):
+            path = ""
+        elif line.startswith("--- "):
+            path = line[6:] if line.startswith("--- a/") else line[4:]
+        elif line.startswith("+++ ") and path in ("", "/dev/null"):
+            path = line[6:] if line.startswith("+++ b/") else line[4:]
+        elif match := _HUNK.match(line):
+            old = 1 if match[1] is None else int(match[1])
+            new = 1 if match[2] is None else int(match[2])
+    return removed
 
 
 @dataclass(frozen=True)
