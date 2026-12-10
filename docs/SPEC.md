@@ -112,12 +112,12 @@ Cut in this order: `usage` (F6.2), `verify_merged` (AC5.5, default it to false),
 | `mark-done <ticket>` | Records a ticket as done outside Chargehand. |
 | `dispatch <ticket> [--feature F] [--note-file P]` | Starts a run (§6.2). Prints the run id. The note goes into the brief under "Notes from the lead". |
 | `status` | Lists runs (newest first): run, ticket, state, reason, gates, age. Also prints `slots_free` and `cooldown_until`. |
-| `wait [--any \| --all] [--timeout D] [RUN...]` | Blocks until watched runs leave the active states. Without RUN it watches all active runs. Default `--any --timeout 9m`. |
+| `wait [--any \| --all] [--timeout D] [RUN...]` | Blocks until watched runs leave the active states. Without RUN it watches all active runs, and returns at once when there are none. Default `--any --timeout 9m`. It always prints the JSON of §4.6. |
 | `show <run> [--brief \| --result \| --gates \| --diff \| --events \| --stderr \| --review] [--max-lines N]` | Prints one view of a run, truncated per AC8.2. Default `--result`. |
 | `review <run> --verdict approve\|changes --notes-file P [--reviewer NAME]` | Records the lead's verdict. |
 | `accept <run>` | Merges into the integration branch (§6.7). |
 | `reject <run> --feedback-file P` | Sends the run back with feedback. |
-| `cancel <run>` | Stops an active run. |
+| `cancel <run>` | Stops an active run (§6.3) and prints the state it ended in. Exit 4 when the run isn't active. |
 | `clean [--run R \| --finished] [--purge]` | Removes run clones (AC8.3). Without `--run` it takes every run in a final state. |
 | `usage [--since YYYY-MM-DD]` | Token totals per day, plus cost if `[pricing]` is set. |
 | `doctor [--live]` | Checks the setup: git 2.38 or later; Python 3.12 or later; `agy` found, with its version (1.5.17 or later, from docs/SPIKE.md); `chargehand.toml` valid and verify commands set (warn if empty); sandbox mode and probe; gitleaks 8.16 or later if `required`; tickets parse; the integration branch isn't checked out; `.agents/skills/tdd/SKILL.md` present (warn). `--live` adds a real "reply ok" prompt and checks the envelope. |
@@ -187,6 +187,7 @@ Notes:
 - `model = ""` and `effort = ""` mean the account default; the flags are left out. `agy models` lists the slugs.
 - `auth = "api_key"` passes through the one variable named by `api_key_env`. agy reads `GEMINI_API_KEY`, and uses it only when its settings say `"modelProvider": "gemini"` (agy's docs; docs/SPIKE.md P9). Chargehand never edits agy's settings. Passing `--settings '{"modelProvider": "gemini"}'` for the run instead is untested and left to Phase 4.
 - `stdin_mode` is `devnull` or `pty` (a pseudo-terminal on stdin only). `prompt_via` is `argv` (`-p <brief>`) or `stream` (the brief as one stream-json input event). Phase 0 kept both defaults: with `devnull` and `argv`, agy 1.5.17 answered in 7 s, and a pty also worked (docs/SPIKE.md P2, P3).
+- `prompt_via = "stream"` writes the brief to the worker's stdin, so it needs stdin to be a pipe: together with `stdin_mode = "pty"` it's a config error.
 - `soft_deny_patterns` are still guesses: Phase 0 saw no soft-deny (docs/SPIKE.md P4). Replace them once a real notice is recorded. The second `auth_patterns` entry is agy's text when it has no usable login (docs/SPIKE.md P5b).
 - `extra` gate commands may use `{base}`, `{head}` and `{ws}`. Chargehand shell-quotes them before substituting.
 - Unknown keys are errors. A missing file means the defaults above, except that `verify.commands` empty is a `doctor` warning.
@@ -206,6 +207,7 @@ Notes:
     note.md                 the lead's note (optional input)
     feedback.md             feedback for the next attempt (optional output, §6.3 and §6.7)
     events.ndjson  stderr.log  result.json  supervisor.log
+    cancel.request          written by cancel; the supervisor acts on it (§6.3)
     gates.json  gates/<gate>.log
     review.json  review-notes.md
     ws/                     the run clone (removed by clean)
@@ -281,7 +283,7 @@ Writes are atomic: write a temp file in the same directory, fsync, then rename.
 }
 ```
 
-`status --json` uses the same shape, with every run in `finished` (newest first, at most 50) and `active` filled.
+`status --json` uses the same shape, with every run in `finished` (newest first, at most 50) and `active` filled. For `wait`, `finished` holds the watched runs that left the active states. In both, `active` lists every active run of the repository.
 
 ### 4.7 Worker brief (`brief.md`) and result schema (`schema.json`)
 
@@ -371,7 +373,8 @@ src/chargehand/
   tickets.py    ticket parsing, edges, cycles, derived states, frontier
   state.py      run.json model, atomic I/O, transition table, flock
   workspace.py  run clones: create, identity, push disable, fetch back, remove
-  runs.py       under the state-root lock: dispatch (§6.2) and clean (AC8.3); ticket overview
+  runs.py       dispatch (§6.2) and clean (AC8.3) under the state-root lock; cancel, wait,
+                show and lost supervisors (AC3.7); ticket overview
   brief.py      render brief.md and schema.json
   adapter.py    agy command line (argv, stdin, env) from config and run
   classify.py   outcome classification (§6.3), minimal schema validation
@@ -384,7 +387,7 @@ src/chargehand/
   doctor.py     setup checks
 ```
 
-The supervisor is the same package, started as `python -m chargehand _supervise <run-id> --repo <path>` with `start_new_session=True`, stdin from `/dev/null` and its output going to `supervisor.log`.
+The supervisor is the same package, started as `python -m chargehand _supervise <run-id> --repo <path>` with `start_new_session=True`, in the run directory, with stdin from `/dev/null` and its output going to `supervisor.log`.
 
 ## 6. Algorithms
 
@@ -416,7 +419,7 @@ Dispatch, under the state-root lock:
    - `git checkout -q --no-recurse-submodules -b <prefix>/<run-id> <int-head-sha>`
    - `git remote set-url --push origin DISABLED`
    - set `user.name` and `user.email` to the main repo's effective values, or to `Chargehand Worker` and `chargehand@localhost` if those are unset
-5. Write `brief.md`, `schema.json`, and `note.md` if given. The brief already contains the newest feedback (§6.7), so `feedback.md` isn't copied. Release the lock, start the supervisor, record its PID, and print the run id.
+5. Write `brief.md`, `schema.json`, and `note.md` if given. The brief already contains the newest feedback (§6.7), so `feedback.md` isn't copied. Start the supervisor and record its PID while still holding the lock, then release it and print the run id. Because the PID is on disk before the lock is released, no other command sees a `preparing` run without one (AC3.7). The supervisor's first transition waits for the lock.
 
 Fetch back, in the supervisor after the worker exits. If `rev-list --count <base>..<branch>` in the clone is above 0, run this in the main repo:
 
@@ -432,11 +435,11 @@ No command recurses into submodules, even when the user's config says `submodule
 
 `_supervise <run-id>` does the following:
 1. Mark the run `running`.
-2. Run the `[setup] commands` in the clone inside the sandbox. A failure ends the run `failed` with reason `setup_failed`.
+2. Run the `[setup] commands` in the clone inside the sandbox, each as `sh -c <command>` with `[verify] timeout`, their output going to `supervisor.log`. A failure ends the run `failed` with reason `setup_failed`.
 3. Start the worker through `proc.run_streaming` and record `worker_pgid`.
 4. Stream stdout lines to `events.ndjson` and stderr lines to `stderr.log`. Any line on either stream resets the stall timer. Read with `selectors`, line-buffered, in text mode with `errors="replace"`.
-5. Watchdog: the stall and hard timeouts of AC3.3. `cancel` writes `cancel.request` in the run directory. The supervisor checks for it every second and then kills the group the same way.
-6. When the worker has exited, fetch back (§6.2, AC3.5) whatever the outcome, then classify.
+5. Watchdog: the stall and hard timeouts of AC3.3. `cancel` writes `cancel.request` in the run directory. The supervisor checks for it every second, during setup and the worker, and before each state change, and then kills the group the same way. `cancel` waits up to 20 seconds for the run to leave the active states.
+6. When the worker has exited, kill whatever is left of its process group, the same way. Then fetch back (§6.2, AC3.5) whatever the outcome, and classify.
 
 Classification takes the first rule that matches:
 1. A cancel request was handled: `canceled`.
@@ -451,6 +454,11 @@ Classification takes the first rule that matches:
 10. Otherwise the run is done and moves to `gating`.
 
 Rules 3 and 4 skip successful runs, so a run whose stderr merely mentions a quota or a 429 isn't misread.
+
+Lost supervisors (AC3.7):
+- A supervisor counts as alive while `/proc/<pid>` exists, isn't a zombie, and its command line is `_supervise <run-id>`, so a reused PID doesn't pass. An active run without a recorded PID, such as one dispatched by Phase 1, is lost.
+- When `status`, `wait` or `dispatch` marks a run lost, or `cancel` stops a run whose supervisor is gone, Chargehand also kills the worker's process group if any of it is left. First it checks that the group's processes carry `CHARGEHAND_RUN_ID=<run-id>` in their environment, so a reused group id is never signalled.
+- If the supervisor itself fails, or gets SIGTERM, it kills the worker's group and ends the run `failed` with reason `supervisor_lost` and the error as the detail.
 
 agy's output (docs/SPIKE.md P2, P4, P6):
 - With `--output-format stream-json`, each stdout line is an event keyed by `event`: `{"event": "init", "init": {...}}`, `{"event": "step_update", "step_update": {...}}`, and last `{"event": "result", "result": {...}}`.
@@ -703,7 +711,8 @@ Tests marked `bwrap` or `gitleaks` skip, with a reason, when the tool is missing
 - It finds the ticket id in the brief's `## Ticket <id>:` line.
 - `FAKE_AGY_PLAN` points to a JSON file mapping ticket id to a list of actions: `{"write": path, "text": ...}`, `{"append": path, "text": ...}`, `{"delete": path}`, `{"commit": message}`. Paths are relative to the cwd.
 - It emits agy's shapes (§6.3): `{"event": "init", ...}`, two `{"event": "step_update", ...}` lines and `{"event": "result", "result": {...}}` with usage, or the envelope alone with `--output-format json`.
-- If `FAKE_AGY_LOG_DIR` is set, it writes its argv and environment to `<dir>/<pid>.json`, never into the clone.
+- Without a plan entry for the ticket, its actions are to write `fake-<feature>-<NN>.txt`, then commit.
+- If `FAKE_AGY_LOG_DIR` is set, it writes its argv, environment and working directory to `<dir>/<pid>.json`, never into the clone. The record also says whether stdin was a terminal, how the brief arrived, and what the `hang`, `push` and `escape` scenarios did.
 - The worker's environment is scrubbed (AC3.1), so test configs list `FAKE_AGY_SCENARIO`, `FAKE_AGY_PLAN`, `FAKE_AGY_SECONDS` and `FAKE_AGY_LOG_DIR` in `[sandbox] env_allow`. That's the only way those variables reach the fake.
 
 `FAKE_AGY_SCENARIO` selects the behaviour:
