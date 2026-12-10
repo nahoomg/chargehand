@@ -14,6 +14,7 @@ import time
 import fake_agy
 import pytest
 from support import (
+    commit,
     copy_toyrepo,
     git,
     new_run,
@@ -265,6 +266,17 @@ def test_a_stop_signal_ends_the_run_and_its_worker(toy, log_dir, capsys):
     ended = wait_for(toy, run_id, "failed")
     assert (ended.reason, ended.detail) == ("supervisor_lost", "the supervisor got SIGTERM")
     assert wait_gone(record["pid"]) and wait_gone(record["grandchild"])
+
+
+def test_ac3_5_fetched_back_when_the_supervisor_is_stopped(toy, log_dir, capsys):
+    run_id = start_run(capsys, toy, "calc/01", scenario="hang", log_dir=log_dir)
+    run = wait_for_worker(toy, run_id)
+    fake_record(log_dir, "grandchild")
+    head = commit(run_dir(toy, run_id) / "ws", {"partial.txt": "half\n"}, "feat: partial")
+    os.kill(run.supervisor_pid, signal.SIGTERM)
+    ended = wait_for(toy, run_id, "failed")
+    assert (ended.reason, ended.detail) == ("supervisor_lost", "the supervisor got SIGTERM")
+    assert gitx.rev_parse(toy, ended.run_ref) == head
 
 
 def test_a_supervisor_error_ends_the_run(toy, capsys):

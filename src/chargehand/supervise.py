@@ -93,9 +93,15 @@ def main(repo: Repo, run_id: str) -> int:
 
 
 def give_up(repo: Repo, run_id: str, detail: str) -> None:
-    """End an active run `failed` with reason `supervisor_lost`."""
+    """Fetch an active run's branch back, then end it `failed` with reason supervisor_lost.
+
+    The worker's group is gone by now: run_streaming kills it when an error passes through.
+    """
     log(detail)
     try:
+        run = state.read_run(repo.run_dir(run_id))
+        if run.state in state.ACTIVE_STATES:
+            fetch_back_quietly(repo, run)
         state.transition(
             repo,
             run_id,
@@ -106,6 +112,15 @@ def give_up(repo: Repo, run_id: str, detail: str) -> None:
         )
     except (ChargehandError, OSError) as e:  # it isn't active any more, or the disk failed
         log(f"couldn't record that: {e}")
+
+
+def fetch_back_quietly(repo: Repo, run: state.Run) -> None:
+    """Fetch back on a path that is failing already (AC3.5). A problem only goes in the log."""
+    try:
+        if workspace.fetch_back(repo, run.run_id, run.branch, run.base_sha):
+            log(f"fetched {run.branch} into {run.run_ref}")
+    except (ChargehandError, OSError) as e:
+        log(f"couldn't fetch back: {e}")
 
 
 def log(message: str) -> None:
@@ -217,7 +232,8 @@ class Supervisor:
                     on_start=self.started,
                     canceled=self.canceled,
                 )
-            except ProcError as e:
+            except ProcError as e:  # it couldn't start, or its group wouldn't die
+                fetch_back_quietly(self.repo, current)
                 self.end("failed", reason="worker_error", detail=str(e))
                 return
         killed = f", stopped for {finished.killed}" if finished.killed else ""
