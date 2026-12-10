@@ -5,16 +5,65 @@ Everything here works under `tmp_path`, with the git config that the autouse
 """
 
 import hashlib
+import json
 import re
+import shlex
 import shutil
 import subprocess
+import sys
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from chargehand import cli, state
+from chargehand import cli, config, state
 
 SPEC = Path(__file__).resolve().parent.parent / "docs" / "SPEC.md"
 TOYREPO = Path(__file__).resolve().parent / "fixtures" / "toyrepo"
+FAKE_AGY = Path(__file__).resolve().parent / "fake_agy.py"
+# The only way these reach the fake through the scrubbed worker environment (SPEC §9.2).
+FAKE_ENV = ("FAKE_AGY_SCENARIO", "FAKE_AGY_PLAN", "FAKE_AGY_SECONDS", "FAKE_AGY_LOG_DIR")
+
+
+def fake_worker() -> dict[str, dict[str, object]]:
+    """chargehand.toml settings that point the workers at the fake (SPEC §6.4, §9.2)."""
+    env_allow = [*config.parse("").sandbox.env_allow, *FAKE_ENV]
+    return {
+        "worker": {"binary": shlex.join([sys.executable, str(FAKE_AGY)])},
+        "sandbox": {"env_allow": env_allow},
+    }
+
+
+def merged(base: dict, overrides: dict) -> dict:
+    """`base` with each table of `overrides` merged into the table of the same name."""
+    result = {name: dict(values) for name, values in base.items()}
+    for name, values in overrides.items():
+        result.setdefault(name, {}).update(values)
+    return result
+
+
+def toml_text(sections: dict[str, dict[str, object]]) -> str:
+    """TOML for tables of strings, numbers, booleans and lists of them."""
+
+    def value(item: object) -> str:
+        if isinstance(item, bool):
+            return "true" if item else "false"
+        if isinstance(item, list | tuple):
+            return "[" + ", ".join(value(i) for i in item) + "]"
+        if isinstance(item, str):
+            return json.dumps(item)  # a JSON string is a valid TOML basic string
+        return repr(item)
+
+    lines = []
+    for name, values in sections.items():
+        lines += [f"[{name}]", *(f"{key} = {value(item)}" for key, item in values.items()), ""]
+    return "\n".join(lines)
+
+
+def set_config(repo: Path, **sections: dict[str, object]) -> None:
+    """Merge `sections` into the repo's chargehand.toml. The change isn't committed."""
+    path = repo / config.FILENAME
+    current = tomllib.loads(path.read_text()) if path.exists() else {}
+    path.write_text(toml_text(merged(current, sections)))
 
 
 def spec_block(heading: str, lang: str) -> str:
@@ -75,9 +124,14 @@ def run_cli(capsys, *args: object) -> tuple[int, str, str]:
     return code, out, err
 
 
-def copy_toyrepo(dest: Path) -> Path:
-    """A repository at `dest` holding SPEC §12.1's toy repo, committed on main."""
+def copy_toyrepo(dest: Path, **sections: dict[str, object]) -> Path:
+    """A repository at `dest` holding SPEC §12.1's toy repo, committed on main.
+
+    Its chargehand.toml also points the workers at the fake and lets the FAKE_AGY_*
+    variables through to it (§12.1), with any `sections` merged on top.
+    """
     shutil.copytree(TOYREPO, dest)
+    set_config(dest, **merged(fake_worker(), sections))
     git(dest, "init", "-q", "-b", "main")
     git(dest, "add", "-A")
     git(dest, "commit", "-q", "-m", "initial")

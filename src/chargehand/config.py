@@ -168,6 +168,14 @@ def parse_duration(text: str) -> int:
     return int(match[1]) * _UNIT_SECONDS[match[2]]
 
 
+def format_duration(seconds: int) -> str:
+    """`seconds` written the way parse_duration reads it, in the largest whole unit."""
+    for unit, size in (("h", 3600), ("m", 60)):
+        if seconds and seconds % size == 0:
+            return f"{seconds // size}{unit}"
+    return f"{seconds}s"
+
+
 # Each converter checks one value and returns it in its final form. `where` names the key.
 Converter = Callable[[str, object], object]
 
@@ -354,6 +362,11 @@ def parse(text: str, source: str = FILENAME) -> Config:
     config = Config(**sections)
     if config.worker.auth == "api_key" and not config.worker.api_key_env:
         raise ConfigError(f'{source}: [worker] auth = "api_key" needs api_key_env')
+    if config.worker.prompt_via == "stream" and config.worker.stdin_mode == "pty":
+        raise ConfigError(
+            f'{source}: [worker] prompt_via = "stream" writes the brief to stdin, '
+            'so it needs stdin_mode = "devnull"'
+        )
     return config
 
 
