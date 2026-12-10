@@ -25,7 +25,8 @@ from support import (
     wait_gone,
 )
 
-from chargehand import gates, gitx, proc, state
+from chargehand import gates, gitx, proc, runs, state, supervise
+from chargehand.errors import ChargehandError
 from chargehand.paths import Repo
 
 
@@ -186,6 +187,25 @@ def test_ac3_3_hard_timeout(toy, log_dir, capsys):
     assert proc.group_members(run.worker_pgid) == []
 
 
+def test_ac3_3_sigkill_after_5_seconds(toy, capsys):
+    # A worker that ignores SIGTERM; its children inherit that, as ignored signals do.
+    script = "trap '' TERM; echo started; while :; do sleep 1; done"
+    set_config(
+        toy,
+        worker={"binary": shlex.join(["sh", "-c", script, "worker"]), "stall_timeout": "1s"},
+    )
+    assert proc.KILL_GRACE == 5.0  # what the supervisor uses
+    started = time.monotonic()
+    run_id = start_run(capsys, toy, "calc/01")
+    run = wait_for(toy, run_id, "failed")
+    elapsed = time.monotonic() - started
+    assert (run.reason, run.detail) == ("stall", "no output for 1s")
+    assert 1 + proc.KILL_GRACE <= elapsed < 1 + proc.KILL_GRACE + 6
+    assert proc.group_members(run.worker_pgid) == []
+    log = (run_dir(toy, run_id) / "supervisor.log").read_text()
+    assert "worker exited -9, stopped for stall" in log
+
+
 @pytest.mark.parametrize(
     ("scenario", "ends", "fetched"),
     [("ok", "review", True), ("bad_result", "failed", True), ("no_commit", "failed", False)],
@@ -249,6 +269,64 @@ def test_ac3_7_a_run_without_a_supervisor_is_lost(toy, capsys):
         "supervisor_lost",
         "no supervisor was recorded",
     )
+
+
+def started(pid, timeout=5.0):
+    """Wait until exec has set up `pid`'s command line. Popen can return a moment before."""
+    deadline = time.monotonic() + timeout
+    while not proc.command_line(pid) and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
+def test_ac3_7_only_the_runs_own_supervisor_is_alive():
+    sleeper = [sys.executable, "-c", "import time; time.sleep(300)"]
+    ours = subprocess.Popen([*sleeper, "_supervise", "calc-01-a1"], start_new_session=True)
+    other = subprocess.Popen([*sleeper, "_supervise", "calc-01-a2"], start_new_session=True)
+    reused = subprocess.Popen(["sleep", "300"], start_new_session=True)
+    children = (ours, other, reused)
+    try:
+        for child in children:
+            started(child.pid)
+        assert supervise.is_alive(new_run("calc-01-a1", supervisor_pid=ours.pid))
+        assert not supervise.is_alive(new_run("calc-01-a1", supervisor_pid=other.pid))
+        assert not supervise.is_alive(new_run("calc-01-a1", supervisor_pid=reused.pid))
+        assert not supervise.is_alive(new_run("calc-01-a1"))  # no PID recorded
+        # A supervisor that has exited but isn't reaped yet is a zombie, not alive.
+        ours.kill()
+        deadline = time.monotonic() + 5
+        while proc.info(ours.pid).state != "Z" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not supervise.is_alive(new_run("calc-01-a1", supervisor_pid=ours.pid))
+    finally:
+        for child in children:
+            child.kill()
+            child.wait()
+
+
+def test_setup_timeout(toy, capsys):
+    set_config(toy, setup={"commands": ["sleep 30"]}, verify={"timeout": "1s"})
+    run_id = start_run(capsys, toy, "calc/01")
+    run = wait_for(toy, run_id, "failed")
+    assert (run.reason, run.detail) == ("setup_failed", "`sleep 30` was still running after 1s")
+
+
+def test_cancel_during_setup(toy, capsys):
+    set_config(toy, setup={"commands": ["sleep 30"]})
+    run_id = start_run(capsys, toy, "calc/01")
+    wait_for(toy, run_id, "running")
+    assert run_cli(capsys, "--repo", toy, "cancel", run_id) == (0, f"{run_id}: canceled\n", "")
+    run = state.read_run(run_dir(toy, run_id))
+    assert (run.state, run.detail) == ("canceled", "canceled during setup")
+
+
+def test_cancel_gives_up_when_the_supervisor_doesnt_stop_the_run(tmp_path, capsys, parked):
+    toy = copy_toyrepo(tmp_path / "parked toy")
+    run_id = start_run(capsys, toy, "calc/01")  # its stand-in supervisor never acts
+    assert runs.CANCEL_WAIT == 20.0
+    message = f"{run_id} is still preparing after 1s; the cancel request stays for its supervisor"
+    with pytest.raises(ChargehandError, match=message):
+        runs.cancel(Repo.discover(toy), run_id, timeout=1.0)
+    assert (run_dir(toy, run_id) / "cancel.request").exists()
 
 
 def test_a_live_supervisor_is_not_lost(toy, capsys):
