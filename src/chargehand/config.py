@@ -4,6 +4,7 @@ The defaults are the template that `chargehand init` writes, so the two can't dr
 """
 
 import re
+import shlex
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -258,6 +259,9 @@ def _env_names(where: str, value: object) -> tuple[str, ...]:
     return tuple(_env_name(where, item) or _word(where, item) for item in _texts(where, value))
 
 
+# Go's flag package takes one dash or two, and a value after "=".
+_SKIP_PERMISSIONS = re.compile(r"--?dangerously-skip-permissions(=.*)?")
+
 _PREFIX_SEGMENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
 
@@ -362,6 +366,15 @@ def parse(text: str, source: str = FILENAME) -> Config:
     config = Config(**sections)
     if config.worker.auth == "api_key" and not config.worker.api_key_env:
         raise ConfigError(f'{source}: [worker] auth = "api_key" needs api_key_env')
+    try:
+        binary_words = shlex.split(config.worker.binary)
+    except ValueError as e:
+        raise ConfigError(f"{source}: [worker] binary doesn't split into words: {e}") from None
+    if any(_SKIP_PERMISSIONS.fullmatch(w) for w in (*binary_words, *config.worker.extra_args)):
+        raise ConfigError(
+            f"{source}: [worker] binary and extra_args can't pass "
+            "--dangerously-skip-permissions; Chargehand adds it in bwrap mode only"
+        )
     if config.worker.prompt_via == "stream" and config.worker.stdin_mode == "pty":
         raise ConfigError(
             f'{source}: [worker] prompt_via = "stream" writes the brief to stdin, '

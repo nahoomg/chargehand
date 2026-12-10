@@ -188,6 +188,7 @@ Notes:
 - `auth = "api_key"` passes through the one variable named by `api_key_env`. agy reads `GEMINI_API_KEY`, and uses it only when its settings say `"modelProvider": "gemini"` (agy's docs; docs/SPIKE.md P9). Chargehand never edits agy's settings. Passing `--settings '{"modelProvider": "gemini"}'` for the run instead is untested and left to Phase 4.
 - `stdin_mode` is `devnull` or `pty` (a pseudo-terminal on stdin only). `prompt_via` is `argv` (`-p <brief>`) or `stream` (the brief as one stream-json input event). Phase 0 kept both defaults: with `devnull` and `argv`, agy 1.5.17 answered in 7 s, and a pty also worked (docs/SPIKE.md P2, P3).
 - `prompt_via = "stream"` writes the brief to the worker's stdin, so it needs stdin to be a pipe: together with `stdin_mode = "pty"` it's a config error.
+- `extra_args` and the words of `binary` can't include `--dangerously-skip-permissions`, in any spelling Go's flag parser accepts: Chargehand adds it itself, in bwrap mode only (AC7.2).
 - `soft_deny_patterns` are still guesses: Phase 0 saw no soft-deny (docs/SPIKE.md P4). Replace them once a real notice is recorded. The second `auth_patterns` entry is agy's text when it has no usable login (docs/SPIKE.md P5b).
 - `extra` gate commands may use `{base}`, `{head}` and `{ws}`. Chargehand shell-quotes them before substituting.
 - Unknown keys are errors. A missing file means the defaults above, except that `verify.commands` empty is a `doctor` warning.

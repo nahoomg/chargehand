@@ -85,6 +85,15 @@ def test_unknown_keys_rejected(text, message):
         ("[pricing]\ninput_per_mtok = -1\n", "input_per_mtok must be a number of at least 0"),
         ('[tickets]\nroot = ""\n', "root must not be empty"),
         ('[worker]\nauth = "api_key"\n', 'auth = "api_key" needs api_key_env'),
+        *(
+            (f"[worker]\n{setting}\n", "can't pass --dangerously-skip-permissions")
+            for setting in (
+                'extra_args = ["--dangerously-skip-permissions"]',
+                'extra_args = ["--model", "x", "-dangerously-skip-permissions=true"]',
+                'binary = "agy --dangerously-skip-permissions"',
+            )
+        ),
+        ('[worker]\nbinary = "agy \'unclosed"\n', "binary doesn't split into words"),
         (
             '[worker]\nprompt_via = "stream"\nstdin_mode = "pty"\n',
             'prompt_via = "stream" writes the brief to stdin, so it needs stdin_mode = "devnull"',
