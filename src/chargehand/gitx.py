@@ -199,6 +199,22 @@ def head_branch(repo: Path) -> str | None:
     return run(repo, "symbolic-ref", "--quiet", "HEAD", ok=(0, 1)).stdout.strip() or None
 
 
+def diff_patch(repo: Path, base: str, head: str) -> str:
+    """`git diff --stat --patch base head`, with no color, external diff or textconv."""
+    return run(
+        repo,
+        "diff",
+        "--stat",
+        "--patch",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        base,
+        head,
+        "--",
+    ).stdout
+
+
 def status_porcelain(repo: Path) -> list[str]:
     """`git status --porcelain`: one line per changed or untracked path, ignored ones left out."""
     return run(repo, "status", "--porcelain").stdout.splitlines()

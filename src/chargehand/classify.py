@@ -133,9 +133,13 @@ def envelope(text: str) -> dict | None:
 
 def usage(result: dict | None) -> dict[str, int]:
     """The result's token counts (SPEC §4.5). Missing or malformed counts are 0."""
-    found = result.get("usage") if result is not None else None
-    counts = found if isinstance(found, dict) else {}
-    return {key: _count(counts.get(key)) for key in USAGE_KEYS}
+    return counts(result.get("usage") if result is not None else None)
+
+
+def counts(found: object) -> dict[str, int]:
+    """A usage object's token counts, each key of USAGE_KEYS, with 0 for a bad value."""
+    given = found if isinstance(found, dict) else {}
+    return {key: _count(given.get(key)) for key in USAGE_KEYS}
 
 
 def _count(value: object) -> int:

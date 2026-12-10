@@ -308,9 +308,20 @@ def test_ac2_3_user_checkout_untouched(tmp_path, capsys, checkout_snapshot):
     assert start_run(capsys, toy, "calc/02", "--note-file", note) == "calc-02-a1"
     wait_for(toy, "calc-02-a1", "review")
     assert gitx.rev_parse(toy, "refs/chargehand/runs/calc-02-a1")
-    for args in (["status", "--json"], ["clean"], ["clean", "--run", "calc-01-a1", "--purge"]):
+    for args in (
+        ["status", "--json"],
+        ["wait", "--all", "calc-01-a1", "calc-02-a1"],
+        ["show", "calc-02-a1", "--diff"],
+        ["show", "calc-02-a1", "--gates"],
+        ["usage"],
+        ["clean"],
+        ["clean", "--run", "calc-01-a1", "--purge"],
+    ):
         code, _, err = run_cli(capsys, "--repo", toy, *args)
         assert code == 0, (args, err)
+    assert start_run(capsys, toy, "calc/03", scenario="hang") == "calc-03-a1"
+    wait_for(toy, "calc-03-a1", "running", worker_pgid=...)
+    assert run_cli(capsys, "--repo", toy, "cancel", "calc-03-a1")[0] == 0
 
     assert snapshot(toy) == before
     assert not (tmp_path / "hook-ran").exists()

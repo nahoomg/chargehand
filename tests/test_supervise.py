@@ -205,17 +205,15 @@ def wait_for_worker(toy, run_id):
     return wait_for(toy, run_id, "running", worker_pgid=...)
 
 
-@pytest.mark.parametrize("command", ["status", "dispatch"])
+@pytest.mark.parametrize("command", ["status", "wait", "dispatch"])
 def test_ac3_7_supervisor_lost(toy, log_dir, capsys, command):
     run_id = start_run(capsys, toy, "calc/01", scenario="hang", log_dir=log_dir)
     run = wait_for_worker(toy, run_id)
     record = fake_record(log_dir, "grandchild")
     os.kill(run.supervisor_pid, signal.SIGKILL)
     assert wait_gone(run.supervisor_pid)
-    if command == "status":
-        code, out, err = run_cli(capsys, "--repo", toy, "status")
-    else:
-        code, out, err = run_cli(capsys, "--repo", toy, "dispatch", "calc/01")
+    args = {"status": ["status"], "wait": ["wait"], "dispatch": ["dispatch", "calc/01"]}
+    code, out, err = run_cli(capsys, "--repo", toy, *args[command])
     assert code == 0, err
     assert err.startswith(
         f"chargehand: warning: {run_id}: supervisor {run.supervisor_pid} is gone; "
@@ -225,6 +223,11 @@ def test_ac3_7_supervisor_lost(toy, log_dir, capsys, command):
     assert (lost.state, lost.reason) == ("failed", "supervisor_lost")
     # The worker's group went too, the hanging fake and its grandchild.
     assert wait_gone(record["pid"]) and wait_gone(record["grandchild"])
+    if command == "wait":
+        # The run was active when wait started, so it is the one that finished.
+        assert [(e["run"], e["reason"]) for e in json.loads(out)["finished"]] == [
+            (run_id, "supervisor_lost")
+        ]
     if command == "dispatch":
         assert out == "calc-01-a2\n"  # a lost run spends no attempt
         wait_for(toy, "calc-01-a2", "review")
@@ -272,6 +275,47 @@ def test_a_supervisor_error_ends_the_run(toy, capsys):
     assert run.detail.startswith("supervisor error: [Errno 21] Is a directory")
     log = (run_dir(toy, run_id) / "supervisor.log").read_text()
     assert "Traceback" in log and "IsADirectoryError" in log
+
+
+def test_ac3_6_cancel(toy, log_dir, capsys):
+    run_id = start_run(capsys, toy, "calc/01", scenario="slow", seconds=60, log_dir=log_dir)
+    run = wait_for_worker(toy, run_id)
+    record = fake_record(log_dir)
+    assert run_cli(capsys, "--repo", toy, "cancel", run_id) == (0, f"{run_id}: canceled\n", "")
+    canceled = state.read_run(run_dir(toy, run_id))
+    assert (canceled.state, canceled.reason, canceled.detail) == (
+        "canceled",
+        None,
+        "canceled on request",
+    )
+    assert wait_gone(record["pid"])
+    assert proc.group_members(run.worker_pgid) == []
+    assert run_cli(capsys, "--repo", toy, "cancel", run_id) == (
+        4,
+        "",
+        f"chargehand: {run_id} is canceled; only an active run can be canceled\n",
+    )
+
+
+def test_ac3_6_cancel_a_run_whose_supervisor_is_gone(toy, log_dir, capsys):
+    run_id = start_run(capsys, toy, "calc/01", scenario="hang", log_dir=log_dir)
+    run = wait_for_worker(toy, run_id)
+    record = fake_record(log_dir, "grandchild")
+    os.kill(run.supervisor_pid, signal.SIGKILL)
+    assert wait_gone(run.supervisor_pid)
+    assert run_cli(capsys, "--repo", toy, "cancel", run_id) == (0, f"{run_id}: canceled\n", "")
+    canceled = state.read_run(run_dir(toy, run_id))
+    assert (canceled.state, canceled.detail) == ("canceled", "canceled; its supervisor was gone")
+    assert wait_gone(record["pid"]) and wait_gone(record["grandchild"])
+
+
+def test_cancel_rejects_bad_runs(toy, capsys):
+    assert run_cli(capsys, "--repo", toy, "cancel", "calc-01-a1") == (
+        1,
+        "",
+        "chargehand: no run calc-01-a1\n",
+    )
+    assert run_cli(capsys, "--repo", toy, "cancel", "x/../y")[0] == 2
 
 
 def test_a_cancel_request_stops_the_worker(toy, log_dir, capsys):
