@@ -155,7 +155,9 @@ class Supervisor:
             return
         current = self.move("running", started_at=state.now(), sandbox=sandbox)
         if self.setup(cfg):
-            self.work(cfg, current, sandbox)
+            # What the setup commands left, so only the worker is blamed for later changes.
+            setup_config = workspace.git_config(self.repo, self.run_id)
+            self.work(cfg, current, sandbox, setup_config)
 
     def setup(self, cfg: Config) -> bool:
         """Run the `[setup] commands` in the clone (SPEC §6.3 step 2). False if the run ended."""
@@ -193,7 +195,9 @@ class Supervisor:
                 return False
         return True
 
-    def work(self, cfg: Config, current: state.Run, sandbox: str) -> None:
+    def work(
+        self, cfg: Config, current: state.Run, sandbox: str, setup_config: bytes | None
+    ) -> None:
         """Run the worker, fetch its branch back, classify the outcome, then gate it."""
         try:
             command = adapter.build(cfg, self.run_id, self.run_dir, sandbox)
@@ -248,7 +252,7 @@ class Supervisor:
             "worker_summary": summary if isinstance(summary, str) else None,
         }
         try:  # before any git command in the clone (SPEC §6.5)
-            git_changes = workspace.secure(self.repo, self.run_id)
+            git_changes = workspace.secure(self.repo, self.run_id, setup_config)
         except (ChargehandError, OSError) as e:
             self.end("failed", reason="worker_error", detail=str(e), **changes)
             return

@@ -144,6 +144,39 @@ def test_clone_commit_and_fetch_back(repo, tmp_path):
         gitx.fetch_branch(repo, ws, "crew/calc-01-a1", "refs/heads/main")
 
 
+def test_git_on_a_clone_never_looks_for_a_repository(repo, tmp_path):
+    ws = tmp_path / "ws"
+    git(tmp_path, "clone", "-q", str(repo), str(ws))
+    assert gitx.rev_parse(gitx.Clone(ws), "HEAD") == git(repo, "rev-parse", "HEAD").strip()
+    # Without .git/HEAD, plain git takes ws itself for a bare repository and its config.
+    (ws / ".git" / "HEAD").rename(ws / ".git" / "HEAD.moved")
+    (ws / "HEAD").write_text("ref: refs/heads/main\n")
+    (ws / "refs").mkdir()
+    (ws / "objects").mkdir()
+    (ws / "config").write_text("[core]\n\tbare = true\n")
+    assert git(ws, "rev-parse", "--is-bare-repository").strip() == "true"
+    with pytest.raises(GitError, match="not a git repository"):
+        gitx.rev_parse(gitx.Clone(ws), "HEAD")
+
+
+def test_status_leaves_nested_repositories_alone(repo, tmp_path):
+    hook_log = tmp_path / "hook.log"
+    hook = tmp_path / "hook.sh"
+    hook.write_text(f"#!/bin/sh\necho ran >> '{hook_log}'\nexit 1\n")
+    hook.chmod(0o755)
+    sub = repo / "sub"
+    git(repo, "init", "-q", str(sub))
+    git(sub, "commit", "-q", "--allow-empty", "-m", "nested")
+    git(repo, "add", "sub")
+    git(repo, "commit", "-q", "-m", "add a nested repository")
+    git(sub, "config", "core.fsmonitor", str(hook))
+    git(repo, "status", "--porcelain")
+    assert "ran" in hook_log.read_text()  # plain git status ran the nested repo's hook
+    hook_log.unlink()
+    assert gitx.status_porcelain(gitx.Clone(repo)) == []
+    assert not hook_log.exists()
+
+
 def test_log_head_branch_and_status(repo):
     base = git(repo, "rev-parse", "HEAD").strip()
     commit(repo, {"calc.py": "# one\n"}, "feat: one")

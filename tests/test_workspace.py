@@ -146,6 +146,26 @@ def test_secure_puts_back_the_clone_git_setup(repo, tmp_path):
     assert outside.read_text() == "[core]\n\tfsmonitor = /tmp/evil\n"
 
 
+def test_secure_reports_only_what_changed_after_setup(repo):
+    run_dir, ws, _ = make_clone(repo)
+    saved = (run_dir / "clone-config").read_bytes()
+    git(ws, "config", "core.hooksPath", ".husky")  # as a setup command might
+    after_setup = workspace.git_config(repo, RUN_ID)
+    assert workspace.secure(repo, RUN_ID, after_setup) == []
+    assert (ws / ".git" / "config").read_bytes() == saved  # git still runs with dispatch's copy
+    git(ws, "config", "core.fsmonitor", "/tmp/evil")  # as the worker might
+    assert workspace.secure(repo, RUN_ID, after_setup) == [".git/config"]
+
+
+def test_secure_refuses_a_git_dir_without_head(repo):
+    _, ws, start = make_clone(repo)
+    (ws / ".git" / "HEAD").rename(ws / ".git" / "HEAD.moved")
+    with pytest.raises(ChargehandError, match=r"ws/\.git has no HEAD any more"):
+        workspace.secure(repo, RUN_ID)
+    with pytest.raises(ChargehandError, match="has no HEAD"):
+        workspace.fetch_back(repo, RUN_ID, "crew/calc-01-a1", start)
+
+
 @pytest.mark.parametrize("replaced", ["git dir by a file", "git dir by a link", "ws by a link"])
 def test_secure_refuses_a_replaced_clone(repo, tmp_path, replaced):
     _, ws, start = make_clone(repo)

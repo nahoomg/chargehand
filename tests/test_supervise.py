@@ -14,6 +14,7 @@ import time
 import fake_agy
 import pytest
 from support import (
+    FAKE_AGY,
     commit,
     copy_toyrepo,
     git,
@@ -477,6 +478,75 @@ def test_the_workers_git_config_runs_nothing_outside_the_worker(toy, tmp_path, c
     clone = run_dir(toy, run_id)
     assert (clone / "ws" / ".git" / "config").read_bytes() == (clone / "clone-config").read_bytes()
     assert gitx.rev_parse(toy, run.run_ref)  # fetched back once the setup was put back
+
+
+def wrapped_fake(script):
+    """A worker binary that runs `script` in the clone, then hands over to the fake."""
+    return shlex.join(["sh", "-c", f'{script} && exec "$0" "$@"', sys.executable, str(FAKE_AGY)])
+
+
+def logging_hook(tmp_path):
+    """An fsmonitor hook that logs whose environment ran it: the worker's, or Chargehand's."""
+    log = tmp_path / "hook.log"
+    hook = tmp_path / "hook.sh"
+    hook.write_text(f'#!/bin/sh\necho "${{CHARGEHAND_RUN_ID:-outside}}" >> "{log}"\nexit 1\n')
+    hook.chmod(0o755)
+    return hook, log
+
+
+def test_a_nested_repository_runs_nothing_outside_the_worker(toy, tmp_path, capsys):
+    # The worker commits a nested repository, then points its core.fsmonitor at the hook.
+    hook, hook_log = logging_hook(tmp_path)
+    script = (
+        "git init -q sub"
+        " && git -C sub -c user.name=w -c user.email=w@localhost commit -q --allow-empty -m x"
+        " && git add sub && git commit -q -m 'feat: nested'"
+        f" && git -C sub config core.fsmonitor {shlex.quote(str(hook))}"
+    )
+    set_config(toy, worker={"binary": wrapped_fake(script)})
+    run_id = start_run(capsys, toy, "calc/01")
+    assert wait_for(toy, run_id, "review").gates == "pass"
+    # The hook ran for the worker's own git status, and never for one of Chargehand's.
+    assert set(hook_log.read_text().split()) == {run_id}
+
+
+def test_a_ws_dressed_as_a_bare_repository_ends_the_run_before_git_runs(toy, capsys):
+    # Without .git/HEAD, plain git would take ws itself for a bare repository.
+    script = (
+        "mv .git/HEAD .git/HEAD.moved && echo 'ref: refs/heads/main' > HEAD"
+        " && mkdir -p refs objects && printf '[core]\\n\\tbare = true\\n' > config"
+    )
+    set_config(toy, worker={"binary": wrapped_fake(script)})
+    run_id = start_run(capsys, toy, "calc/01")
+    run = wait_for(toy, run_id, "failed")
+    assert (run.reason, run.detail) == (
+        "worker_error",
+        f"{run_id}: ws/.git has no HEAD any more, so git won't run in it",
+    )
+
+
+def test_setup_may_change_the_clones_git_config(toy, capsys):
+    # As husky's install does, through npm ci; only the worker is held to the rule.
+    set_config(toy, setup={"commands": ["git config core.hooksPath .husky"]})
+    run_id = start_run(capsys, toy, "calc/01")
+    assert wait_for(toy, run_id, "review").gates == "pass"
+
+
+def test_ac3_5_fetched_back_when_the_worker_cannot_start(toy, tmp_path, capsys):
+    broken = tmp_path / "broken agy"
+    broken.write_text("#!/nonexistent/interpreter\n")
+    broken.chmod(0o755)
+    set_config(
+        toy,
+        worker={"binary": shlex.quote(str(broken))},
+        setup={"commands": ["git commit -q --allow-empty -m 'chore: from setup'"]},
+    )
+    run_id = start_run(capsys, toy, "calc/01")
+    run = wait_for(toy, run_id, "failed")
+    assert run.reason == "worker_error"
+    assert run.detail == f"can't start {broken}: No such file or directory"
+    ws = run_dir(toy, run_id) / "ws"
+    assert gitx.rev_parse(toy, run.run_ref) == git(ws, "rev-parse", "HEAD").strip()
 
 
 def test_a_replaced_git_dir_ends_the_run_before_git_runs_there(toy, capsys):

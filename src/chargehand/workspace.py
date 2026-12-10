@@ -64,14 +64,27 @@ def create(repo: Repo, run_dir: Path, branch: str, start: str) -> Path:
 _REDIRECTS = ("commondir", "config.worktree")
 
 
-def secure(repo: Repo, run_id: str) -> list[str]:
-    """Undo what the worker changed in the clone's git setup, before git runs there again.
+def git_config(repo: Repo, run_id: str) -> bytes | None:
+    """The clone's .git/config as it is now, or None when it isn't a plain file."""
+    config = _checked(repo, run_id) / paths.WS / ".git" / "config"
+    if config.is_symlink() or not config.is_file():
+        return None
+    return config.read_bytes()
+
+
+def secure(repo: Repo, run_id: str, expected: bytes | None = None) -> list[str]:
+    """Put back the clone's git setup as dispatch made it, before git runs there again.
 
     Git reads the clone's .git/config, which the worker can write, and settings such as
     core.fsmonitor, a filter or log.showSignature make git run a command. So the config
     goes back to the copy `create` saved, and the files that point git at other config
-    are removed (SPEC §6.5). Returns what had changed. A clone whose ws or .git isn't a
-    plain directory any more can't be repaired: that raises, and git stays out of it.
+    are removed (SPEC §6.5). A clone whose ws or .git isn't a plain directory any more,
+    or whose .git has lost its HEAD, can't be trusted at all: that raises, and git stays
+    out of it.
+
+    Returns what changed since the config was `expected` (by default the saved copy): the
+    supervisor passes the config as the setup commands left it, so only the worker's own
+    changes are reported.
     """
     run_dir = _checked(repo, run_id)
     git_dir = run_dir / paths.WS / ".git"
@@ -79,20 +92,23 @@ def secure(repo: Repo, run_id: str) -> list[str]:
         if path.is_symlink() or not path.is_dir():
             where = path.relative_to(run_dir)
             raise ChargehandError(f"{run_id}: {where} was replaced, so git won't run in it")
+    head = git_dir / "HEAD"
+    if head.is_symlink() or not head.is_file():
+        raise ChargehandError(f"{run_id}: ws/.git has no HEAD any more, so git won't run in it")
     try:
         saved = (run_dir / paths.CLONE_CONFIG).read_bytes()
     except FileNotFoundError:
         raise ChargehandError(f"{run_id}: there's no saved copy of the clone's config") from None
-    changed = []
-    config = git_dir / "config"
-    if config.is_symlink() or not config.is_file() or config.read_bytes() != saved:
+    current = git_config(repo, run_id)
+    changed = [".git/config"] if current != (saved if expected is None else expected) else []
+    if current != saved:
+        config = git_dir / "config"
         if config.is_dir() and not config.is_symlink():
             shutil.rmtree(config)
         staged = git_dir / ".chargehand-config"
         staged.unlink(missing_ok=True)
         staged.write_bytes(saved)
         staged.replace(config)  # replaces a link itself, never the file it points to
-        changed.append(".git/config")
     for name in _REDIRECTS:
         extra = git_dir / name
         if extra.is_dir() and not extra.is_symlink():
@@ -108,14 +124,15 @@ def secure(repo: Repo, run_id: str) -> list[str]:
 def fetch_back(repo: Repo, run_id: str, branch: str, base_sha: str) -> bool:
     """Copy the clone's branch into the run ref if it has commits beyond the base (AC3.5).
 
-    The clone's git setup is secured first. A branch the worker deleted has nothing to fetch.
+    The clone's git setup is secured first, and git is pinned to its .git. A branch the
+    worker deleted has nothing to fetch.
     """
-    ws = _checked(repo, run_id) / paths.WS
+    clone = gitx.Clone(_checked(repo, run_id) / paths.WS)
     secure(repo, run_id)
     ref = f"refs/heads/{branch}"
-    if gitx.rev_parse(ws, ref) is None or gitx.count_commits(ws, base_sha, ref) == 0:
+    if gitx.rev_parse(clone, ref) is None or gitx.count_commits(clone, base_sha, ref) == 0:
         return False
-    gitx.fetch_branch(repo.root, ws, branch, run_ref(run_id))
+    gitx.fetch_branch(repo.root, clone.ws / ".git", branch, run_ref(run_id))
     return True
 
 

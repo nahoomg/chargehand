@@ -531,12 +531,13 @@ Probe: run `true` and then `sh -c 'test ! -e "$HOME/.ssh" && touch <ws-or-tmp>/p
 
 The worker, the `[setup] commands`, the `verify` and `extra` gates, and `verify_merged` all run inside the sandbox. Only gitleaks and git plumbing run outside it, because they read and never execute repository code.
 
-Git does run commands that a repository's own config names: `core.fsmonitor`, filters, `log.showSignature` with `gpg.program`, and others. The worker can write the clone's `.git/config`, so once it has exited, and before Chargehand runs any git command in the clone (fetch back, the gates, gitleaks), the clone's git setup is put back:
-- `.git/config` is replaced by `<run>/clone-config`;
-- `.git/commondir` and `.git/config.worktree`, which point git at other config, are removed;
-- if `ws` or `ws/.git` is no longer a plain directory, git doesn't run there again, and the run ends `failed` with reason `worker_error`.
+Git does run commands that a repository's own config names: `core.fsmonitor`, filters, `log.showSignature` with `gpg.program`, and others. The worker can write anywhere in the clone, so:
+- Every git command Chargehand runs in a clone is pinned to it with `--git-dir ws/.git --work-tree ws`. Git then never goes looking for a repository, so a broken `.git` or a `ws` dressed up as a bare repository can't lead it to config the worker wrote. Fetch back reads from `ws/.git` directly.
+- `git status` there runs with `--ignore-submodules=all`, because git would otherwise run inside a nested repository the worker committed, with that repository's config.
+- Once the worker has exited, before any of those commands (fetch back, the gates, gitleaks), the clone's git setup is put back. `.git/config` is replaced by `<run>/clone-config`, and `.git/commondir` and `.git/config.worktree`, which point git at other config, are removed.
+- If `ws` or `ws/.git` is no longer a plain directory, or `.git/HEAD` is gone, git doesn't run there again, and the run ends `failed` with reason `worker_error`.
 
-The commits gate fails when anything had to be put back (§6.6).
+The commits gate fails when the worker changed the clone's git setup (§6.6). The supervisor notes the config as the setup commands left it, so a change they made, such as husky's `core.hooksPath`, isn't blamed on the worker. Git still runs with dispatch's copy.
 
 ### 6.6 Gates
 

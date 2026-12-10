@@ -50,10 +50,11 @@ def commits(ws: Path, base_sha: str, branch: str, git_changes: Sequence[str] = (
     """At least one commit beyond the base, on the run's branch, nothing uncommitted, and the
     clone's git setup left alone (SPEC §6.6). Ignored files don't count as uncommitted.
     """
-    head = gitx.head_branch(ws)
-    count = gitx.count_commits(ws, base_sha, "HEAD")
-    log = gitx.log_oneline(ws, base_sha, "HEAD", EVIDENCE_LINES)
-    dirty = gitx.status_porcelain(ws)
+    clone = gitx.Clone(ws)  # pinned to its own .git (SPEC §6.5)
+    head = gitx.head_branch(clone)
+    count = gitx.count_commits(clone, base_sha, "HEAD")
+    log = gitx.log_oneline(clone, base_sha, "HEAD", EVIDENCE_LINES)
+    dirty = gitx.status_porcelain(clone)
     evidence = (
         f"$ git log --oneline {base_sha[:12]}..HEAD",
         *log,
