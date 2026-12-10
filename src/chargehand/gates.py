@@ -3,6 +3,7 @@
 Phase 2 runs `commits`. The other five record `skip` until Phase 3 adds them.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,22 +31,24 @@ class Report:
         return tuple(gate for gate in self.gates if gate.result == "fail")
 
 
-def run_all(run_dir: Path, ws: Path, base_sha: str, branch: str) -> Report:
+def run_all(
+    run_dir: Path, ws: Path, base_sha: str, branch: str, git_changes: Sequence[str] = ()
+) -> Report:
     """Run every gate on `base_sha..HEAD` of the clone, then write gates.json and the logs.
 
-    Every gate runs, even after one fails (AC4.1).
+    Every gate runs, even after one fails (AC4.1). `git_changes` is what the worker changed
+    in the clone's git setup, which workspace.secure has put back.
     """
-    found = [commits(ws, base_sha, branch)]
+    found = [commits(ws, base_sha, branch, git_changes)]
     found += [Gate(name, "skip", "added in Phase 3") for name in ORDER[1:]]
     report = Report("fail" if any(g.result == "fail" for g in found) else "pass", tuple(found))
     write(run_dir, report)
     return report
 
 
-def commits(ws: Path, base_sha: str, branch: str) -> Gate:
-    """At least one commit beyond the base, on the run's branch, and nothing uncommitted.
-
-    Ignored files don't count as uncommitted (SPEC §6.6).
+def commits(ws: Path, base_sha: str, branch: str, git_changes: Sequence[str] = ()) -> Gate:
+    """At least one commit beyond the base, on the run's branch, nothing uncommitted, and the
+    clone's git setup left alone (SPEC §6.6). Ignored files don't count as uncommitted.
     """
     head = gitx.head_branch(ws)
     count = gitx.count_commits(ws, base_sha, "HEAD")
@@ -56,6 +59,7 @@ def commits(ws: Path, base_sha: str, branch: str) -> Gate:
         *log,
         "$ git status --porcelain",
         *dirty,
+        *(f"restored after the worker changed it: {name}" for name in git_changes),
     )
     problems = []
     if head != f"refs/heads/{branch}":
@@ -64,6 +68,8 @@ def commits(ws: Path, base_sha: str, branch: str) -> Gate:
         problems.append("no commits beyond the base")
     if dirty:
         problems.append(_count(len(dirty), "uncommitted change"))
+    if git_changes:
+        problems.append(f"the worker changed the clone's git setup: {', '.join(git_changes)}")
     if problems:
         return Gate("commits", "fail", "; ".join(problems), evidence)
     return Gate("commits", "pass", f"{_count(count, 'commit')}, nothing uncommitted", evidence)

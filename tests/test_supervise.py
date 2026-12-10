@@ -5,6 +5,7 @@ lost supervisors and the commits gate (SPEC §6.3, AC2.4, AC3.1 to AC3.7).
 import contextlib
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -362,6 +363,42 @@ def test_a_missing_binary_is_a_worker_error(toy, capsys):
     assert run.detail == (
         "can't start the worker: [worker] binary 'no-such-agy' isn't an executable on PATH"
     )
+
+
+def test_the_workers_git_config_runs_nothing_outside_the_worker(toy, tmp_path, capsys):
+    # The worker points the clone's core.fsmonitor at a hook that logs who ran it.
+    hook_log = tmp_path / "fsmonitor.log"
+    hook = tmp_path / "fsmonitor.sh"
+    hook.write_text(f'#!/bin/sh\necho "${{CHARGEHAND_RUN_ID:-outside}}" >> "{hook_log}"\nexit 1\n')
+    hook.chmod(0o755)
+    plan = tmp_path / "plan.json"
+    actions = [
+        {"write": "sub.txt", "text": "sub"},
+        {"commit": "feat: sub"},
+        {"append": ".git/config", "text": f"[core]\n\tfsmonitor = {hook}\n"},
+    ]
+    plan.write_text(json.dumps({"calc/01": actions}))
+    run_id = start_run(capsys, toy, "calc/01", plan=plan)
+    run = wait_for(toy, run_id, "failed")
+    assert (run.reason, run.gates) == ("gate_failed", "fail")
+    assert run.detail == "commits: the worker changed the clone's git setup: .git/config"
+    # The hook ran for the worker's own git status, and never for one of Chargehand's.
+    assert set(hook_log.read_text().splitlines()) == {run_id}
+    clone = run_dir(toy, run_id)
+    assert (clone / "ws" / ".git" / "config").read_bytes() == (clone / "clone-config").read_bytes()
+    assert gitx.rev_parse(toy, run.run_ref)  # fetched back once the setup was put back
+
+
+def test_a_replaced_git_dir_ends_the_run_before_git_runs_there(toy, capsys):
+    script = "rm -rf .git && echo 'gitdir: /nowhere' > .git"
+    set_config(toy, worker={"binary": shlex.join(["sh", "-c", script, "worker"])})
+    run_id = start_run(capsys, toy, "calc/01")
+    run = wait_for(toy, run_id, "failed")
+    assert (run.reason, run.detail) == (
+        "worker_error",
+        f"{run_id}: ws/.git was replaced, so git won't run in it",
+    )
+    assert gitx.rev_parse(toy, run.run_ref) is None
 
 
 def test_a_run_that_passes_the_gates_waits_for_review(toy, capsys):

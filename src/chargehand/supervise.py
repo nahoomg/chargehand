@@ -222,11 +222,24 @@ class Supervisor:
                 return
         killed = f", stopped for {finished.killed}" if finished.killed else ""
         log(f"worker exited {finished.returncode}{killed} after {finished.seconds:.1f}s")
-        if workspace.fetch_back(self.repo, self.run_id, current.branch, current.base_sha):
-            log(f"fetched {current.branch} into {current.run_ref}")
         result = results[-1] if results else classify.envelope(_head(events_path, EVENTS_MAX))
         if result is not None:
             state.write_json(self.run_dir / paths.RESULT, result)
+        output = result.get("structured_output") if result is not None else None
+        summary = output.get("summary") if isinstance(output, dict) else None
+        changes = {
+            "usage": classify.usage(result),
+            "worker_summary": summary if isinstance(summary, str) else None,
+        }
+        try:  # before any git command in the clone (SPEC §6.5)
+            git_changes = workspace.secure(self.repo, self.run_id)
+        except (ChargehandError, OSError) as e:
+            self.end("failed", reason="worker_error", detail=str(e), **changes)
+            return
+        if git_changes:
+            log(f"put back what the worker changed in the clone's git setup: {git_changes}")
+        if workspace.fetch_back(self.repo, self.run_id, current.branch, current.base_sha):
+            log(f"fetched {current.branch} into {current.run_ref}")
         stderr = _tail(stderr_path, STDERR_TAIL)
         outcome = classify.classify(
             canceled=finished.killed == "cancel",
@@ -243,12 +256,6 @@ class Supervisor:
             log(f"quota: dispatch waits until {ends}")
         if outcome.reason is None and self.canceled():
             outcome = classify.Outcome("canceled", "canceled after the worker finished")
-        output = result.get("structured_output") if result is not None else None
-        summary = output.get("summary") if isinstance(output, dict) else None
-        changes = {
-            "usage": classify.usage(result),
-            "worker_summary": summary if isinstance(summary, str) else None,
-        }
         if outcome.reason == "canceled":
             self.end("canceled", detail=outcome.detail, **changes)
             return
@@ -258,11 +265,11 @@ class Supervisor:
             )
             return
         current = self.move("gating", **changes)
-        self.gate(current)
+        self.gate(current, git_changes)
 
-    def gate(self, current: state.Run) -> None:
+    def gate(self, current: state.Run, git_changes: list[str]) -> None:
         """Run the gates; the run goes to review only when none failed (AC4.6)."""
-        report = gates.run_all(self.run_dir, self.ws, current.base_sha, current.branch)
+        report = gates.run_all(self.run_dir, self.ws, current.base_sha, current.branch, git_changes)
         log(f"gates: {report.overall}")
         if self.canceled():
             self.end("canceled", detail="canceled during the gates", gates=report.overall)

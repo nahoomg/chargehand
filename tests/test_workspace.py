@@ -1,5 +1,7 @@
 """Run clones: create, fetch back and remove, with the marker check (SPEC §6.2, ADR 0002)."""
 
+import shutil
+
 import pytest
 from support import commit, copy_toyrepo, git, new_run
 
@@ -103,6 +105,66 @@ def test_fetch_back_without_the_branch_fetches_nothing(repo, toy):
     assert gitx.rev_parse(toy, workspace.run_ref(RUN_ID)) is None
 
 
+def make_clone(repo):
+    start = workspace.ensure_integration_branch(repo, INT, "main")
+    run_dir = make_run_dir(repo)
+    return run_dir, workspace.create(repo, run_dir, "crew/calc-01-a1", start), start
+
+
+def test_create_saves_the_clone_config(repo):
+    run_dir, ws, _ = make_clone(repo)
+    saved = (run_dir / "clone-config").read_text()
+    assert saved == (ws / ".git" / "config").read_text()
+    assert "pushurl = DISABLED" in saved
+
+
+def test_secure_puts_back_the_clone_git_setup(repo, tmp_path):
+    run_dir, ws, _ = make_clone(repo)
+    saved = (run_dir / "clone-config").read_bytes()
+    git_dir = ws / ".git"
+    with (git_dir / "config").open("a") as f:
+        f.write("[core]\n\tfsmonitor = /tmp/evil\n")
+    (git_dir / "commondir").write_text("/elsewhere\n")
+    (git_dir / "config.worktree").write_text("[log]\n\tshowSignature = true\n")
+    assert workspace.secure(repo, RUN_ID) == [
+        ".git/config",
+        ".git/commondir",
+        ".git/config.worktree",
+    ]
+    assert (git_dir / "config").read_bytes() == saved
+    assert not (git_dir / "commondir").exists()
+    assert not (git_dir / "config.worktree").exists()
+    assert workspace.secure(repo, RUN_ID) == []
+    # A config turned into a link is replaced itself; the file it pointed to stays as it was.
+    outside = tmp_path / "outside.config"
+    outside.write_text("[core]\n\tfsmonitor = /tmp/evil\n")
+    (git_dir / "config").unlink()
+    (git_dir / "config").symlink_to(outside)
+    assert workspace.secure(repo, RUN_ID) == [".git/config"]
+    assert not (git_dir / "config").is_symlink()
+    assert (git_dir / "config").read_bytes() == saved
+    assert outside.read_text() == "[core]\n\tfsmonitor = /tmp/evil\n"
+
+
+@pytest.mark.parametrize("replaced", ["git dir by a file", "git dir by a link", "ws by a link"])
+def test_secure_refuses_a_replaced_clone(repo, tmp_path, replaced):
+    _, ws, start = make_clone(repo)
+    elsewhere = tmp_path / "elsewhere"
+    if replaced == "git dir by a file":
+        shutil.rmtree(ws / ".git")
+        (ws / ".git").write_text(f"gitdir: {elsewhere}\n")
+    elif replaced == "git dir by a link":
+        (ws / ".git").rename(elsewhere)
+        (ws / ".git").symlink_to(elsewhere)
+    else:
+        ws.rename(elsewhere)
+        ws.symlink_to(elsewhere)
+    with pytest.raises(ChargehandError, match="was replaced, so git won't run in it"):
+        workspace.secure(repo, RUN_ID)
+    with pytest.raises(ChargehandError, match="was replaced"):
+        workspace.fetch_back(repo, RUN_ID, "crew/calc-01-a1", start)
+
+
 def test_remove_clones_keeps_the_metadata(repo):
     start = workspace.ensure_integration_branch(repo, INT, "main")
     run_dir = make_run_dir(repo)
@@ -110,7 +172,12 @@ def test_remove_clones_keeps_the_metadata(repo):
     (run_dir / "merged").mkdir()
     (run_dir / "brief.md").write_text("brief\n")
     assert workspace.remove_clones(repo, RUN_ID) == [run_dir / "ws", run_dir / "merged"]
-    assert sorted(p.name for p in run_dir.iterdir()) == [paths.MARKER, "brief.md", "run.json"]
+    assert sorted(p.name for p in run_dir.iterdir()) == [
+        paths.MARKER,
+        "brief.md",
+        "clone-config",
+        "run.json",
+    ]
     assert workspace.remove_clones(repo, RUN_ID) == []
 
 
@@ -151,6 +218,7 @@ def test_purge_run_keeps_the_record_and_feedback_and_drops_the_run_ref(repo, toy
     assert workspace.purge_run(repo, RUN_ID) == [
         "refs/chargehand/runs/calc-01-a1",
         "brief.md",
+        "clone-config",
         "ws",
     ]
     assert sorted(p.name for p in run_dir.iterdir()) == [paths.MARKER, "feedback.md", "run.json"]

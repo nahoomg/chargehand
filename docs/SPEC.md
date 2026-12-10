@@ -207,6 +207,7 @@ Notes:
     brief.md  schema.json   what the worker was given
     note.md                 the lead's note (optional input)
     feedback.md             feedback for the next attempt (optional output, §6.3 and §6.7)
+    clone-config            the clone's .git/config as dispatch left it, put back after the worker (§6.5)
     events.ndjson  stderr.log  result.json  supervisor.log
     cancel.request          written by cancel; the supervisor acts on it (§6.3)
     gates.json  gates/<gate>.log
@@ -420,6 +421,7 @@ Dispatch, under the state-root lock:
    - `git checkout -q --no-recurse-submodules -b <prefix>/<run-id> <int-head-sha>`
    - `git remote set-url --push origin DISABLED`
    - set `user.name` and `user.email` to the main repo's effective values, or to `Chargehand Worker` and `chargehand@localhost` if those are unset
+   - copy the clone's `.git/config` to `<run>/clone-config` (§6.5)
 5. Write `brief.md`, `schema.json`, and `note.md` if given. The brief already contains the newest feedback (§6.7), so `feedback.md` isn't copied. Start the supervisor and record its PID while still holding the lock, then release it and print the run id. Because the PID is on disk before the lock is released, no other command sees a `preparing` run without one (AC3.7). The supervisor's first transition waits for the lock.
 
 Fetch back, in the supervisor after the worker exits. If `rev-list --count <base>..<branch>` in the clone is above 0, run this in the main repo:
@@ -529,10 +531,17 @@ Probe: run `true` and then `sh -c 'test ! -e "$HOME/.ssh" && touch <ws-or-tmp>/p
 
 The worker, the `[setup] commands`, the `verify` and `extra` gates, and `verify_merged` all run inside the sandbox. Only gitleaks and git plumbing run outside it, because they read and never execute repository code.
 
+Git does run commands that a repository's own config names: `core.fsmonitor`, filters, `log.showSignature` with `gpg.program`, and others. The worker can write the clone's `.git/config`, so once it has exited, and before Chargehand runs any git command in the clone (fetch back, the gates, gitleaks), the clone's git setup is put back:
+- `.git/config` is replaced by `<run>/clone-config`;
+- `.git/commondir` and `.git/config.worktree`, which point git at other config, are removed;
+- if `ws` or `ws/.git` is no longer a plain directory, git doesn't run there again, and the run ends `failed` with reason `worker_error`.
+
+The commits gate fails when anything had to be put back (§6.6).
+
 ### 6.6 Gates
 
 All gates compare `<base_sha>..HEAD` in the clone.
-1. **commits:** `rev-list --count` is 1 or more, and `status --porcelain` is empty. Ignored files don't count.
+1. **commits:** `rev-list --count` is 1 or more, `status --porcelain` is empty, HEAD is on the run's branch, and the worker left the clone's git setup alone (§6.5). Ignored files don't count.
 2. **scope:** read `diff --numstat -M` and `diff --name-status -M`. Match paths against `forbidden_paths` with a glob matcher. `**` matches across directories, and `*` and `?` stay within a path segment; implement it with a regex translator. Lockfiles count toward files but not toward lines. Binary files count as 0 lines.
 3. **tests_not_weakened:**
    - fail on a `D` status for a `test_paths` file;
