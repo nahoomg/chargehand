@@ -1,17 +1,23 @@
 """The gates a finished run passes before review, in SPEC §6.6's order (AC4.1).
 
 Every gate runs, even after one fails. `commits`, `scope` and `tests_not_weakened` only
-read the clone's history, through git pinned to the clone (SPEC §6.5).
+read the clone's history, through git pinned to the clone (SPEC §6.5), and `secrets` reads
+the run ref in the main repo. Repository code runs only in `verify` and `extra`, after them.
 """
 
+import collections
 import functools
+import json
 import re
-from collections.abc import Sequence
+import shlex
+import shutil
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from chargehand import gitx, paths, state
-from chargehand.config import Config, Limits
+from chargehand import adapter, gitx, paths, proc, state
+from chargehand.config import Config, Limits, format_duration
+from chargehand.errors import ProcError
 from chargehand.paths import Repo
 
 ORDER = ("commits", "scope", "tests_not_weakened", "secrets", "verify", "extra")
@@ -36,15 +42,26 @@ class Report:
         return tuple(gate for gate in self.gates if gate.result == "fail")
 
 
-def run_all(repo: Repo, run: state.Run, cfg: Config, git_changes: Sequence[str] = ()) -> Report:
+def run_all(
+    repo: Repo,
+    run: state.Run,
+    cfg: Config,
+    git_changes: Sequence[str] = (),
+    *,
+    test_result: str | None = None,
+    canceled: Callable[[], bool] | None = None,
+) -> Report:
     """Run every gate on `base..head` of the run's clone, then write gates.json and the logs.
 
     `head` is the commit HEAD names when the gates start, so every gate sees the same one.
     `git_changes` is what the worker changed in the clone's git setup, which
-    workspace.secure has put back.
+    workspace.secure has put back. `test_result` is the worker's word on its own tests,
+    which `verify` reports and never trusts (AC4.5). Once `canceled` says so, gitleaks and
+    the commands stop.
     """
     run_dir = repo.run_dir(run.run_id)
-    clone = gitx.Clone(run_dir / paths.WS)  # pinned to its own .git (SPEC §6.5)
+    ws = run_dir / paths.WS
+    clone = gitx.Clone(ws)  # pinned to its own .git (SPEC §6.5)
     head = gitx.rev_parse(clone, "HEAD")
     found = [commits(clone, run.base_sha, head, run.branch, git_changes)]
     if head is None:
@@ -52,7 +69,11 @@ def run_all(repo: Repo, run: state.Run, cfg: Config, git_changes: Sequence[str] 
     else:
         found.append(scope(clone, run.base_sha, head, cfg.limits))
         found.append(tests_not_weakened(clone, run.base_sha, head, cfg.limits))
-    found += [Gate(name, "skip", "added in Phase 3") for name in ORDER[3:]]
+    found.append(secrets(repo, run, cfg, canceled))
+    shell = Shell(ws, adapter.base_env(cfg, run.run_id), cfg.verify.timeout, canceled)
+    found.append(verify(shell, cfg.verify.commands, test_result))
+    values = {"base": run.base_sha, "head": head or "HEAD", "ws": str(ws)}
+    found.append(extra(shell, cfg.gates.extra, values))
     report = Report("fail" if any(g.result == "fail" for g in found) else "pass", tuple(found))
     write(run_dir, report)
     return report
@@ -154,6 +175,207 @@ def tests_not_weakened(clone: gitx.Clone, base: str, head: str, limits: Limits) 
         detail = f"{_count(len(suspects), 'removed line')} matching test_patterns"
         return Gate("tests_not_weakened", "warn", detail, evidence)
     return Gate("tests_not_weakened", "pass", "no test file deleted, moved out or retyped")
+
+
+GITLEAKS_MIN = (8, 16)
+GITLEAKS_GIT = (8, 19)  # the first version with the `git` subcommand
+GITLEAKS_REPORT = "gitleaks.json"
+LEAKS_FOUND = 7  # gitleaks's exit code when it finds a leak (--exit-code)
+VERSION_TIMEOUT = 30  # seconds for `gitleaks version`
+
+
+def secrets(
+    repo: Repo, run: state.Run, cfg: Config, canceled: Callable[[], bool] | None = None
+) -> Gate:
+    """gitleaks over the run's commits, as fetched back into the run ref (AC4.4).
+
+    It scans the main repo, never the clone: gitleaks reads .gitleaks.toml and
+    .gitleaksignore from the directory it scans, so in the clone the worker could hide its
+    own secret (SPEC §6.6). The run ref holds the commits that accept merges.
+    """
+    head = gitx.rev_parse(repo.root, run.run_ref)
+    if head is None:
+        return Gate("secrets", "skip", "no commits were fetched back to scan")
+    binary = shutil.which("gitleaks")
+    if binary is None:
+        return _without_gitleaks(cfg, "gitleaks isn't installed")
+    gates_dir = repo.run_dir(run.run_id) / paths.GATES_DIR
+    gates_dir.mkdir(parents=True, exist_ok=True)
+    env = gitx.tool_env()
+    try:
+        asked = _capture([binary, "version"], gates_dir, env, VERSION_TIMEOUT, canceled)
+    except ProcError as e:
+        return Gate("secrets", "fail", f"gitleaks couldn't run: {e}")
+    version = _version(" ".join(asked.lines)) if asked.finished.returncode == 0 else None
+    if version is not None and version < GITLEAKS_MIN:
+        return _without_gitleaks(cfg, f"gitleaks {'.'.join(map(str, version))} is older than 8.16")
+    report = gates_dir / GITLEAKS_REPORT
+    report.unlink(missing_ok=True)
+    scanned = f"{run.base_sha}..{head}"
+    options = [
+        f"--log-opts=--no-ext-diff --no-textconv {scanned}",
+        *("--report-format", "json", "--report-path", str(report)),
+        *("--redact", "--no-banner", "--exit-code", str(LEAKS_FOUND)),
+    ]
+    if version is not None and version >= GITLEAKS_GIT:
+        argv = [binary, "git", *options, str(repo.root)]
+    else:  # 8.16 to 8.18, or a build that doesn't say: every 8.x has `detect`
+        argv = [binary, "detect", "--source", str(repo.root), *options]
+    try:
+        done = _capture(argv, gates_dir, env, cfg.verify.timeout, canceled)
+    except ProcError as e:
+        return Gate("secrets", "fail", f"gitleaks couldn't run: {e}")
+    short = f"{run.base_sha[:12]}..{head[:12]}"
+    evidence = (f"$ {shlex.join(argv)}", *done.lines)
+    if done.finished.killed:
+        return Gate(
+            "secrets", "fail", _stopped("gitleaks", done.finished, cfg.verify.timeout), evidence
+        )
+    if done.finished.returncode == 0:
+        return Gate("secrets", "pass", f"no leaks in {short}", evidence)
+    if done.finished.returncode == LEAKS_FOUND:
+        leaks = _leaks(report)
+        detail = f"gitleaks found {_count(len(leaks), 'leak')} in {short}"
+        return Gate("secrets", "fail", detail, (*leaks, *evidence))
+    return Gate("secrets", "fail", f"gitleaks exited {done.finished.returncode}", evidence)
+
+
+def _without_gitleaks(cfg: Config, why: str) -> Gate:
+    """A missing or unusable gitleaks fails the gate only when it's required (AC4.4)."""
+    if cfg.gates.gitleaks == "required":
+        return Gate("secrets", "fail", f'{why}, and [gates] gitleaks = "required"')
+    return Gate("secrets", "skip", f'{why}; [gates] gitleaks = "optional"')
+
+
+def _version(text: str) -> tuple[int, int, int] | None:
+    """The version in `gitleaks version`'s output, like 8.16.1 or v8.21.2."""
+    match = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", text)
+    return (int(match[1]), int(match[2]), int(match[3] or 0)) if match else None
+
+
+def _leaks(report: Path) -> list[str]:
+    """Each finding in a gitleaks JSON report: rule, file, line and commit, never the secret."""
+    try:
+        findings = json.loads(report.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return [f"couldn't read {report.name}: {e}"]
+    if not isinstance(findings, list):
+        return [f"{report.name} isn't a list of findings"]
+    return [
+        f"{f.get('RuleID')} in {f.get('File')}:{f.get('StartLine')}"
+        f" (commit {str(f.get('Commit') or '')[:12]})"
+        for f in findings
+        if isinstance(f, dict)
+    ]
+
+
+@dataclass(frozen=True)
+class Shell:
+    """Where and how the verify and extra commands run: in the clone, with repository
+    code's environment (SPEC §6.4), each with `[verify] timeout`.
+    """
+
+    ws: Path
+    env: dict[str, str]
+    timeout: int  # seconds
+    canceled: Callable[[], bool] | None = None
+
+
+def verify(shell: Shell, commands: Sequence[str], test_result: str | None) -> Gate:
+    """Run each `[verify] command` here, whatever the worker said about its tests (AC4.5)."""
+    worker = f"the worker reported test_result {test_result or 'nothing'}"
+    if not commands:
+        return Gate("verify", "skip", f"no [verify] commands; {worker}")
+    failures, evidence = _run_commands(shell, commands)
+    if failures:
+        return Gate("verify", "fail", f"{'; '.join(failures)}; {worker}", evidence)
+    return Gate("verify", "pass", f"{_count(len(commands), 'command')} passed; {worker}", evidence)
+
+
+def extra(shell: Shell, commands: Sequence[str], values: Mapping[str, str]) -> Gate:
+    """Run each `[gates] extra` command, with {base}, {head} and {ws} filled in."""
+    if not commands:
+        return Gate("extra", "skip", "no [gates] extra commands")
+    failures, evidence = _run_commands(shell, [substitute(c, values) for c in commands])
+    if failures:
+        return Gate("extra", "fail", "; ".join(failures), evidence)
+    return Gate("extra", "pass", f"{_count(len(commands), 'command')} passed", evidence)
+
+
+_PLACEHOLDER = re.compile(r"\{(base|head|ws)\}")
+
+
+def substitute(command: str, values: Mapping[str, str]) -> str:
+    """`command` with each {base}, {head} and {ws} replaced by its shell-quoted value.
+
+    One pass, so a value that contains a placeholder's text is left alone.
+    """
+    return _PLACEHOLDER.sub(lambda match: shlex.quote(values[match[1]]), command)
+
+
+def _run_commands(shell: Shell, commands: Sequence[str]) -> tuple[list[str], tuple[str, ...]]:
+    """Run each command as `sh -c` in the clone. Returns what failed, and the last lines.
+
+    Every command runs, even after one fails, unless the run is canceled.
+    """
+    failures = []
+    tail: collections.deque[str] = collections.deque(maxlen=EVIDENCE_LINES)
+    for command in commands:
+        tail.append(f"$ {command}")
+        try:
+            done = _capture(
+                ["sh", "-c", command], shell.ws, shell.env, shell.timeout, shell.canceled, tail
+            )
+        except ProcError as e:
+            failures.append(f"`{command}` couldn't run: {e}")
+            tail.append(f"couldn't run: {e}")
+            continue
+        finished = done.finished
+        if finished.killed or finished.returncode != 0:
+            why = _stopped(f"`{command}`", finished, shell.timeout)
+            failures.append(why)
+            tail.append(why)
+        if finished.killed == "cancel":
+            break
+    return failures, tuple(tail)
+
+
+@dataclass(frozen=True)
+class _Captured:
+    finished: proc.Finished
+    lines: Sequence[str]
+
+
+def _capture(
+    argv: Sequence[str],
+    cwd: Path,
+    env: Mapping[str, str],
+    timeout: int,
+    canceled: Callable[[], bool] | None,
+    tail: collections.deque[str] | None = None,
+) -> _Captured:
+    """Run `argv` in its own process group, keeping the last EVIDENCE_LINES lines of output."""
+    if tail is None:
+        tail = collections.deque(maxlen=EVIDENCE_LINES)
+    finished = proc.run_streaming(
+        argv,
+        cwd=cwd,
+        env=env,
+        on_stdout=tail.append,
+        on_stderr=tail.append,
+        hard_timeout=timeout,
+        canceled=canceled,
+    )
+    return _Captured(finished, tail)
+
+
+def _stopped(what: str, finished: proc.Finished, timeout: int) -> str:
+    """Why a command didn't pass: canceled, too slow, or its exit code."""
+    if finished.killed == "cancel":
+        return f"{what} was canceled"
+    if finished.killed:
+        return f"{what} was still running after {format_duration(timeout)}"
+    return f"{what} exited {finished.returncode}"
 
 
 @functools.cache

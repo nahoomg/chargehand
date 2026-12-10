@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -591,16 +592,22 @@ def test_a_run_that_passes_the_gates_waits_for_review(toy, capsys):
     assert run.started_at and run.ended_at and run.started_at <= run.ended_at
     report = json.loads((run_dir(toy, run_id) / "gates.json").read_text())
     assert report["overall"] == "pass"
-    assert [(g["name"], g["result"], g["detail"]) for g in report["gates"]] == [
-        ("commits", "pass", "1 commit, nothing uncommitted"),
-        ("scope", "pass", "1 file, 1 line"),
-        ("tests_not_weakened", "pass", "no test file deleted, moved out or retyped"),
-        *((name, "skip", "added in Phase 3") for name in gates.ORDER[3:]),
-    ]
+    found = {g["name"]: (g["result"], g["detail"]) for g in report["gates"]}
+    assert list(found) == list(gates.ORDER)
+    assert found["commits"] == ("pass", "1 commit, nothing uncommitted")
+    assert found["scope"] == ("pass", "1 file, 1 line")
+    assert found["tests_not_weakened"] == ("pass", "no test file deleted, moved out or retyped")
+    has_gitleaks = shutil.which("gitleaks") is not None
+    assert found["secrets"][0] == ("pass" if has_gitleaks else "skip")
+    assert found["verify"] == ("pass", "1 command passed; the worker reported test_result pass")
+    assert found["extra"] == ("skip", "no [gates] extra commands")
     assert [g["evidence_path"] for g in report["gates"]] == [
         "gates/commits.log",
         "gates/scope.log",
-        *[None] * 4,
+        None,
+        "gates/secrets.log" if has_gitleaks else None,
+        "gates/verify.log",
+        None,
     ]
     log = (run_dir(toy, run_id) / "gates" / "commits.log").read_text().splitlines()
     assert log[0].startswith("$ git log --oneline ")

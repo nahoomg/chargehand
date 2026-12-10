@@ -60,6 +60,19 @@ def env() -> dict[str, str]:
     return safe
 
 
+def tool_env() -> dict[str, str]:
+    """env(), plus SAFE_CONFIG as GIT_CONFIG_* variables: for a tool that runs git itself
+    (gitleaks), so that its git gets the same settings as Chargehand's own.
+    """
+    safe = env()
+    settings = [setting.split("=", 1) for setting in SAFE_CONFIG[1::2]]
+    safe["GIT_CONFIG_COUNT"] = str(len(settings))
+    for n, (key, value) in enumerate(settings):
+        safe[f"GIT_CONFIG_KEY_{n}"] = key
+        safe[f"GIT_CONFIG_VALUE_{n}"] = value
+    return safe
+
+
 @dataclass(frozen=True)
 class Clone:
     """A run clone, which the worker could write to (SPEC §6.5).
