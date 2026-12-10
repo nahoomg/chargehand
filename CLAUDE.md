@@ -26,7 +26,7 @@ Docs, read by path (don't @-import them): spec `docs/SPEC.md`, phases `docs/PLAN
 - `sandbox` builds the command prefix and environment for an isolation mode. It never starts processes itself.
 - `workspace` creates, fetches from and removes run clones. It imports `gitx`, `paths` and `proc`, and it never writes to the user's checkout.
 - `tickets` parses the tickets directory and derives ticket states from data it is handed (run summaries, done marks). It reads no other files, and imports nothing from Chargehand except `paths` and `errors`.
-- `runs` performs `dispatch` (SPEC §6.2) and `clean` (AC8.3) under the state-root lock, from the refusal checks to the brief. Phase 2 starts the supervisor from `dispatch`.
+- `runs` performs `dispatch` (SPEC §6.2) and `clean` (AC8.3) under the state-root lock, from the refusal checks to starting the supervisor. It also handles `cancel`, `wait`, `show` and lost supervisors (AC3.7).
 - `supervise` drives one run: adapter → classify → fetch back → gates → state. `gates`, `classify`, `integrate`, `review`, `cooldown` and `usage` never import `cli`.
 - `state` owns `run.json` reads, writes and transitions. Every state change goes through `state.transition`.
 

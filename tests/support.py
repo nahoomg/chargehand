@@ -4,17 +4,147 @@ Everything here works under `tmp_path`, with the git config that the autouse
 `isolated_env` fixture sets up. Tests never touch the developer's own repos.
 """
 
+import contextlib
 import hashlib
+import json
+import os
 import re
+import shlex
 import shutil
 import subprocess
+import sys
+import time
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from chargehand import cli, state
+from chargehand import cli, config, proc, state
+from chargehand.paths import Repo
 
 SPEC = Path(__file__).resolve().parent.parent / "docs" / "SPEC.md"
 TOYREPO = Path(__file__).resolve().parent / "fixtures" / "toyrepo"
+FAKE_AGY = Path(__file__).resolve().parent / "fake_agy.py"
+# The only way these reach the fake through the scrubbed worker environment (SPEC §9.2).
+FAKE_ENV = ("FAKE_AGY_SCENARIO", "FAKE_AGY_PLAN", "FAKE_AGY_SECONDS", "FAKE_AGY_LOG_DIR")
+
+
+def fake_worker() -> dict[str, dict[str, object]]:
+    """chargehand.toml settings that point the workers at the fake (SPEC §6.4, §9.2)."""
+    env_allow = [*config.parse("").sandbox.env_allow, *FAKE_ENV]
+    return {
+        "worker": {"binary": shlex.join([sys.executable, str(FAKE_AGY)])},
+        "sandbox": {"env_allow": env_allow},
+    }
+
+
+def merged(base: dict, overrides: dict) -> dict:
+    """`base` with each table of `overrides` merged into the table of the same name."""
+    result = {name: dict(values) for name, values in base.items()}
+    for name, values in overrides.items():
+        result.setdefault(name, {}).update(values)
+    return result
+
+
+def toml_text(sections: dict[str, dict[str, object]]) -> str:
+    """TOML for tables of strings, numbers, booleans and lists of them."""
+
+    def value(item: object) -> str:
+        if isinstance(item, bool):
+            return "true" if item else "false"
+        if isinstance(item, list | tuple):
+            return "[" + ", ".join(value(i) for i in item) + "]"
+        if isinstance(item, str):
+            return json.dumps(item)  # a JSON string is a valid TOML basic string
+        return repr(item)
+
+    lines = []
+    for name, values in sections.items():
+        lines += [f"[{name}]", *(f"{key} = {value(item)}" for key, item in values.items()), ""]
+    return "\n".join(lines)
+
+
+def set_config(repo: Path, **sections: dict[str, object]) -> None:
+    """Merge `sections` into the repo's chargehand.toml. The change isn't committed."""
+    path = repo / config.FILENAME
+    current = tomllib.loads(path.read_text()) if path.exists() else {}
+    path.write_text(toml_text(merged(current, sections)))
+
+
+@contextlib.contextmanager
+def fake_env(scenario: str = "ok", **values: object):
+    """Set FAKE_AGY_SCENARIO, and FAKE_AGY_<NAME> for each of `values`, inside the block.
+
+    A supervisor takes its environment when dispatch starts it, so setting them around a
+    dispatch is enough for that run.
+    """
+    names = {"FAKE_AGY_SCENARIO": scenario}
+    names |= {f"FAKE_AGY_{name.upper()}": str(value) for name, value in values.items()}
+    saved = {name: os.environ.get(name) for name in names}
+    os.environ.update(names)
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+def start_run(capsys, repo: Path, *args: object, scenario: str = "ok", **values: object) -> str:
+    """`chargehand dispatch <args>` with the fake set to `scenario`. Returns the run id."""
+    with fake_env(scenario, **values):
+        code, out, err = run_cli(capsys, "--repo", repo, "dispatch", *args)
+    assert code == 0, err
+    return out.strip()
+
+
+WAIT = 60.0  # seconds a test waits for a run to get somewhere
+
+
+def wait_for(repo: Path, run_id: str, *states: str, timeout: float = WAIT, **fields) -> state.Run:
+    """Poll run.json until the run is in one of `states` and has the given field values.
+
+    A field given as ... only has to be set. On timeout it fails with supervisor.log.
+    """
+    run_dir = Repo.discover(repo).run_dir(run_id)
+    deadline = time.monotonic() + timeout
+    while True:
+        run = state.read_run(run_dir)
+        values = {name: getattr(run, name) for name in fields}
+        wanted = all(
+            value is not None if fields[name] is ... else value == fields[name]
+            for name, value in values.items()
+        )
+        if run.state in states and wanted:
+            return run
+        if time.monotonic() >= deadline:
+            log = run_dir / "supervisor.log"
+            raise AssertionError(
+                f"{run_id} is {run.state} {values} after {timeout}s, not {states} {fields}; "
+                f"supervisor.log:\n{log.read_text() if log.exists() else '(none)'}"
+            )
+        time.sleep(0.05)
+
+
+def wait_gone(pid: int, timeout: float = 10.0) -> bool:
+    """True once `pid` has exited, even if it isn't reaped yet."""
+    deadline = time.monotonic() + timeout
+    while proc.alive(pid):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.02)
+    return True
+
+
+def cancel_active(repo: Path) -> None:
+    """Ask each active run's supervisor to stop, and wait until every one has."""
+    runs, _ = state.load_runs(Repo.discover(repo))
+    active = [run for run in runs if run.state in state.ACTIVE_STATES]
+    for run in active:
+        (Repo.discover(repo).run_dir(run.run_id) / "cancel.request").write_text("test\n")
+    for run in active:
+        wait_for(repo, run.run_id, *state.FINAL_STATES, "review")
 
 
 def spec_block(heading: str, lang: str) -> str:
@@ -75,9 +205,14 @@ def run_cli(capsys, *args: object) -> tuple[int, str, str]:
     return code, out, err
 
 
-def copy_toyrepo(dest: Path) -> Path:
-    """A repository at `dest` holding SPEC §12.1's toy repo, committed on main."""
+def copy_toyrepo(dest: Path, **sections: dict[str, object]) -> Path:
+    """A repository at `dest` holding SPEC §12.1's toy repo, committed on main.
+
+    Its chargehand.toml also points the workers at the fake and lets the FAKE_AGY_*
+    variables through to it (§12.1), with any `sections` merged on top.
+    """
     shutil.copytree(TOYREPO, dest)
+    set_config(dest, **merged(fake_worker(), sections))
     git(dest, "init", "-q", "-b", "main")
     git(dest, "add", "-A")
     git(dest, "commit", "-q", "-m", "initial")

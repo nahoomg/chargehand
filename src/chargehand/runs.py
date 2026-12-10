@@ -1,13 +1,28 @@
-"""Run lifecycle: the ticket overview, mark-done, dispatch (SPEC §6.2) and clean (AC8.3).
+"""Run lifecycle: the ticket overview, mark-done, dispatch (SPEC §6.2), clean (AC8.3), lost
+supervisors (AC3.7), and the lead's cancel, wait and show (AC3.6, AC8.1, AC8.2).
 
 Dispatch and clean hold the state-root lock for their whole check-then-act sequence.
 """
 
 import contextlib
+import json
+import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from chargehand import brief, gitx, paths, state, tickets, workspace
+from chargehand import (
+    adapter,
+    brief,
+    cooldown,
+    gitx,
+    paths,
+    proc,
+    state,
+    supervise,
+    tickets,
+    workspace,
+)
 from chargehand.config import Config
 from chargehand.errors import ChargehandError, NotFoundError, RefusedError, UsageError
 from chargehand.paths import Repo
@@ -48,13 +63,17 @@ def mark_done(repo: Repo, config: Config, ticket_arg: str, feature: str | None) 
 def dispatch(
     repo: Repo, config: Config, ticket_arg: str, feature: str | None, note: str | None
 ) -> tuple[str, list[str]]:
-    """Prepare a run for a ready ticket (SPEC §6.2 steps 1 to 5). Returns its id and warnings.
+    """Start a run for a ready ticket (SPEC §6.2). Returns its id and warnings.
 
-    The run stays `preparing`; Phase 2 starts its supervisor here. If anything fails after
-    the run directory exists, the directory is removed again, so no attempt is spent.
+    Runs whose supervisor is gone are marked lost first (AC3.7). The new run's supervisor
+    starts, and its PID is recorded, before the lock is released. If anything fails after
+    the run directory exists, the supervisor is killed and the directory removed again,
+    so no attempt is spent.
     """
     feature_name, number = tickets.parse_ticket_arg(ticket_arg, feature)
+    adapter.sandbox_mode(config)  # refuses bwrap until Phase 4, before anything is made
     with state.locked(repo):
+        lost = reap_lost(repo)
         view = overview(repo, config, feature_name)
         ticket = view.board.find(feature_name, number)
         if ticket is None:
@@ -66,6 +85,8 @@ def dispatch(
                 f"no free slot: max_parallel is {config.worker.max_parallel} "
                 f"and these runs are active: {', '.join(active)}"
             )
+        if (ends := cooldown.until(repo)) is not None:
+            raise RefusedError(f"a quota cooldown runs until {ends}")
         prefix = config.integration.branch_prefix
         integration = f"{prefix}/integration/{ticket.feature}"
         integration_ref = f"refs/heads/{integration}"
@@ -95,6 +116,7 @@ def dispatch(
             created_at=state.now(),
         )
         run_dir = state.create_run(repo, run)
+        pid = None
         try:
             head = workspace.ensure_integration_branch(
                 repo, integration_ref, config.integration.base
@@ -118,11 +140,233 @@ def dispatch(
             brief.write(run_dir, text)
             if note is not None:
                 (run_dir / paths.NOTE).write_text(note, encoding="utf-8")
+            pid = supervise.spawn(repo, run_id)
+            state.record(repo, run_id, expect=frozenset({"preparing"}), supervisor_pid=pid)
         except BaseException:
+            if pid is not None:
+                proc.kill_detached(pid)
             with contextlib.suppress(ChargehandError, OSError):
                 workspace.discard_run(repo, run_id)
             raise
-    return run_id, view.warnings
+    return run_id, [*lost, *view.warnings]
+
+
+def reap_lost(repo: Repo) -> list[str]:
+    """Mark each active run whose supervisor is gone `failed`, reason supervisor_lost (AC3.7).
+
+    What's left of its worker's process group is killed first, once its processes are
+    shown to be the run's, and its branch is fetched back (AC3.5). Returns a warning for
+    each run it marked.
+    """
+    warnings = []
+    with state.locked(repo):
+        runs, _ = state.load_runs(repo)
+        for run in runs:
+            if run.state not in state.ACTIVE_STATES or supervise.is_alive(run):
+                continue
+            stop_worker(run)
+            with contextlib.suppress(ChargehandError, OSError):
+                workspace.fetch_back(repo, run.run_id, run.branch, run.base_sha)
+            if run.supervisor_pid is None:
+                detail = "no supervisor was recorded"
+            else:
+                detail = f"supervisor {run.supervisor_pid} is gone"
+            state.transition(repo, run.run_id, "failed", reason="supervisor_lost", detail=detail)
+            warnings.append(f"{run.run_id}: {detail}; marked it failed (supervisor_lost)")
+    return warnings
+
+
+def stop_worker(run: state.Run) -> None:
+    """Kill what's left of a run's worker group, if its processes carry the run's id."""
+    if run.worker_pgid is not None:
+        proc.kill_marked_group(run.worker_pgid, "CHARGEHAND_RUN_ID", run.run_id)
+
+
+CANCEL_WAIT = 20.0  # seconds that cancel waits for the supervisor to stop the run
+POLL = 0.25  # seconds between looks at the run records while waiting
+
+
+def find_run(repo: Repo, run_id: str) -> state.Run:
+    """The run named on the command line."""
+    if not paths.RUN_ID.fullmatch(run_id):
+        raise UsageError(f"not a run id: {run_id!r}")
+    run_dir = repo.run_dir(run_id)
+    if not repo.is_run_dir(run_dir, run_id) or not (run_dir / paths.RUN_JSON).exists():
+        raise NotFoundError(f"no run {run_id}")
+    return state.read_run(run_dir)
+
+
+def cancel(repo: Repo, run_id: str, timeout: float = CANCEL_WAIT) -> state.Run:
+    """Stop an active run (AC3.6), and return its record once it has stopped.
+
+    The supervisor stops the worker's group when it finds cancel.request (SPEC §6.3). If
+    the supervisor is gone, the run is ended here, and what's left of its worker's group
+    killed.
+    """
+    run = find_run(repo, run_id)
+    if run.state not in state.ACTIVE_STATES:
+        raise RefusedError(f"{run_id} is {run.state}; only an active run can be canceled")
+    run_dir = repo.run_dir(run_id)
+    (run_dir / paths.CANCEL).write_text(f"{state.now()}\n", encoding="utf-8")
+    deadline = time.monotonic() + timeout
+    while True:
+        run = state.read_run(run_dir)
+        if run.state not in state.ACTIVE_STATES:
+            return run
+        if not supervise.is_alive(run):
+            with state.locked(repo):
+                run = state.read_run(run_dir)
+                if run.state in state.ACTIVE_STATES and not supervise.is_alive(run):
+                    stop_worker(run)
+                    with contextlib.suppress(ChargehandError, OSError):
+                        workspace.fetch_back(repo, run_id, run.branch, run.base_sha)
+                    detail = "canceled; its supervisor was gone"
+                    return state.transition(repo, run_id, "canceled", detail=detail)
+            continue
+        if time.monotonic() >= deadline:
+            raise ChargehandError(
+                f"{run_id} is still {run.state} after {timeout:.0f}s; "
+                "the cancel request stays for its supervisor"
+            )
+        time.sleep(POLL)
+
+
+@dataclass(frozen=True)
+class Waited:
+    finished: list[state.Run]  # the watched runs that have left the active states
+    active: list[str]  # every active run of the repository
+    timed_out: bool
+    warnings: list[str]
+
+
+def wait(repo: Repo, run_ids: Sequence[str], *, every: bool, timeout: float) -> Waited:
+    """Block until a watched run, or with `every` each of them, leaves the active states.
+
+    Without run ids it watches the runs active when it starts, and returns at once when
+    there are none (AC8.1). It notices lost supervisors while it waits (AC3.7).
+    """
+    for run_id in run_ids:
+        find_run(repo, run_id)
+    runs, warnings = state.load_runs(repo)
+    watched = list(dict.fromkeys(run_ids)) or [
+        run.run_id for run in runs if run.state in state.ACTIVE_STATES
+    ]
+    deadline = time.monotonic() + timeout
+    while True:
+        warnings += reap_lost(repo)
+        runs, _ = state.load_runs(repo)
+        by_id = {run.run_id: run for run in runs}
+        finished = [
+            by_id[run_id]
+            for run_id in watched
+            if run_id in by_id and by_id[run_id].state not in state.ACTIVE_STATES
+        ]
+        done = len(finished) == len(watched) if every else bool(finished) or not watched
+        if done or time.monotonic() >= deadline:
+            active = [run.run_id for run in runs if run.state in state.ACTIVE_STATES]
+            return Waited(finished, active, not done, warnings)
+        time.sleep(min(POLL, max(0.0, deadline - time.monotonic())))
+
+
+VIEWS = ("brief", "result", "gates", "diff", "events", "stderr", "review")
+SHOW_LINES = 200  # the default --max-lines (AC8.2)
+
+
+def show(repo: Repo, run_id: str, view: str, max_lines: int = SHOW_LINES) -> str:
+    """One view of a run, cut to `max_lines` lines (SPEC §4.1, AC8.2)."""
+    run = find_run(repo, run_id)
+    run_dir = repo.run_dir(run_id)
+    match view:
+        case "brief" | "events" | "stderr":
+            name = {"brief": paths.BRIEF, "events": paths.EVENTS, "stderr": paths.STDERR}[view]
+            text = _file_view(run, run_dir / name)
+        case "result":
+            text = _result_view(run, run_dir)
+        case "gates":
+            text = _gates_view(run, run_dir)
+        case "diff":
+            if gitx.rev_parse(repo.root, run.run_ref) is None:
+                text = f"{run_id} has no commits fetched back into {run.run_ref}\n"
+            else:
+                text = gitx.diff_patch(repo.root, run.base_sha, run.run_ref)
+        case "review":
+            text = _review_view(run, run_dir)
+        case _:
+            raise ValueError(f"no view {view!r}")
+    return truncate(text, max_lines)
+
+
+def truncate(text: str, max_lines: int) -> str:
+    """At most `max_lines` lines of `text`, then `[... N more lines]` for the rest (AC8.2)."""
+    lines = text.splitlines()
+    if len(lines) > max_lines:
+        lines = [*lines[:max_lines], f"[... {len(lines) - max_lines} more lines]"]
+    return "".join(f"{line}\n" for line in lines)
+
+
+def _headline(run: state.Run) -> str:
+    end = f", {run.reason}" if run.reason else ""
+    end += f": {run.detail}" if run.detail else ""
+    return f"{run.run_id} ({run.ticket}, attempt {run.attempt}): {run.state}{end}"
+
+
+def _file_view(run: state.Run, path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return f"{run.run_id} has no {path.name}\n"
+
+
+def _json_file(path: Path) -> object:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        raise ChargehandError(f"can't read {path}: {e}") from None
+
+
+def _result_view(run: state.Run, run_dir: Path) -> str:
+    """The run's state, then what the worker reported: status, error, structured_output."""
+    lines = [_headline(run)]
+    result = _json_file(run_dir / paths.RESULT)
+    if not isinstance(result, dict):
+        lines.append("no result: the worker reported nothing")
+    else:
+        lines.append(f"status: {result.get('status')}")
+        if result.get("error"):
+            lines.append(f"error: {result['error']}")
+        output = result.get("structured_output")
+        if output is None:
+            lines.append("structured_output: none")
+        else:
+            lines += ["structured_output:", *json.dumps(output, indent=2).splitlines()]
+    return "\n".join(lines) + "\n"
+
+
+def _gates_view(run: state.Run, run_dir: Path) -> str:
+    """Each gate's result, then the evidence of the ones that failed or warned."""
+    report = _json_file(run_dir / paths.GATES)
+    if not isinstance(report, dict) or not isinstance(report.get("gates"), list):
+        return f"{_headline(run)}\nno gates have run\n"
+    found = [gate for gate in report["gates"] if isinstance(gate, dict)]
+    lines = [f"overall: {report.get('overall')}"]
+    lines += [f"{g.get('name')}: {g.get('result')} ({g.get('detail')})" for g in found]
+    for gate in found:
+        evidence = gate.get("evidence_path")
+        if gate.get("result") in ("fail", "warn") and isinstance(evidence, str):
+            text = _file_view(run, run_dir / evidence)
+            lines += ["", f"{gate.get('name')} evidence:", *text.splitlines()]
+    return "\n".join(lines) + "\n"
+
+
+def _review_view(run: state.Run, run_dir: Path) -> str:
+    """The lead's verdict and its notes (written by `review`, Phase 3)."""
+    review = _json_file(run_dir / paths.REVIEW)
+    if review is None:
+        return f"{run.run_id} has no review yet\n"
+    notes = _file_view(run, run_dir / paths.REVIEW_NOTES)
+    return json.dumps(review, indent=2) + "\n" + notes
 
 
 @dataclass(frozen=True)

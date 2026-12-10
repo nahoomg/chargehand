@@ -137,11 +137,80 @@ def test_clone_commit_and_fetch_back(repo, tmp_path):
     assert gitx.count_commits(ws, base, "HEAD") == 0
     head = commit(ws, {"calc.py": "def sub(a, b):\n    return a - b\n"}, "feat: sub")
     assert gitx.count_commits(ws, base, "HEAD") == 1
-    gitx.fetch_branch(repo, ws, "crew/calc-01-a1", "refs/chargehand/runs/calc-01-a1")
+    gitx.fetch_branch(repo, ws / ".git", "crew/calc-01-a1", "refs/chargehand/runs/calc-01-a1")
     assert gitx.rev_parse(repo, "refs/chargehand/runs/calc-01-a1") == head
     assert not (repo / ".git" / "FETCH_HEAD").exists()
     with pytest.raises(ChargehandError, match="refusing to write"):
-        gitx.fetch_branch(repo, ws, "crew/calc-01-a1", "refs/heads/main")
+        gitx.fetch_branch(repo, ws / ".git", "crew/calc-01-a1", "refs/heads/main")
+
+
+def test_fetch_reads_exactly_the_git_dir_it_is_given(repo, tmp_path):
+    ws = tmp_path / "ws"
+    git(tmp_path, "clone", "-q", str(repo), str(ws))
+    real = commit(ws, {"calc.py": "# what the gates see\n"}, "feat: real")
+    # A gitfile inside .git: without --strict, upload-pack would try <path>/.git first.
+    decoy = ws / ".git" / "decoy.git"
+    git(tmp_path, "init", "-q", "--bare", str(decoy))
+    git(ws, "push", "-q", str(decoy), "HEAD:refs/heads/main")
+    tree = git(ws, "rev-parse", "HEAD^{tree}").strip()
+    sneaked = git(decoy, "commit-tree", "-m", "feat: sneaked", "-p", real, tree).strip()
+    git(decoy, "update-ref", "refs/heads/main", sneaked)
+    (ws / ".git" / ".git").write_text(f"gitdir: {decoy}\n")
+    git(repo, "fetch", "-q", str(ws / ".git"), "+refs/heads/main:refs/chargehand/runs/plain")
+    assert gitx.rev_parse(repo, "refs/chargehand/runs/plain") == sneaked  # plain git is misled
+    gitx.fetch_branch(repo, ws / ".git", "main", "refs/chargehand/runs/calc-01-a1")
+    assert gitx.rev_parse(repo, "refs/chargehand/runs/calc-01-a1") == real
+
+
+def test_git_on_a_clone_never_looks_for_a_repository(repo, tmp_path):
+    ws = tmp_path / "ws"
+    git(tmp_path, "clone", "-q", str(repo), str(ws))
+    assert gitx.rev_parse(gitx.Clone(ws), "HEAD") == git(repo, "rev-parse", "HEAD").strip()
+    # Without .git/HEAD, plain git takes ws itself for a bare repository and its config.
+    (ws / ".git" / "HEAD").rename(ws / ".git" / "HEAD.moved")
+    (ws / "HEAD").write_text("ref: refs/heads/main\n")
+    (ws / "refs").mkdir()
+    (ws / "objects").mkdir()
+    (ws / "config").write_text("[core]\n\tbare = true\n")
+    assert git(ws, "rev-parse", "--is-bare-repository").strip() == "true"
+    with pytest.raises(GitError, match="not a git repository"):
+        gitx.rev_parse(gitx.Clone(ws), "HEAD")
+
+
+def test_status_leaves_nested_repositories_alone(repo, tmp_path):
+    hook_log = tmp_path / "hook.log"
+    hook = tmp_path / "hook.sh"
+    hook.write_text(f"#!/bin/sh\necho ran >> '{hook_log}'\nexit 1\n")
+    hook.chmod(0o755)
+    sub = repo / "sub"
+    git(repo, "init", "-q", str(sub))
+    git(sub, "commit", "-q", "--allow-empty", "-m", "nested")
+    git(repo, "add", "sub")
+    git(repo, "commit", "-q", "-m", "add a nested repository")
+    git(sub, "config", "core.fsmonitor", str(hook))
+    git(repo, "status", "--porcelain")
+    assert "ran" in hook_log.read_text()  # plain git status ran the nested repo's hook
+    hook_log.unlink()
+    assert gitx.status_porcelain(gitx.Clone(repo)) == []
+    assert not hook_log.exists()
+
+
+def test_log_head_branch_and_status(repo):
+    base = git(repo, "rev-parse", "HEAD").strip()
+    commit(repo, {"calc.py": "# one\n"}, "feat: one")
+    commit(repo, {"calc.py": "# two\n"}, "feat: two")
+    log = gitx.log_oneline(repo, base, "HEAD", 10)
+    assert [line.split(" ", 1)[1] for line in log] == ["feat: two", "feat: one"]
+    assert len(gitx.log_oneline(repo, base, "HEAD", 1)) == 1
+    assert gitx.head_branch(repo) == "refs/heads/main"
+    assert gitx.status_porcelain(repo) == []
+    (repo / "calc.py").write_text("# changed\n")
+    (repo / "new.txt").write_text("new\n")
+    (repo / ".gitignore").write_text("*.log\n")
+    (repo / "ignored.log").write_text("ignored\n")
+    assert sorted(gitx.status_porcelain(repo)) == [" M calc.py", "?? .gitignore", "?? new.txt"]
+    git(repo, "checkout", "-q", "--detach")
+    assert gitx.head_branch(repo) is None
 
 
 def test_diff_numstat_and_name_status(repo):
@@ -226,7 +295,7 @@ def test_clone_checkout_and_fetch_back_never_recurse_into_submodules(repo, tmp_p
     assert not (ws / "sub" / "lib.txt").exists()  # the submodule wasn't checked out
     git(ws, "update-index", "--cacheinfo", f"160000,{moved_on},sub")
     git(ws, "commit", "-q", "-m", "bump sub")
-    gitx.fetch_branch(repo, ws, "crew/calc-01-a1", "refs/chargehand/runs/calc-01-a1")
+    gitx.fetch_branch(repo, ws / ".git", "crew/calc-01-a1", "refs/chargehand/runs/calc-01-a1")
     assert submodule_refs() == before
     # A plain fetch would have gone to the submodule's remote and moved its refs.
     git(repo, "fetch", "-q", str(ws), "+refs/heads/crew/calc-01-a1:refs/chargehand/runs/control")

@@ -8,7 +8,8 @@ from chargehand.paths import Repo
 
 
 @pytest.fixture
-def toy(tmp_path):
+def toy(tmp_path, parked):
+    """The toy repo, where dispatch starts a stand-in supervisor so runs stay preparing."""
     return copy_toyrepo(tmp_path / "toy repo")
 
 
@@ -37,7 +38,14 @@ def test_ac8_3_clean_only_marked(toy, capsys):
     wrong = repo.runs_dir / "calc-08-a1"
     (wrong / "ws").mkdir(parents=True)
     (wrong / paths.MARKER).write_text("calc-07-a1\n")
-    metadata = [paths.MARKER, "brief.md", "run.json", "schema.json"]
+    metadata = [
+        paths.MARKER,
+        "brief.md",
+        "clone-config",
+        "run.json",
+        "schema.json",
+        "supervisor.log",
+    ]
 
     assert run_cli(capsys, "--repo", toy, "clean") == (
         0,
@@ -69,7 +77,8 @@ def test_ac8_3_clean_only_marked(toy, capsys):
 
     assert run_cli(capsys, "--repo", toy, "clean", "--finished", "--purge") == (
         0,
-        "calc-01-a1: removed refs/chargehand/runs/calc-01-a1, brief.md and schema.json\n",
+        "calc-01-a1: removed refs/chargehand/runs/calc-01-a1, brief.md, clone-config,"
+        " schema.json and supervisor.log\n",
         "",
     )
     assert names(first) == [paths.MARKER, "run.json"]
@@ -129,7 +138,7 @@ def test_ac8_3_purge_keeps_the_feedback_for_the_next_brief(toy, capsys):
     (repo.run_dir("calc-01-a2") / "feedback.md").write_text("F2: rename sub to subtract.\n")
     assert run_cli(capsys, "--repo", toy, "clean", "--run", "calc-01-a2", "--purge") == (
         0,
-        "calc-01-a2: removed brief.md, schema.json and ws\n",
+        "calc-01-a2: removed brief.md, clone-config, schema.json, supervisor.log and ws\n",
         "",
     )
     assert run_cli(capsys, "--repo", toy, "dispatch", "calc/01") == (0, "calc-01-a3\n", "")

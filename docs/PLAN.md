@@ -153,15 +153,15 @@ Each `feat` commit includes the tests for what it adds.
 **Goal:** a dispatched run starts a detached supervisor that runs the worker (the fake worker in tests), kills it cleanly on stall or timeout, classifies the outcome, fetches the branch back and records usage. The lead can `wait`, `show` and `cancel`.
 
 **Tasks**
-- [ ] `proc.py`: process groups (`start_new_session=True`), streaming with `selectors`, stall and hard timeouts, TERM then KILL on the group, cancel requests.
-- [ ] `adapter.py`: argv, stdin mode and scrubbed environment (SPEC §6.4). `binary` is split with `shlex`. The sandbox prefix is a no-op until Phase 4.
-- [ ] `classify.py`: SPEC §6.3's order, the minimal schema validator, generated `feedback.md`.
-- [ ] `supervise.py`: the `_supervise` entry point. In this phase, gates other than `commits` record `skip` with detail `added in Phase 3`.
-- [ ] `dispatch` starts the supervisor (AC2.4). `status`, `wait` and `dispatch` detect a lost supervisor (AC3.7).
-- [ ] CLI: `wait`, `show`, `cancel`, `usage`.
-- [ ] `cooldown.py` and the cooldown refusal in `dispatch`. `usage.py`.
-- [ ] `tests/fake_agy.py` with every SPEC §9.2 scenario, and the `no_orphans` fixture.
-- [ ] Prove the gotcha. From this Claude Code session:
+- [x] `proc.py`: process groups (`start_new_session=True`), streaming with `selectors`, stall and hard timeouts, TERM then KILL on the group, cancel requests.
+- [x] `adapter.py`: argv, stdin mode and scrubbed environment (SPEC §6.4). `binary` is split with `shlex`. The sandbox prefix is a no-op until Phase 4. Until then `auto` runs as `scoped`, and `bwrap` makes `dispatch` refuse rather than run the worker without a sandbox.
+- [x] `classify.py`: SPEC §6.3's order, the minimal schema validator, generated `feedback.md`.
+- [x] `supervise.py`: the `_supervise` entry point. In this phase, gates other than `commits` record `skip` with detail `added in Phase 3`.
+- [x] `dispatch` starts the supervisor (AC2.4). `status`, `wait` and `dispatch` detect a lost supervisor (AC3.7).
+- [x] CLI: `wait`, `show`, `cancel`, `usage`.
+- [x] `cooldown.py` and the cooldown refusal in `dispatch`. `usage.py`.
+- [x] `tests/fake_agy.py` with every SPEC §9.2 scenario, and the `no_orphans` fixture.
+- [x] Prove the gotcha. From this Claude Code session:
   1. In a toy copy whose `chargehand.toml` points `binary` at the fake and lists the `FAKE_AGY_*` names in `env_allow`, run `FAKE_AGY_SCENARIO=slow FAKE_AGY_SECONDS=20 uv run chargehand dispatch calc/01`.
   2. Let the Bash call end.
   3. Run `chargehand status` 10 seconds and 30 seconds later.
@@ -247,7 +247,7 @@ Each `feat` commit includes the tests for what it adds.
 **Goal:** workers and repository code run in the sandbox, the adapter matches the real `agy` (from SPIKE), `doctor` checks the setup, the Claude Code plugin is valid and installed, and one live run passes.
 
 **Tasks**
-- [ ] `sandbox.py`: `scoped`, `bwrap` and `auto` with the probe (SPEC §6.5). Apply it to the worker, setup, verify, extra and `verify_merged`.
+- [ ] `sandbox.py`: `scoped`, `bwrap` and `auto` with the probe (SPEC §6.5). Apply it to the worker, setup, verify, extra and `verify_merged`. Remove Phase 2's `bwrap` refusal in `dispatch`.
 - [ ] Close the session-bus gap in SPEC §6.5 (docs/SPIKE.md P5b). Either expose only what agy's sign-in needs, for example the bus socket alone or a D-Bus proxy limited to the Secret Service, and test that `systemd --user` and the SSH and gpg agent sockets are unreachable from the sandbox; or record the accepted risk in an ADR.
 - [ ] Rerun SPIKE P6 (`structured_output`) and P7 (workspace skills) once the agy quota allows. Confirm that `AGY_CLI_DISABLE_AUTO_UPDATE=true` works: at least 15 minutes after the last agy run (agy's update debounce), run `agy models` with it set and check that no `agy --bg-updater` starts. Update SPEC where the results disagree with agy's docs.
 - [ ] `adapter.py`: apply the SPIKE findings (pty stdin and stream input if needed, agy install paths).

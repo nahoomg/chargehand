@@ -85,6 +85,19 @@ def test_unknown_keys_rejected(text, message):
         ("[pricing]\ninput_per_mtok = -1\n", "input_per_mtok must be a number of at least 0"),
         ('[tickets]\nroot = ""\n', "root must not be empty"),
         ('[worker]\nauth = "api_key"\n', 'auth = "api_key" needs api_key_env'),
+        *(
+            (f"[worker]\n{setting}\n", "can't pass --dangerously-skip-permissions")
+            for setting in (
+                'extra_args = ["--dangerously-skip-permissions"]',
+                'extra_args = ["--model", "x", "-dangerously-skip-permissions=true"]',
+                'binary = "agy --dangerously-skip-permissions"',
+            )
+        ),
+        ('[worker]\nbinary = "agy \'unclosed"\n', "binary doesn't split into words"),
+        (
+            '[worker]\nprompt_via = "stream"\nstdin_mode = "pty"\n',
+            'prompt_via = "stream" writes the brief to stdin, so it needs stdin_mode = "devnull"',
+        ),
     ],
 )
 def test_bad_values_rejected(text, message):
@@ -107,6 +120,14 @@ def test_nested_paths_and_good_values_accepted():
 def test_durations_parsed(text, seconds):
     assert config.parse_duration(text) == seconds
     assert config.parse(f'[verify]\ntimeout = "{text}"\n').verify.timeout == seconds
+    assert config.format_duration(seconds) == text
+
+
+@pytest.mark.parametrize(
+    ("seconds", "text"), [(120, "2m"), (7200, "2h"), (3601, "3601s"), (0, "0s")]
+)
+def test_durations_formatted_in_the_largest_whole_unit(seconds, text):
+    assert config.format_duration(seconds) == text
 
 
 @pytest.mark.parametrize("text", ["15", "1d", "-5m", "0s", "1h30m", "", " 15m", "15 m", "1.5h"])

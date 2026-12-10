@@ -23,6 +23,10 @@ class GitError(ChargehandError):
         super().__init__(f"git {' '.join(args)} {status}: {last}")
 
 
+class ProcError(ChargehandError):
+    """A child process couldn't be started, or its process group wouldn't die."""
+
+
 class StateError(ChargehandError):
     """The state root can't be used: a broken run record, a disallowed transition, a held lock."""
 

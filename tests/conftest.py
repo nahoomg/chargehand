@@ -1,9 +1,17 @@
 """Fixtures shared by every test."""
 
+import contextlib
+import json
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
 import pytest
 from support import snapshot
 
-from chargehand import paths
+from chargehand import paths, proc, supervise
 
 # The toy repo's own tests belong to the toy repo, not to this suite.
 collect_ignore_glob = ["fixtures/*"]
@@ -48,13 +56,21 @@ def isolated_env(tmp_path_factory, monkeypatch):
     """Give every test its own state root, home directory and git global config (SPEC §9.1).
 
     No test then writes to the real state root or `~/.gemini`, or reads the developer's
-    git config. The global config holds a commit identity, so test repos can commit.
+    git config. The global config holds a commit identity, so test repos can commit. An
+    `agy` that only fails comes first on PATH, so a test that forgets to point `[worker]
+    binary` at the fake never reaches the real one.
     """
     base = tmp_path_factory.mktemp("env")
     home = base / "home"
     home.mkdir()
     gitconfig = base / "gitconfig"
     gitconfig.write_text("[user]\n\tname = Test User\n\temail = test@example.com\n")
+    bin_dir = base / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "agy"
+    stub.write_text("#!/bin/sh\necho 'tests must not run the real agy' >&2\nexit 97\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_STATE_HOME", str(base / "state"))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
@@ -63,6 +79,86 @@ def isolated_env(tmp_path_factory, monkeypatch):
     for name in GIT_LOCAL_VARS:
         monkeypatch.delenv(name, raising=False)
     return base
+
+
+ORPHAN_WAIT = 10.0  # seconds a finished test's processes get to exit
+
+
+@pytest.fixture(autouse=True)
+def no_orphans(isolated_env, tmp_path_factory):
+    """Fail a test that leaves a process behind, after killing what it left (SPEC §9.1).
+
+    A process is the test's when it started during the test and either sits in a session
+    or process group recorded in one of the test's run.json files (supervisors and workers
+    each lead their own), or works in a directory under pytest's temporary directory.
+    Zombies don't count: they have exited and only wait for their parent to reap them.
+    """
+    root = Path(os.path.realpath(tmp_path_factory.getbasetemp()))
+    before = _pids()
+    yield
+    deadline = time.monotonic() + ORPHAN_WAIT
+    while (left := _left_behind(before, root, isolated_env)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    for found in left:
+        with contextlib.suppress(OSError):
+            os.kill(found.pid, signal.SIGKILL)
+    assert not left, "processes left behind: " + "; ".join(
+        f"{found.pid} {' '.join(proc.command_line(found.pid) or [])!r}" for found in left
+    )
+
+
+def _pids() -> set[int]:
+    return {int(entry.name) for entry in Path("/proc").iterdir() if entry.name.isdigit()}
+
+
+def _recorded_ids(base: Path) -> set[int]:
+    """The supervisor and worker group ids that the test's run records name."""
+    ids = set()
+    for run_json in (base / "state").glob("chargehand/*/runs/*/run.json"):
+        try:
+            record = json.loads(run_json.read_text())
+        except (OSError, ValueError):
+            continue
+        ids.update(record.get(key) for key in ("supervisor_pid", "worker_pgid"))
+    return {i for i in ids if isinstance(i, int)}
+
+
+def _left_behind(before: set[int], root: Path, base: Path) -> list[proc.ProcessInfo]:
+    ids = _recorded_ids(base)
+    left = []
+    for pid in _pids() - before:
+        found = proc.info(pid)
+        if found is None or found.state in ("Z", "X"):
+            continue
+        try:
+            cwd = Path(f"/proc/{pid}/cwd").readlink()
+        except OSError:
+            cwd = None
+        if found.sid in ids or found.pgid in ids or (cwd and cwd.is_relative_to(root)):
+            left.append(found)
+    return left
+
+
+@pytest.fixture
+def parked(monkeypatch):
+    """Make dispatch start a stand-in supervisor that only sleeps, so runs stay preparing.
+
+    Its command line names the run the way a real supervisor's does, so it counts as
+    alive (AC3.7), and tests move the run on with state.transition. Each stand-in is
+    killed when the test ends. Yields their PIDs.
+    """
+    pids = []
+
+    def spawn(repo, run_id):
+        run_dir = repo.run_dir(run_id)
+        argv = [sys.executable, "-c", "import time; time.sleep(300)", "_supervise", run_id]
+        pids.append(proc.spawn_detached(argv, cwd=run_dir, log_path=run_dir / "supervisor.log"))
+        return pids[-1]
+
+    monkeypatch.setattr(supervise, "spawn", spawn)
+    yield pids
+    for pid in pids:
+        proc.kill_detached(pid)
 
 
 @pytest.fixture

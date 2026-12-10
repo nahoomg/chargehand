@@ -137,3 +137,68 @@ Append one entry per session, newest at the bottom. Keep each entry short and fa
 - **Exact next step:**
   1. The human merges PR #1, then PR #2, both with a merge commit. Merging #1 deletes `phase-0-scaffold`, and GitHub retargets #2 to `main`.
   2. A fresh session runs `/ship-phase 2`. If the real `/to-tickets` sample exists by then, add it first, on its own branch from `main`.
+
+### 2026-12-10 — Phase 2: supervisor, watchdog and classification — session 3
+- **Done:**
+  - Branch `phase-2-supervisor-watchdog-classification`, cut from `phase-1-tickets-state-clones` at the user's request. PRs #1 and #2 were still open, so PR #3 is stacked on #2, with base `phase-1-tickets-state-clones`.
+  - Planned commits:
+    - `b0612c8` the SPEC decisions;
+    - `1c0a558` proc;
+    - `6172dee` adapter and the fake agy;
+    - `95e0a50` classify;
+    - `1455d74` supervise, the commits gate, and dispatch starting the supervisor;
+    - `11546df` wait, show, cancel and usage;
+    - `010a7c7` cooldown.
+  - Review fixes: `577efa8`, `39a53ae`, `5fe54db`, `931895e`, `10e6eec` and `e80e829`.
+- **Verification:**
+  - `make check`: 487 passed on uv's Python 3.14.10, and 487 on Python 3.12.3 in a separate uv environment.
+  - The detach check from this Claude Code session (PLAN, "prove the gotcha"), in a toy copy pointed at the fake, with its state root in the scratchpad:
+    - `FAKE_AGY_SCENARIO=slow FAKE_AGY_SECONDS=20 uv run chargehand --repo <toy> dispatch calc/01` printed `calc-01-a1` and returned in about 1 s, and that Bash call ended;
+    - `status` 10 s later: `calc-01-a1  calc/01  running  -  -  9s`, `slots_free: 1`;
+    - `status` 30 s later: `calc-01-a1  calc/01  review  -  pass  29s`, `slots_free: 2`;
+    - `supervisor.log`: the worker exited 0 after 20.2 s, the branch was fetched back, the gates passed;
+    - afterwards no `fake_agy` or `_supervise` process was left (checked in `/proc`);
+    - a first try missed the 10 s mark through my own delay, so it was rerun in a fresh copy.
+  - `uv run pytest -q tests/test_supervise.py -k ac3_3`: passes; the stall test takes 1.4 s.
+  - Reviewer subagent:
+    - pass 1: three major gaps, all fixed:
+      - a stopped supervisor didn't fetch back;
+      - git in the clone ran commands named in the worker's `.git/config`;
+      - `extra_args` could carry `--dangerously-skip-permissions`.
+      Five criteria had no test; they have now.
+    - pass 2: two ways around the git-setup fix (a nested repository, and `ws` dressed as a bare repository), and a false failure when a setup command writes git config; all fixed;
+    - pass 3: fetch back could be redirected through a `ws/.git/.git` gitfile; fixed;
+    - pass 4: "No correctness gaps found."
+  - CI on PR #3: green on `e80e829`. The `ci` job ran on Python 3.12.3: 80 files formatted, ruff clean, 487 passed. GitGuardian also passed.
+- **Decisions and why:**
+  - The ten decisions recorded in `b0612c8`. In SPEC: §6.2 step 5, §6.3, §4.1, §4.2, §4.6 and §9.2. In PLAN: the Phase 2 and Phase 4 notes.
+  - **Git on a run clone (SPEC §6.5):** git outside any sandbox would run whatever `core.fsmonitor`, a filter or `log.showSignature` names. So every clone-side git command goes through `gitx.Clone`, pinned with `--git-dir`/`--work-tree`. `status` skips nested repositories. Fetch back uses `upload-pack --strict`. After the worker, the clone's git setup is put back from `clone-config`. A run whose worker changed it fails the commits gate; changes the setup commands made don't count.
+  - **Commits gate:** it also requires HEAD on the run's branch, so a run can't pass with commits the fetch back wouldn't see.
+  - **Phase 1's dispatch and clean tests:** they get a stand-in supervisor that only sleeps (the `parked` fixture), so their runs stay `preparing`. The AC2.3 test runs real supervisors.
+  - **Supervisor start:** a config error when the supervisor starts ends the run `setup_failed`.
+  - **Summary:** the worker's own summary is recorded for every outcome, from `structured_output`.
+- **Deviations from the spec:**
+  - SPEC changed with the review fixes:
+    - §4.2: no skip-permissions flag in `extra_args` or `binary`;
+    - §4.3 and §6.2: `clone-config`, and the strict fetch;
+    - §6.3: fetch back before `supervisor_lost`;
+    - §6.5: git on a run clone;
+    - §6.6: the commits gate.
+  - There are six review-fix commits beyond the planned seven.
+  - CI is watched through the desktop app's PR monitor, not `gh pr checks --watch`.
+- **Open issues:**
+  - **Phase 3:**
+    - The diff gates and gitleaks run git in the clone. They must use `gitx.Clone` after `workspace.secure`, as the supervisor already orders it, with `--no-ext-diff --no-textconv --ignore-submodules=all`.
+    - gitleaks itself runs `git log -p` in the clone, so check which repository and config it uses.
+  - **Phase 4:**
+    - The live run should confirm that real agy leaves the clone's `.git/config` alone, since the commits gate fails runs that change it.
+    - Git on a clone still runs with the supervisor's full environment. With the config put back it runs nothing of the worker's, but a scrubbed environment would add a second wall.
+  - **Brief:** a ticket's own `## Test seams` section appears twice in the brief: in the ticket body, and under "Agreed test seams" (SPEC §4.7 as written).
+  - **Suite time:** about 75 s, up from 10 s, because many tests run real supervisors and fake workers.
+  - **Real sample:** the real `/to-tickets` sample (Phase 1's last task) is still missing.
+- **Quota:**
+  - agy prompts: 0.
+  - Claude plan limits stopped the session once, mid-review (session limit, reset after a few hours). The weekly limit was at 83% near the end.
+- **Exact next step:**
+  1. The human merges PR #1, then #2, then #3, each with a merge commit. `main` requires up-to-date branches, so each PR needs **Update branch** (the merge option) after the one below it merges, then green CI.
+  2. A fresh session runs `/ship-phase 3`. If the real `/to-tickets` sample exists by then, add it first, on its own branch from `main`.
