@@ -54,12 +54,12 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC4.1** Gates run in this order: `commits`, `scope`, `tests_not_weakened`, `secrets`, `verify`, `extra`. All of them run even after a failure. `gates.json` records each one as `pass`, `fail`, `warn` or `skip`, with at most 200 lines of evidence.
 - **AC4.2** `scope` fails when any changed path matches `forbidden_paths`, when more than `max_files` files change, or when more than `max_lines` lines are added plus removed. Lockfiles in `limits.lockfiles` count toward `max_files` but not `max_lines`.
 - **AC4.3** `tests_not_weakened` fails when a file matching `test_paths` is deleted or renamed to a path that doesn't match. It warns, without failing, when removed lines match `test_patterns`.
-- **AC4.4** `secrets` runs gitleaks over `base..head` of the clone. A leak fails the gate. A missing gitleaks binary fails the gate when the setting is `required`, and skips it when `optional`.
+- **AC4.4** `secrets` runs gitleaks over the run's commits, `base..head` as fetched back into the run ref. A leak fails the gate. A missing gitleaks binary, or one older than 8.16, fails the gate when the setting is `required`, and skips it when `optional`.
 - **AC4.5** `verify` runs each `[verify] command` itself, in the clone, inside the sandbox when one is active (§6.5), with `[verify] timeout` each. Any non-zero exit fails the gate. The worker's own `test_result` is reported but never trusted.
 - **AC4.6** If any gate fails, the run ends `failed` with reason `gate_failed`. Otherwise it moves to `review`.
 
 **F5. Review and integration** (§6.7)
-- **AC5.1** `review <run> --verdict approve|changes --notes-file F` works only in state `review`. It stores a copy of the notes, the verdict, the reviewer (default `claude`) and the time.
+- **AC5.1** `review <run> --verdict approve|changes --notes-file F` works only in state `review`. It stores a copy of the notes, the verdict, the reviewer (default `claude`) and the time. A later review of the same run replaces the earlier one.
 - **AC5.2** `accept` refuses (exit 4) unless the run is in `review`, its gates passed, its verdict is `approve`, and the integration branch isn't checked out anywhere.
 - **AC5.3** `accept` merges the run ref into the integration branch with `merge-tree`, `commit-tree` and a compare-and-swap `update-ref`. No working tree or index changes. The merge commit message carries `Ticket:` and `Chargehand-Run:` trailers.
 - **AC5.4** On a conflict, `accept` sets state `conflict`, prints the conflicting paths and exits 5. The integration branch doesn't move.
@@ -115,7 +115,7 @@ Cut in this order: `usage` (F6.2), `verify_merged` (AC5.5, default it to false),
 | `wait [--any \| --all] [--timeout D] [RUN...]` | Blocks until watched runs leave the active states. Without RUN it watches all active runs, and returns at once when there are none. Default `--any --timeout 9m`. It always prints the JSON of §4.6. |
 | `show <run> [--brief \| --result \| --gates \| --diff \| --events \| --stderr \| --review] [--max-lines N]` | Prints one view of a run, truncated per AC8.2. Default `--result`. |
 | `review <run> --verdict approve\|changes --notes-file P [--reviewer NAME]` | Records the lead's verdict. |
-| `accept <run>` | Merges into the integration branch (§6.7). |
+| `accept <run>` | Merges into the integration branch (§6.7). Prints the new head and the branch's log. On a conflict it prints the conflicting paths, one per line. |
 | `reject <run> --feedback-file P` | Sends the run back with feedback. |
 | `cancel <run>` | Stops an active run (§6.3) and prints the state it ended in. Exit 4 when the run isn't active. |
 | `clean [--run R \| --finished] [--purge]` | Removes run clones (AC8.3). Without `--run` it takes every run in a final state. |
@@ -542,35 +542,42 @@ The commits gate fails when the worker changed the clone's git setup (§6.6). Th
 
 ### 6.6 Gates
 
-All gates compare `<base_sha>..HEAD` in the clone.
+All gates compare `<base_sha>..<head>` of the clone, where `<head>` is the commit HEAD names when the gates start. Their git commands run through `gitx.Clone` after the clone's git setup is put back (§6.5), with `--no-ext-diff --no-textconv`. Diffs between two commits also pass `--ignore-submodules=none`, so a `.gitmodules` the worker wrote can't hide a gitlink, and `--submodule=short`, so git never opens a nested repository, even when the user's config says `diff.submodule = log`. Gates 1–4 only read. Repository code runs in gates 5 and 6, after them.
 1. **commits:** `rev-list --count` is 1 or more, `status --porcelain` is empty, HEAD is on the run's branch, and the worker left the clone's git setup alone (§6.5). Ignored files don't count.
-2. **scope:** read `diff --numstat -M` and `diff --name-status -M`. Match paths against `forbidden_paths` with a glob matcher. `**` matches across directories, and `*` and `?` stay within a path segment; implement it with a regex translator. Lockfiles count toward files but not toward lines. Binary files count as 0 lines.
+2. **scope:** read `diff --numstat -M` and `diff --name-status -M`. Match paths against `forbidden_paths` with a glob matcher. A renamed file's old and new paths both count.
+   - A pattern matches the whole path. `**` matches across directories: `**/` also matches no directory at all, and a trailing `/**` also matches the directory's own path. `*` and `?` stay within a path segment. Implement it with a regex translator.
+   - Lockfiles count toward files but not toward lines. A `lockfiles` entry without a `/` matches the file name at any depth; one with a `/` matches the whole path.
+   - Binary files count as 0 lines.
 3. **tests_not_weakened:**
    - fail on a `D` status for a `test_paths` file;
    - fail on an `R` status from a `test_paths` file to a path outside them;
+   - fail on a `T` status (a type change) for a `test_paths` file, such as a test replaced by a symlink;
    - warn on removed lines in `diff -U0` that match `test_patterns`, listing each one.
-4. **secrets:** on gitleaks 8.19 or later, run `gitleaks git --log-opts="<base>..<head>" --report-format json --report-path <run>/gates/gitleaks.json --redact --no-banner --exit-code 7 <ws>`.
-   - 0 means pass, 7 means fail with the report's findings (rule and file, never the secret), and anything else means fail with an error.
-   - gitleaks 8.16–8.18 has no `git` subcommand: run `gitleaks detect --source <ws> --log-opts="<base>..<head>"` with the same other flags. Pick the form from `gitleaks version`.
-5. **verify:** each command runs as `sh -c <command>` in the sandbox (without the agy state dir), with its timeout. Keep the last 200 lines of output.
+4. **secrets:** gitleaks scans the run ref in the main repo, never the clone. gitleaks reads `.gitleaks.toml` and `.gitleaksignore` from the directory it scans, and the git it runs there finds whatever repository and config that directory holds. So in the clone, the worker could write an allowlist that hides its own secret. The run ref holds exactly the commits that `accept` merges: fetch back copies the run's branch (§6.2), and the commits gate checks that HEAD is on it.
+   - With the working directory set to `<run>/gates`, on gitleaks 8.19 or later, run `gitleaks git --log-opts="--no-ext-diff --no-textconv <base>..<run-ref sha>" --report-format json --report-path <run>/gates/gitleaks.json --redact --no-banner --exit-code 7 <repo>`, where `<repo>` is the main repo's top level.
+   - gitleaks 8.16–8.18 has no `git` subcommand: run `gitleaks detect --source <repo>` with the same other flags. Pick the form from `gitleaks version`. An older version counts as missing.
+   - 0 means pass, 7 means fail with the report's findings (rule, file, line and commit, never the secret), and anything else means fail with an error.
+   - Without a run ref there is nothing to scan, and the gate is `skip`.
+   - gitleaks gets the git environment of §6.2 and `[verify] timeout`, and stops on cancel.
+5. **verify:** each command runs as `sh -c <command>` in the sandbox (without the agy state dir), with its timeout. Keep the last 200 lines of output. The detail names the worker's own `test_result`, which is reported but never trusted (AC4.5). With no commands, the gate is `skip`.
 6. **extra:** same as verify, after placeholder substitution.
 
 `gates.json` is `{"overall": "pass"|"fail", "gates": [{"name", "result", "detail", "evidence_path"}]}`.
 
 ### 6.7 Review and integration
 
-`accept <run>`, under the lock:
+`accept <run>` holds the lock for every step except 5:
 1. Check AC5.2. To find checked-out branches, parse `git worktree list --porcelain` for `branch refs/heads/<int>`.
 2. `old = rev-parse <int>`.
 3. `git merge-tree --write-tree --name-only --messages <old> <run_ref>`. Exit 0 gives the tree. Exit 1 is a conflict: set state `conflict`, write feedback naming the paths ("rebase your change onto the latest integration head; conflicts in: ..."), print the paths, and exit 5. Any other code is a runtime error.
-4. `new = commit-tree <tree> -p <old> -p <run_ref>` with the message `Merge <ticket> (<run-id>)`, a blank line, then `Ticket: <ticket>`, `Chargehand-Run: <run-id>` and `Reviewed-by: <reviewer>`.
-5. If `verify_merged` is set:
-   - `update-ref refs/chargehand/verify/<run-id> <new>`;
-   - clone into `<run>/merged`, `checkout --detach <new>`;
-   - run setup, then verify, in the sandbox;
+4. `new = commit-tree <tree> -p <old> -p <run_ref>` with the message `Merge <ticket> (<run-id>)`, a blank line, then `Ticket: <ticket>`, `Chargehand-Run: <run-id>` and `Reviewed-by: <reviewer>`. When the main repo has no `user.name` or `user.email`, the commit gets `Chargehand Worker` and `chargehand@localhost`, like a run clone (§6.2).
+5. If `verify_merged` is set and `[verify] commands` isn't empty, without the lock (each verify command may run for `[verify] timeout`, and a supervisor waits at most 10 minutes for the lock):
+   - `update-ref refs/chargehand/verify/<run-id> <new> <old value, or "">`, which also replaces a ref that an interrupted accept left;
+   - clone into `<run>/merged` (after removing one that an interrupted accept left), then `checkout --detach <new>`;
+   - run setup, then verify, in the sandbox, each with `[verify] timeout`;
    - delete the ref and the directory in a `finally`.
-   On failure, set `changes_requested` with the output tail as feedback, and exit 4.
-6. `update-ref refs/heads/<int> <new> <old>`. If the compare-and-swap fails because the branch moved, recompute from step 2 once; if it fails again, error.
+   On failure, take the lock and, if the run is still in `review`, set `changes_requested` with the output tail as feedback. Then exit 4.
+6. Take the lock again and check AC5.2 again, because the run may have changed while step 5 ran. Then `update-ref refs/heads/<int> <new> <old>`. If the compare-and-swap fails because the branch moved, recompute from step 2 once; if it fails again, error.
 7. Set state `integrated` and `integrated_sha`. Print the new head and `git log --oneline <base>..<int> | head -20`.
 
 Attempt counting: the ticket's runs in any final state except `quota`, `auth`, `canceled` and `supervisor_lost`. `dispatch` refuses when the count reaches `max_attempts`. The next brief includes the newest `feedback.md` among the ticket's runs.
