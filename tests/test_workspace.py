@@ -157,12 +157,14 @@ def test_secure_reports_only_what_changed_after_setup(repo):
     assert workspace.secure(repo, RUN_ID, after_setup) == [".git/config"]
 
 
-def test_secure_refuses_a_git_dir_without_head(repo):
+@pytest.mark.parametrize("part", ["HEAD", "objects", "refs"])
+def test_secure_refuses_an_incomplete_git_dir(repo, part):
+    # Without one of these, git would take ws itself, or a neighbour, for the repository.
     _, ws, start = make_clone(repo)
-    (ws / ".git" / "HEAD").rename(ws / ".git" / "HEAD.moved")
-    with pytest.raises(ChargehandError, match=r"ws/\.git has no HEAD any more"):
+    (ws / ".git" / part).rename(ws / ".git" / f"{part}.moved")
+    with pytest.raises(ChargehandError, match=rf"ws/\.git has no {part} any more"):
         workspace.secure(repo, RUN_ID)
-    with pytest.raises(ChargehandError, match="has no HEAD"):
+    with pytest.raises(ChargehandError, match=f"has no {part}"):
         workspace.fetch_back(repo, RUN_ID, "crew/calc-01-a1", start)
 
 

@@ -510,6 +510,27 @@ def test_a_nested_repository_runs_nothing_outside_the_worker(toy, tmp_path, caps
     assert set(hook_log.read_text().split()) == {run_id}
 
 
+def test_ac3_5_fetch_back_takes_the_branch_the_gates_saw(toy, capsys):
+    # The worker plants a gitfile at .git/.git naming a decoy whose branch has another commit.
+    decoy = ".git/decoy.git"
+    identity = "-c user.name=w -c user.email=w@localhost"
+    script = (
+        f"git init -q --bare {decoy}"
+        f" && git push -q {decoy} HEAD:refs/heads/crew/calc-01-a1"
+        f" && c=$(git --git-dir={decoy} {identity} commit-tree -m 'feat: sneaked'"
+        " -p crew/calc-01-a1 'crew/calc-01-a1^{tree}')"
+        f' && git --git-dir={decoy} update-ref refs/heads/crew/calc-01-a1 "$c"'
+        f' && echo "gitdir: $PWD/{decoy}" > .git/.git'
+    )
+    set_config(toy, worker={"binary": wrapped_fake(script)})
+    run_id = start_run(capsys, toy, "calc/01")
+    run = wait_for(toy, run_id, "review")
+    ws = run_dir(toy, run_id) / "ws"
+    fetched = gitx.rev_parse(toy, run.run_ref)
+    assert fetched == git(ws, "rev-parse", "refs/heads/crew/calc-01-a1").strip()
+    assert git(toy, "log", "-1", "--format=%s", fetched).strip() == "feat: calc/01 (fake ok)"
+
+
 def test_a_ws_dressed_as_a_bare_repository_ends_the_run_before_git_runs(toy, capsys):
     # Without .git/HEAD, plain git would take ws itself for a bare repository.
     script = (

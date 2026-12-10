@@ -238,8 +238,12 @@ def status_porcelain(repo: Path | Clone) -> list[str]:
     return run(repo, "status", "--porcelain", "--ignore-submodules=all").stdout.splitlines()
 
 
-def fetch_branch(repo: Path, source: Path, branch: str, dest_ref: str) -> None:
-    """Copy `branch` of the repository at `source` into `dest_ref` of `repo`."""
+def fetch_branch(repo: Path, git_dir: Path, branch: str, dest_ref: str) -> None:
+    """Copy `branch` of the git directory `git_dir` into `dest_ref` of `repo`.
+
+    upload-pack runs with --strict, so it reads exactly `git_dir`: without it, git would
+    first try `<git_dir>/.git`, which a worker could point at another repository.
+    """
     _check_writable(dest_ref)
     refspec = f"+refs/heads/{branch}:{dest_ref}"
     run(
@@ -249,8 +253,9 @@ def fetch_branch(repo: Path, source: Path, branch: str, dest_ref: str) -> None:
         "--no-write-fetch-head",
         "--no-recurse-submodules",
         "--quiet",
+        "--upload-pack=git upload-pack --strict",
         "--",
-        str(source),
+        str(git_dir),
         refspec,
         timeout=SLOW_TIMEOUT,
     )

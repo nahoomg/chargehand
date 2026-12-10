@@ -427,7 +427,8 @@ Dispatch, under the state-root lock:
 Fetch back, in the supervisor after the worker exits. If `rev-list --count <base>..<branch>` in the clone is above 0, run this in the main repo:
 
 ```bash
-git fetch --no-tags --no-write-fetch-head --no-recurse-submodules <ws> +refs/heads/<branch>:refs/chargehand/runs/<run-id>
+git fetch --no-tags --no-write-fetch-head --no-recurse-submodules \
+  --upload-pack='git upload-pack --strict' <ws>/.git +refs/heads/<branch>:refs/chargehand/runs/<run-id>
 ```
 
 No command recurses into submodules, even when the user's config says `submodule.recurse = true`. A recursing fetch would contact each submodule's remote and write refs in the user's `.git/modules/`.
@@ -532,10 +533,10 @@ Probe: run `true` and then `sh -c 'test ! -e "$HOME/.ssh" && touch <ws-or-tmp>/p
 The worker, the `[setup] commands`, the `verify` and `extra` gates, and `verify_merged` all run inside the sandbox. Only gitleaks and git plumbing run outside it, because they read and never execute repository code.
 
 Git does run commands that a repository's own config names: `core.fsmonitor`, filters, `log.showSignature` with `gpg.program`, and others. The worker can write anywhere in the clone, so:
-- Every git command Chargehand runs in a clone is pinned to it with `--git-dir ws/.git --work-tree ws`. Git then never goes looking for a repository, so a broken `.git` or a `ws` dressed up as a bare repository can't lead it to config the worker wrote. Fetch back reads from `ws/.git` directly.
+- Every git command Chargehand runs in a clone is pinned to it with `--git-dir ws/.git --work-tree ws`. Git then never goes looking for a repository, so a broken `.git` or a `ws` dressed up as a bare repository can't lead it to config the worker wrote. Fetch back reads exactly `ws/.git`: `upload-pack --strict` doesn't first try a `ws/.git/.git` that could name another repository, so the run ref gets the commits the gates checked.
 - `git status` there runs with `--ignore-submodules=all`, because git would otherwise run inside a nested repository the worker committed, with that repository's config.
 - Once the worker has exited, before any of those commands (fetch back, the gates, gitleaks), the clone's git setup is put back. `.git/config` is replaced by `<run>/clone-config`, and `.git/commondir` and `.git/config.worktree`, which point git at other config, are removed.
-- If `ws` or `ws/.git` is no longer a plain directory, or `.git/HEAD` is gone, git doesn't run there again, and the run ends `failed` with reason `worker_error`.
+- If `ws` or `ws/.git` is no longer a plain directory, or `.git` has lost its `HEAD`, `objects` or `refs`, git doesn't run there again, and the run ends `failed` with reason `worker_error`.
 
 The commits gate fails when the worker changed the clone's git setup (§6.6). The supervisor notes the config as the setup commands left it, so a change they made, such as husky's `core.hooksPath`, isn't blamed on the worker. Git still runs with dispatch's copy.
 

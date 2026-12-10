@@ -137,11 +137,29 @@ def test_clone_commit_and_fetch_back(repo, tmp_path):
     assert gitx.count_commits(ws, base, "HEAD") == 0
     head = commit(ws, {"calc.py": "def sub(a, b):\n    return a - b\n"}, "feat: sub")
     assert gitx.count_commits(ws, base, "HEAD") == 1
-    gitx.fetch_branch(repo, ws, "crew/calc-01-a1", "refs/chargehand/runs/calc-01-a1")
+    gitx.fetch_branch(repo, ws / ".git", "crew/calc-01-a1", "refs/chargehand/runs/calc-01-a1")
     assert gitx.rev_parse(repo, "refs/chargehand/runs/calc-01-a1") == head
     assert not (repo / ".git" / "FETCH_HEAD").exists()
     with pytest.raises(ChargehandError, match="refusing to write"):
-        gitx.fetch_branch(repo, ws, "crew/calc-01-a1", "refs/heads/main")
+        gitx.fetch_branch(repo, ws / ".git", "crew/calc-01-a1", "refs/heads/main")
+
+
+def test_fetch_reads_exactly_the_git_dir_it_is_given(repo, tmp_path):
+    ws = tmp_path / "ws"
+    git(tmp_path, "clone", "-q", str(repo), str(ws))
+    real = commit(ws, {"calc.py": "# what the gates see\n"}, "feat: real")
+    # A gitfile inside .git: without --strict, upload-pack would try <path>/.git first.
+    decoy = ws / ".git" / "decoy.git"
+    git(tmp_path, "init", "-q", "--bare", str(decoy))
+    git(ws, "push", "-q", str(decoy), "HEAD:refs/heads/main")
+    tree = git(ws, "rev-parse", "HEAD^{tree}").strip()
+    sneaked = git(decoy, "commit-tree", "-m", "feat: sneaked", "-p", real, tree).strip()
+    git(decoy, "update-ref", "refs/heads/main", sneaked)
+    (ws / ".git" / ".git").write_text(f"gitdir: {decoy}\n")
+    git(repo, "fetch", "-q", str(ws / ".git"), "+refs/heads/main:refs/chargehand/runs/plain")
+    assert gitx.rev_parse(repo, "refs/chargehand/runs/plain") == sneaked  # plain git is misled
+    gitx.fetch_branch(repo, ws / ".git", "main", "refs/chargehand/runs/calc-01-a1")
+    assert gitx.rev_parse(repo, "refs/chargehand/runs/calc-01-a1") == real
 
 
 def test_git_on_a_clone_never_looks_for_a_repository(repo, tmp_path):
@@ -277,7 +295,7 @@ def test_clone_checkout_and_fetch_back_never_recurse_into_submodules(repo, tmp_p
     assert not (ws / "sub" / "lib.txt").exists()  # the submodule wasn't checked out
     git(ws, "update-index", "--cacheinfo", f"160000,{moved_on},sub")
     git(ws, "commit", "-q", "-m", "bump sub")
-    gitx.fetch_branch(repo, ws, "crew/calc-01-a1", "refs/chargehand/runs/calc-01-a1")
+    gitx.fetch_branch(repo, ws / ".git", "crew/calc-01-a1", "refs/chargehand/runs/calc-01-a1")
     assert submodule_refs() == before
     # A plain fetch would have gone to the submodule's remote and moved its refs.
     git(repo, "fetch", "-q", str(ws), "+refs/heads/crew/calc-01-a1:refs/chargehand/runs/control")

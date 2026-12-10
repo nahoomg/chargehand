@@ -92,9 +92,13 @@ def secure(repo: Repo, run_id: str, expected: bytes | None = None) -> list[str]:
         if path.is_symlink() or not path.is_dir():
             where = path.relative_to(run_dir)
             raise ChargehandError(f"{run_id}: {where} was replaced, so git won't run in it")
-    head = git_dir / "HEAD"
-    if head.is_symlink() or not head.is_file():
-        raise ChargehandError(f"{run_id}: ws/.git has no HEAD any more, so git won't run in it")
+    # A git directory needs all three; without one, git would look for a repository elsewhere.
+    for name, plain in (("HEAD", Path.is_file), ("objects", Path.is_dir), ("refs", Path.is_dir)):
+        part = git_dir / name
+        if part.is_symlink() or not plain(part):
+            raise ChargehandError(
+                f"{run_id}: ws/.git has no {name} any more, so git won't run in it"
+            )
     try:
         saved = (run_dir / paths.CLONE_CONFIG).read_bytes()
     except FileNotFoundError:
