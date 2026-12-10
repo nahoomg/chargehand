@@ -13,7 +13,18 @@ import sys
 import traceback
 from pathlib import Path
 
-from chargehand import adapter, brief, classify, config, gates, paths, proc, state, workspace
+from chargehand import (
+    adapter,
+    brief,
+    classify,
+    config,
+    cooldown,
+    gates,
+    paths,
+    proc,
+    state,
+    workspace,
+)
 from chargehand.config import Config, format_duration
 from chargehand.errors import ChargehandError, ProcError
 from chargehand.paths import Repo
@@ -216,15 +227,20 @@ class Supervisor:
         result = results[-1] if results else classify.envelope(_head(events_path, EVENTS_MAX))
         if result is not None:
             state.write_json(self.run_dir / paths.RESULT, result)
+        stderr = _tail(stderr_path, STDERR_TAIL)
         outcome = classify.classify(
             canceled=finished.killed == "cancel",
             killed=finished.killed,
             returncode=finished.returncode,
             result=result,
-            stderr=_tail(stderr_path, STDERR_TAIL),
+            stderr=stderr,
             worker=cfg.worker,
             schema=brief.SCHEMA,
         )
+        if outcome.reason == "quota":  # before the run ends, so its end shows the cooldown
+            error = str(result.get("error") or "") if result is not None else ""
+            ends = cooldown.start(self.repo, f"{error}\n{stderr}", lock_timeout=LOCK_TIMEOUT)
+            log(f"quota: dispatch waits until {ends}")
         if outcome.reason is None and self.canceled():
             outcome = classify.Outcome("canceled", "canceled after the worker finished")
         output = result.get("structured_output") if result is not None else None
@@ -260,6 +276,7 @@ class Supervisor:
             ]
             self.end("failed", reason="gate_failed", detail=detail, evidence=evidence, gates="fail")
         else:
+            cooldown.clear(self.repo, lock_timeout=LOCK_TIMEOUT)  # a run got through (AC6.1)
             self.move("review", gates="pass")
 
     def started(self, pgid: int) -> None:

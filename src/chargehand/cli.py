@@ -16,6 +16,7 @@ from chargehand import (
     __version__,
     classify,
     config,
+    cooldown,
     paths,
     runs,
     state,
@@ -333,7 +334,7 @@ def _board(
         ],
         "active": list(active),
         "slots_free": max(0, cfg.worker.max_parallel - len(active)),
-        "cooldown_until": None,  # the quota cooldown comes with cooldown.py
+        "cooldown_until": cooldown.until(repo),
     }
 
 

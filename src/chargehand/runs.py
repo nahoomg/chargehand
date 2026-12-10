@@ -11,7 +11,18 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from chargehand import adapter, brief, gitx, paths, proc, state, supervise, tickets, workspace
+from chargehand import (
+    adapter,
+    brief,
+    cooldown,
+    gitx,
+    paths,
+    proc,
+    state,
+    supervise,
+    tickets,
+    workspace,
+)
 from chargehand.config import Config
 from chargehand.errors import ChargehandError, NotFoundError, RefusedError, UsageError
 from chargehand.paths import Repo
@@ -74,6 +85,8 @@ def dispatch(
                 f"no free slot: max_parallel is {config.worker.max_parallel} "
                 f"and these runs are active: {', '.join(active)}"
             )
+        if (ends := cooldown.until(repo)) is not None:
+            raise RefusedError(f"a quota cooldown runs until {ends}")
         prefix = config.integration.branch_prefix
         integration = f"{prefix}/integration/{ticket.feature}"
         integration_ref = f"refs/heads/{integration}"

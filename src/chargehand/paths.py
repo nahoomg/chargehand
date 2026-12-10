@@ -89,6 +89,10 @@ class Repo:
     def done_file(self) -> Path:
         return self.state_root / "done.json"
 
+    @property
+    def cooldown_file(self) -> Path:
+        return self.state_root / "cooldown.json"
+
     def run_dir(self, run_id: str) -> Path:
         if not RUN_ID.fullmatch(run_id):
             raise ValueError(f"not a run id: {run_id!r}")

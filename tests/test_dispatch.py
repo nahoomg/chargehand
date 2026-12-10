@@ -17,7 +17,7 @@ from support import (
     write,
 )
 
-from chargehand import brief, config, gitx, paths, proc, state, workspace
+from chargehand import brief, config, cooldown, gitx, paths, proc, state, workspace
 from chargehand.errors import ChargehandError
 from chargehand.paths import Repo
 
@@ -171,6 +171,11 @@ def make_slots_full(toy, tmp_path, capsys):
     return ["calc/02"], "no free slot: max_parallel is 1 and these runs are active: calc-01-a1"
 
 
+def make_cooldown(toy, tmp_path, capsys):
+    ends = cooldown.start(Repo.discover(toy), "Resets in 1h0m0s")
+    return ["calc/01"], f"a quota cooldown runs until {ends}"
+
+
 def make_checked_out(toy, tmp_path, capsys):
     main = git(toy, "rev-parse", "main").strip()
     gitx.update_ref(toy, "refs/heads/crew/integration/calc", main, "")
@@ -188,6 +193,7 @@ REFUSALS = {
     "review": make_review,
     "exhausted": make_exhausted,
     "slots_full": make_slots_full,
+    "cooldown": make_cooldown,
     "checked_out": make_checked_out,
 }
 
