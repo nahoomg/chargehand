@@ -93,6 +93,16 @@ def test_fetch_back_only_with_new_commits(repo, toy):
     assert gitx.rev_parse(toy, "refs/chargehand/runs/calc-01-a1") == head
 
 
+def test_fetch_back_without_the_branch_fetches_nothing(repo, toy):
+    start = workspace.ensure_integration_branch(repo, INT, "main")
+    ws = workspace.create(repo, make_run_dir(repo), "crew/calc-01-a1", start)
+    git(ws, "switch", "-q", "-c", "elsewhere")
+    commit(ws, {"calc.py": "# elsewhere\n"}, "feat: elsewhere")
+    git(ws, "branch", "-q", "-D", "crew/calc-01-a1")
+    assert workspace.fetch_back(repo, RUN_ID, "crew/calc-01-a1", start) is False
+    assert gitx.rev_parse(toy, workspace.run_ref(RUN_ID)) is None
+
+
 def test_remove_clones_keeps_the_metadata(repo):
     start = workspace.ensure_integration_branch(repo, INT, "main")
     run_dir = make_run_dir(repo)

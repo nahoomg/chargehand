@@ -179,6 +179,31 @@ def count_commits(repo: Path, base: str, head: str) -> int:
     return int(run(repo, "rev-list", "--count", f"{base}..{head}").stdout.strip())
 
 
+def log_oneline(repo: Path, base: str, head: str, limit: int) -> list[str]:
+    """`git log --oneline base..head`, newest first, at most `limit` commits."""
+    out = run(
+        repo,
+        "log",
+        "--oneline",
+        "--no-decorate",
+        "--no-color",
+        f"-n{limit}",
+        f"{base}..{head}",
+        "--",
+    ).stdout
+    return out.splitlines()
+
+
+def head_branch(repo: Path) -> str | None:
+    """The branch ref that HEAD points at, or None when HEAD is detached."""
+    return run(repo, "symbolic-ref", "--quiet", "HEAD", ok=(0, 1)).stdout.strip() or None
+
+
+def status_porcelain(repo: Path) -> list[str]:
+    """`git status --porcelain`: one line per changed or untracked path, ignored ones left out."""
+    return run(repo, "status", "--porcelain").stdout.splitlines()
+
+
 def fetch_branch(repo: Path, source: Path, branch: str, dest_ref: str) -> None:
     """Copy `branch` of the repository at `source` into `dest_ref` of `repo`."""
     _check_writable(dest_ref)

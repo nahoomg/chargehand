@@ -4,18 +4,22 @@ Everything here works under `tmp_path`, with the git config that the autouse
 `isolated_env` fixture sets up. Tests never touch the developer's own repos.
 """
 
+import contextlib
 import hashlib
 import json
+import os
 import re
 import shlex
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from chargehand import cli, config, state
+from chargehand import cli, config, proc, state
+from chargehand.paths import Repo
 
 SPEC = Path(__file__).resolve().parent.parent / "docs" / "SPEC.md"
 TOYREPO = Path(__file__).resolve().parent / "fixtures" / "toyrepo"
@@ -64,6 +68,83 @@ def set_config(repo: Path, **sections: dict[str, object]) -> None:
     path = repo / config.FILENAME
     current = tomllib.loads(path.read_text()) if path.exists() else {}
     path.write_text(toml_text(merged(current, sections)))
+
+
+@contextlib.contextmanager
+def fake_env(scenario: str = "ok", **values: object):
+    """Set FAKE_AGY_SCENARIO, and FAKE_AGY_<NAME> for each of `values`, inside the block.
+
+    A supervisor takes its environment when dispatch starts it, so setting them around a
+    dispatch is enough for that run.
+    """
+    names = {"FAKE_AGY_SCENARIO": scenario}
+    names |= {f"FAKE_AGY_{name.upper()}": str(value) for name, value in values.items()}
+    saved = {name: os.environ.get(name) for name in names}
+    os.environ.update(names)
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+def start_run(capsys, repo: Path, *args: object, scenario: str = "ok", **values: object) -> str:
+    """`chargehand dispatch <args>` with the fake set to `scenario`. Returns the run id."""
+    with fake_env(scenario, **values):
+        code, out, err = run_cli(capsys, "--repo", repo, "dispatch", *args)
+    assert code == 0, err
+    return out.strip()
+
+
+WAIT = 60.0  # seconds a test waits for a run to get somewhere
+
+
+def wait_for(repo: Path, run_id: str, *states: str, timeout: float = WAIT, **fields) -> state.Run:
+    """Poll run.json until the run is in one of `states` and has the given field values.
+
+    A field given as ... only has to be set. On timeout it fails with supervisor.log.
+    """
+    run_dir = Repo.discover(repo).run_dir(run_id)
+    deadline = time.monotonic() + timeout
+    while True:
+        run = state.read_run(run_dir)
+        values = {name: getattr(run, name) for name in fields}
+        wanted = all(
+            value is not None if fields[name] is ... else value == fields[name]
+            for name, value in values.items()
+        )
+        if run.state in states and wanted:
+            return run
+        if time.monotonic() >= deadline:
+            log = run_dir / "supervisor.log"
+            raise AssertionError(
+                f"{run_id} is {run.state} {values} after {timeout}s, not {states} {fields}; "
+                f"supervisor.log:\n{log.read_text() if log.exists() else '(none)'}"
+            )
+        time.sleep(0.05)
+
+
+def wait_gone(pid: int, timeout: float = 10.0) -> bool:
+    """True once `pid` has exited, even if it isn't reaped yet."""
+    deadline = time.monotonic() + timeout
+    while proc.alive(pid):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.02)
+    return True
+
+
+def cancel_active(repo: Path) -> None:
+    """Ask each active run's supervisor to stop, and wait until every one has."""
+    runs, _ = state.load_runs(Repo.discover(repo))
+    active = [run for run in runs if run.state in state.ACTIVE_STATES]
+    for run in active:
+        (Repo.discover(repo).run_dir(run.run_id) / "cancel.request").write_text("test\n")
+    for run in active:
+        wait_for(repo, run.run_id, *state.FINAL_STATES, "review")
 
 
 def spec_block(heading: str, lang: str) -> str:

@@ -144,6 +144,24 @@ def test_clone_commit_and_fetch_back(repo, tmp_path):
         gitx.fetch_branch(repo, ws, "crew/calc-01-a1", "refs/heads/main")
 
 
+def test_log_head_branch_and_status(repo):
+    base = git(repo, "rev-parse", "HEAD").strip()
+    commit(repo, {"calc.py": "# one\n"}, "feat: one")
+    commit(repo, {"calc.py": "# two\n"}, "feat: two")
+    log = gitx.log_oneline(repo, base, "HEAD", 10)
+    assert [line.split(" ", 1)[1] for line in log] == ["feat: two", "feat: one"]
+    assert len(gitx.log_oneline(repo, base, "HEAD", 1)) == 1
+    assert gitx.head_branch(repo) == "refs/heads/main"
+    assert gitx.status_porcelain(repo) == []
+    (repo / "calc.py").write_text("# changed\n")
+    (repo / "new.txt").write_text("new\n")
+    (repo / ".gitignore").write_text("*.log\n")
+    (repo / "ignored.log").write_text("ignored\n")
+    assert sorted(gitx.status_porcelain(repo)) == [" M calc.py", "?? .gitignore", "?? new.txt"]
+    git(repo, "checkout", "-q", "--detach")
+    assert gitx.head_branch(repo) is None
+
+
 def test_diff_numstat_and_name_status(repo):
     base = commit(repo, {"old.txt": "x\n", "f.txt": "a\nb\nc\n"}, "more files")
     git(repo, "mv", "old.txt", "new name.txt")

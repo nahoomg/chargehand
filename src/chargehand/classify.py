@@ -78,7 +78,7 @@ def classify(
         return Outcome("permission_denied", "agy stopped to wait for an approval (status WAITING)")
     if status != "SUCCESS":
         return Outcome(
-            "worker_error", _one_line(f"status {status}" + (f": {error}" if error else ""))
+            "worker_error", one_line(f"status {status}" + (f": {error}" if error else ""))
         )
     if line := first_match(worker.soft_deny_patterns, stderr):
         return Outcome("permission_denied", line)
@@ -89,7 +89,7 @@ def classify(
         return Outcome("worker_error", "bad_result", kept, tuple(problems))
     if output["status"] in ("blocked", "partial"):
         why = output.get("blocked_reason") or f"the worker reported status {output['status']}"
-        return Outcome("blocked", _one_line(why), output)
+        return Outcome("blocked", one_line(why), output)
     return Outcome(None, None, output)
 
 
@@ -99,11 +99,11 @@ def first_match(patterns: Sequence[str], *texts: str) -> str | None:
     for text in texts:
         for line in text.splitlines():
             if any(p.search(line) for p in compiled):
-                return _one_line(line)
+                return one_line(line)
     return None
 
 
-def _one_line(text: str) -> str:
+def one_line(text: str) -> str:
     line = " ".join(text.split())
     return line if len(line) <= _DETAIL_CHARS else line[: _DETAIL_CHARS - 3] + "..."
 
@@ -213,11 +213,11 @@ def feedback(
     lines = [f"Attempt {run_id} ended `{reason}`" + (f": {detail}" if detail else ".")]
     if output is not None:
         if isinstance(why := output.get("blocked_reason"), str) and why.strip():
-            lines.append(f"The worker's reason: {_one_line(why)}")
+            lines.append(f"The worker's reason: {one_line(why)}")
         questions = output.get("open_questions")
         asked = [q for q in questions if isinstance(q, str)] if isinstance(questions, list) else []
         if asked:
-            lines += ["Its open questions:", *(f"- {_one_line(q)}" for q in asked)]
+            lines += ["Its open questions:", *(f"- {one_line(q)}" for q in asked)]
     if problems:
         lines += ["Its final answer didn't match the result schema:", *(f"- {p}" for p in problems)]
     for index, piece in enumerate(evidence):

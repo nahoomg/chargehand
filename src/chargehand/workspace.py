@@ -59,9 +59,13 @@ def create(repo: Repo, run_dir: Path, branch: str, start: str) -> Path:
 
 
 def fetch_back(repo: Repo, run_id: str, branch: str, base_sha: str) -> bool:
-    """Copy the clone's branch into the run ref if it has commits beyond the base (AC3.5)."""
+    """Copy the clone's branch into the run ref if it has commits beyond the base (AC3.5).
+
+    A branch the worker deleted has nothing to fetch.
+    """
     ws = _checked(repo, run_id) / paths.WS
-    if gitx.count_commits(ws, base_sha, f"refs/heads/{branch}") == 0:
+    ref = f"refs/heads/{branch}"
+    if gitx.rev_parse(ws, ref) is None or gitx.count_commits(ws, base_sha, ref) == 0:
         return False
     gitx.fetch_branch(repo.root, ws, branch, run_ref(run_id))
     return True

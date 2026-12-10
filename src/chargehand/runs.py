@@ -1,4 +1,5 @@
-"""Run lifecycle: the ticket overview, mark-done, dispatch (SPEC §6.2) and clean (AC8.3).
+"""Run lifecycle: the ticket overview, mark-done, dispatch (SPEC §6.2), clean (AC8.3) and
+lost supervisors (AC3.7).
 
 Dispatch and clean hold the state-root lock for their whole check-then-act sequence.
 """
@@ -7,7 +8,7 @@ import contextlib
 from dataclasses import dataclass
 from pathlib import Path
 
-from chargehand import brief, gitx, paths, state, tickets, workspace
+from chargehand import adapter, brief, gitx, paths, proc, state, supervise, tickets, workspace
 from chargehand.config import Config
 from chargehand.errors import ChargehandError, NotFoundError, RefusedError, UsageError
 from chargehand.paths import Repo
@@ -48,13 +49,17 @@ def mark_done(repo: Repo, config: Config, ticket_arg: str, feature: str | None) 
 def dispatch(
     repo: Repo, config: Config, ticket_arg: str, feature: str | None, note: str | None
 ) -> tuple[str, list[str]]:
-    """Prepare a run for a ready ticket (SPEC §6.2 steps 1 to 5). Returns its id and warnings.
+    """Start a run for a ready ticket (SPEC §6.2). Returns its id and warnings.
 
-    The run stays `preparing`; Phase 2 starts its supervisor here. If anything fails after
-    the run directory exists, the directory is removed again, so no attempt is spent.
+    Runs whose supervisor is gone are marked lost first (AC3.7). The new run's supervisor
+    starts, and its PID is recorded, before the lock is released. If anything fails after
+    the run directory exists, the supervisor is killed and the directory removed again,
+    so no attempt is spent.
     """
     feature_name, number = tickets.parse_ticket_arg(ticket_arg, feature)
+    adapter.sandbox_mode(config)  # refuses bwrap until Phase 4, before anything is made
     with state.locked(repo):
+        lost = reap_lost(repo)
         view = overview(repo, config, feature_name)
         ticket = view.board.find(feature_name, number)
         if ticket is None:
@@ -95,6 +100,7 @@ def dispatch(
             created_at=state.now(),
         )
         run_dir = state.create_run(repo, run)
+        pid = None
         try:
             head = workspace.ensure_integration_branch(
                 repo, integration_ref, config.integration.base
@@ -118,11 +124,46 @@ def dispatch(
             brief.write(run_dir, text)
             if note is not None:
                 (run_dir / paths.NOTE).write_text(note, encoding="utf-8")
+            pid = supervise.spawn(repo, run_id)
+            state.record(repo, run_id, expect=frozenset({"preparing"}), supervisor_pid=pid)
         except BaseException:
+            if pid is not None:
+                proc.kill_detached(pid)
             with contextlib.suppress(ChargehandError, OSError):
                 workspace.discard_run(repo, run_id)
             raise
-    return run_id, view.warnings
+    return run_id, [*lost, *view.warnings]
+
+
+def reap_lost(repo: Repo) -> list[str]:
+    """Mark each active run whose supervisor is gone `failed`, reason supervisor_lost (AC3.7).
+
+    What's left of its worker's process group is killed first, once its processes are
+    shown to be the run's, and its branch is fetched back (AC3.5). Returns a warning for
+    each run it marked.
+    """
+    warnings = []
+    with state.locked(repo):
+        runs, _ = state.load_runs(repo)
+        for run in runs:
+            if run.state not in state.ACTIVE_STATES or supervise.is_alive(run):
+                continue
+            stop_worker(run)
+            with contextlib.suppress(ChargehandError, OSError):
+                workspace.fetch_back(repo, run.run_id, run.branch, run.base_sha)
+            if run.supervisor_pid is None:
+                detail = "no supervisor was recorded"
+            else:
+                detail = f"supervisor {run.supervisor_pid} is gone"
+            state.transition(repo, run.run_id, "failed", reason="supervisor_lost", detail=detail)
+            warnings.append(f"{run.run_id}: {detail}; marked it failed (supervisor_lost)")
+    return warnings
+
+
+def stop_worker(run: state.Run) -> None:
+    """Kill what's left of a run's worker group, if its processes carry the run's id."""
+    if run.worker_pgid is not None:
+        proc.kill_marked_group(run.worker_pgid, "CHARGEHAND_RUN_ID", run.run_id)
 
 
 @dataclass(frozen=True)

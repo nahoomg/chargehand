@@ -12,8 +12,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import NoReturn
 
-from chargehand import __version__, config, runs, state, tickets
-from chargehand.errors import ChargehandError
+from chargehand import __version__, config, paths, runs, state, supervise, tickets
+from chargehand.errors import ChargehandError, UsageError
 from chargehand.paths import Repo
 
 EXIT_USAGE = 2
@@ -78,6 +78,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="keep only run.json and feedback.md, and delete the run ref",
     )
+    # The supervisor's entry point (SPEC §5). Without help= it stays out of the listing.
+    sub = commands.add_parser("_supervise")
+    _add_global_options(sub)
+    sub.add_argument("run_id")
+    sub.set_defaults(handler=cmd_supervise)
     return parser
 
 
@@ -247,6 +252,7 @@ def _age(created_at: str, now: datetime) -> str:
 def cmd_status(args: argparse.Namespace) -> int:
     repo = _repo(args)
     cfg = config.load(repo.root)
+    _warn(runs.reap_lost(repo))
     all_runs, warnings = state.load_runs(repo)
     _warn(warnings)
     shown = all_runs[:STATUS_LIMIT]
@@ -283,6 +289,12 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"slots_free: {slots_free}")
     print(f"cooldown_until: {cooldown_until or '-'}")
     return 0
+
+
+def cmd_supervise(args: argparse.Namespace) -> int:
+    if not paths.RUN_ID.fullmatch(args.run_id):
+        raise UsageError(f"not a run id: {args.run_id!r}")
+    return supervise.main(_repo(args), args.run_id)
 
 
 def cmd_clean(args: argparse.Namespace) -> int:

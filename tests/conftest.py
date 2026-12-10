@@ -4,13 +4,14 @@ import contextlib
 import json
 import os
 import signal
+import sys
 import time
 from pathlib import Path
 
 import pytest
 from support import snapshot
 
-from chargehand import paths, proc
+from chargehand import paths, proc, supervise
 
 # The toy repo's own tests belong to the toy repo, not to this suite.
 collect_ignore_glob = ["fixtures/*"]
@@ -136,6 +137,28 @@ def _left_behind(before: set[int], root: Path, base: Path) -> list[proc.ProcessI
         if found.sid in ids or found.pgid in ids or (cwd and cwd.is_relative_to(root)):
             left.append(found)
     return left
+
+
+@pytest.fixture
+def parked(monkeypatch):
+    """Make dispatch start a stand-in supervisor that only sleeps, so runs stay preparing.
+
+    Its command line names the run the way a real supervisor's does, so it counts as
+    alive (AC3.7), and tests move the run on with state.transition. Each stand-in is
+    killed when the test ends. Yields their PIDs.
+    """
+    pids = []
+
+    def spawn(repo, run_id):
+        run_dir = repo.run_dir(run_id)
+        argv = [sys.executable, "-c", "import time; time.sleep(300)", "_supervise", run_id]
+        pids.append(proc.spawn_detached(argv, cwd=run_dir, log_path=run_dir / "supervisor.log"))
+        return pids[-1]
+
+    monkeypatch.setattr(supervise, "spawn", spawn)
+    yield pids
+    for pid in pids:
+        proc.kill_detached(pid)
 
 
 @pytest.fixture
