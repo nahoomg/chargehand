@@ -18,6 +18,7 @@ from chargehand import (
     config,
     cooldown,
     paths,
+    review,
     runs,
     state,
     supervise,
@@ -131,6 +132,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=runs.SHOW_LINES,
         metavar="N",
         help=f"print at most N lines (default {runs.SHOW_LINES})",
+    )
+    sub = command("review", cmd_review, "record the lead's verdict on a run in review")
+    sub.add_argument("run")
+    sub.add_argument("--verdict", required=True, choices=review.VERDICTS)
+    sub.add_argument("--notes-file", required=True, type=Path, metavar="P")
+    sub.add_argument(
+        "--reviewer",
+        default=review.DEFAULT_REVIEWER,
+        metavar="NAME",
+        help=f"who reviewed it (default {review.DEFAULT_REVIEWER})",
     )
     sub = command("cancel", cmd_cancel, "stop an active run")
     sub.add_argument("run")
@@ -289,15 +300,17 @@ def cmd_mark_done(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_text(path: Path, what: str) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise ChargehandError(f"can't read the {what} file {path}: {e}") from None
+
+
 def cmd_dispatch(args: argparse.Namespace) -> int:
     repo = _repo(args)
     cfg = config.load(repo.root)
-    note = None
-    if args.note_file is not None:
-        try:
-            note = args.note_file.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as e:
-            raise ChargehandError(f"can't read the note file {args.note_file}: {e}") from None
+    note = None if args.note_file is None else _read_text(args.note_file, "note")
     run_id, warnings = runs.dispatch(repo, cfg, args.ticket, args.feature, note)
     _warn(warnings)
     print(run_id)
@@ -374,6 +387,15 @@ def cmd_wait(args: argparse.Namespace) -> int:
 
 def cmd_show(args: argparse.Namespace) -> int:
     print(runs.show(_repo(args), args.run, args.view, args.max_lines), end="")
+    return 0
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    repo = _repo(args)
+    run = runs.find_run(repo, args.run)
+    notes = _read_text(args.notes_file, "notes")
+    updated = review.record(repo, run.run_id, args.verdict, notes, args.reviewer)
+    print(f"{updated.run_id}: {args.verdict}, by {updated.review['reviewer']}")
     return 0
 
 
