@@ -35,9 +35,14 @@ WRAPPERS = {
     "stdbuf", "timeout", "xargs", "sudo", "doas", "chrt", "taskset", "flock", "unbuffer",
 }  # fmt: skip
 SHELLS = {"sh", "bash", "dash", "zsh", "ksh"}
+SHELL_COMMAND = re.compile(r"-[A-Za-z]*c[A-Za-z]*")  # -c, and combined forms like -lc
 KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}"}
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-MAX_DEPTH = 5  # nested `sh -c` levels before the guard gives up and blocks
+# git's options before the subcommand that take the next word as their value.
+GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
+# Command substitutions, which the shell runs even inside double quotes.
+SUBSTITUTION = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
+MAX_DEPTH = 5  # nesting levels before the guard gives up and blocks
 # The fallback when the command doesn't split into words, as with a heredoc's apostrophe.
 AGY = re.compile(
     r"(^|[;&|(`\n]|\$\()\s*"
@@ -52,58 +57,84 @@ def block(message: str) -> None:
 
 
 def words(command: str) -> list[str]:
-    """`command` split as the shell would: separators and redirections are words too."""
+    """`command` split into words, with separators and redirections as words of their own.
+
+    A word runs to whitespace or a separator, so `PATH=$HOME/bin:$PATH` stays one. A `#`
+    stays literal: dropping a comment could hide a command after it.
+    """
     lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
     return list(lexer)
 
 
-def runs_agy(command: str, depth: int = 0) -> bool:
-    """True when any simple command in `command` starts agy."""
+def check(command: str, depth: int = 0) -> str | None:
+    """What `command` would run that the lead mustn't: "agy", "push", or None."""
     if depth > MAX_DEPTH:
-        return True
+        return "agy"
+    for match in SUBSTITUTION.finditer(command):
+        if found := check(match[1] if match[1] is not None else match[2], depth + 1):
+            return found
     try:
-        found = words(command)
+        found_words = words(command)
     except ValueError:
-        return AGY.search(command) is not None
+        if AGY.search(command):
+            return "agy"
+        return "push" if PUSH.search(" ".join(command.split())) else None
     simple: list[str] = []
-    for word in [*found, ";"]:
-        if word in ("`", "$") or (word and set(word) <= set(";&|()")):
-            if starts_agy(simple, depth):
-                return True
+    for word in [*found_words, ";"]:
+        if word and set(word) <= set(";&|()"):
+            if found := check_simple(simple, depth):
+                return found
             simple = []
         else:
             simple.append(word)
-    return False
+    return None
 
 
-def starts_agy(simple: list[str], depth: int) -> bool:
-    """True when the simple command `simple` runs agy, itself or through a wrapper."""
+def check_simple(simple: list[str], depth: int) -> str | None:
+    """What the simple command `simple` runs, itself or through a wrapper or a shell."""
     i = 0
     while i < len(simple):
         word = simple[i]
         if word in KEYWORDS or ASSIGNMENT.match(word):
             i += 1
-        elif set(word) <= set("<>&") or (
-            word.isdigit() and simple[i + 1 : i + 2] in (["<"], [">"])
-        ):
-            i += 2 if not word.isdigit() else 3  # the redirection and its target
+        elif set(word) <= set("<>&"):
+            i += 2  # a redirection and its target
+        elif word.isdigit() and simple[i + 1 : i + 2] and set(simple[i + 1]) <= set("<>&"):
+            i += 3  # the same, with a file descriptor
         else:
             break
     if i >= len(simple):
-        return False
+        return None
     head = Path(simple[i]).name
     rest = simple[i + 1 :]
     if head == "agy":
-        return True
+        return "agy"
+    if head == "git":
+        return "push" if git_subcommand(rest) == "push" else None
     if head in SHELLS:
-        return any(runs_agy(rest[j + 1], depth + 1) for j, w in enumerate(rest[:-1]) if w == "-c")
+        for j, word in enumerate(rest[:-1]):
+            if SHELL_COMMAND.fullmatch(word) and (found := check(rest[j + 1], depth + 1)):
+                return found
+        return None
     if head == "eval":
-        return runs_agy(" ".join(rest), depth + 1)
+        return check(" ".join(rest), depth + 1)
     if head == "command" and rest[:1] in (["-v"], ["-V"]):
-        return False  # a lookup, not a run
+        return None  # a lookup, not a run
     if head in WRAPPERS:  # whatever follows may be the command: check each place it could start
-        return any(starts_agy(rest[j:], depth) for j in range(len(rest)))
-    return False
+        for j in range(len(rest)):
+            if found := check_simple(rest[j:], depth):
+                return found
+    return None
+
+
+def git_subcommand(rest: list[str]) -> str | None:
+    """The subcommand after git's own options, such as `-C <path>`."""
+    i = 0
+    while i < len(rest) and rest[i].startswith("-"):
+        i += 2 if rest[i] in GIT_VALUE_OPTIONS else 1
+    return rest[i] if i < len(rest) else None
 
 
 def main() -> None:
@@ -124,11 +155,12 @@ def main() -> None:
         if not isinstance(command, str):
             block("the Bash call has no command.")
         flat = " ".join(command.split())
-        if PUSH.search(flat):
+        found = check(command)
+        if found == "push" or PUSH.search(flat):
             block("the lead never pushes. Leave pushing to the human.")
         if SKIP.search(flat):
             block("--dangerously-skip-permissions is only for workers inside the sandbox.")
-        if runs_agy(command):
+        if found == "agy":
             block("start workers with `chargehand dispatch`, not by running agy directly.")
         if not allow_config and CONFIG.search(flat) and WRITES.search(flat):
             block("only the human edits chargehand.toml.")

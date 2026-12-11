@@ -43,6 +43,9 @@ BLOCKED_COMMANDS = [
     "git push",
     "git push -u origin HEAD",
     "git -C /tmp/repo push origin main",
+    'git -C "/home/natnex/agent runner" push origin main',
+    'git --git-dir="/a b/.git" push',
+    "env git push",
     "cd repo && git -c push.default=current push",
     # agy, directly or through a wrapper or a shell
     "agy -p hi",
@@ -70,6 +73,24 @@ BLOCKED_COMMANDS = [
     "ls\nagy -p hi",
     "2>/dev/null agy -p hi",
     "cat <<'EOF'\nit's a heredoc\nEOF\nagy -p hi",
+    # A `#` doesn't hide what follows it.
+    "# start a worker\nagy -p hi",
+    "ls  # list first\nagy -p hi",
+    "# don't forget\nagy -p hi",
+    "echo a#b; agy -p hi",
+    "curl -s https://example.com/x#frag && agy -p hi",
+    # Command substitution, even inside double quotes.
+    'out="$(agy -p hi)"',
+    'echo "$(agy -p hi)"',
+    'echo "`agy -p hi`"',
+    "echo $(cd /tmp && agy -p hi)",
+    # Assignments and paths that need more than plain words.
+    "PATH=/opt/agy:/usr/bin agy -p hi",
+    "PATH=$HOME/.local/bin:$PATH agy -p hi",
+    "${HOME}/.local/bin/agy -p hi",
+    # A shell's -c, combined with other options.
+    "bash -lc 'agy -p hi'",
+    "sh -ec 'agy -p hi'",
     # the skip-permissions flag, in either spelling
     "chargehand dispatch calc/01 --dangerously-skip-permissions",
     "tool -dangerously-skip-permissions=true",
@@ -92,6 +113,9 @@ ALLOWED_COMMANDS = [
     "command -v agy",
     "cat chargehand.toml",
     "uv run pytest -q",
+    "ls # agy comes later",
+    'git -C "/home/natnex/agent runner" status',
+    "bash -lc 'uv run pytest -q'",
     "git commit -m \"$(cat <<'EOF'\nIt's done\nEOF\n)\"",
 ]
 
