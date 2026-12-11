@@ -3,10 +3,24 @@
 import json
 import os
 import re
+import shlex
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
-from support import commit, copy_toyrepo, git, run_cli, start_run, wait_for
+from support import (
+    commit,
+    copy_toyrepo,
+    git,
+    run_cli,
+    set_config,
+    start_run,
+    wait_for,
+    wait_gone,
+)
 
 from chargehand import integrate, state
 from chargehand.paths import Repo
@@ -338,3 +352,33 @@ def test_ac5_7_attempt_limits(toy, capsys):
     assert (code, out) == (4, "")
     assert "calc/01 has no attempts left (2 of 2)" in err
     assert "calc/01" not in cli(capsys, toy, "frontier")[1]
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
+def test_ac5_5_a_stopped_accept_stops_the_merged_verify(toy, capsys, tmp_path, signum):
+    run_id = approved(capsys, toy, tmp_path)
+    start = head(toy)
+    pid_file = tmp_path / "verify.pid"
+    set_config(
+        toy, verify={"commands": [f"echo $$ > {shlex.quote(str(pid_file))}; exec sleep 117"]}
+    )
+    argv = [sys.executable, "-m", "chargehand", "--repo", str(toy), "accept", run_id]
+    accept = subprocess.Popen(
+        argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+    deadline = time.monotonic() + 60
+    while not (pid_file.exists() and pid_file.read_text().strip()):
+        assert accept.poll() is None, accept.communicate()
+        assert time.monotonic() < deadline, "the merged verify never started"
+        time.sleep(0.05)
+    verify_pid = int(pid_file.read_text())
+
+    accept.send_signal(signum)
+    out, err = accept.communicate(timeout=30)
+    assert (accept.returncode, out) == (128 + signum, "")
+    assert f"chargehand: stopped by {signal.Signals(signum).name}" in err
+    assert wait_gone(verify_pid)
+    run_dir = Repo.discover(toy).run_dir(run_id)
+    assert not (run_dir / "merged").exists()
+    assert git(toy, "for-each-ref", "refs/chargehand/verify/") == ""
+    assert (head(toy), state.read_run(run_dir).state) == (start, "review")

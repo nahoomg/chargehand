@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NoReturn
 
-from chargehand import adapter, classify, gates, gitx, paths, review, state, workspace
+from chargehand import adapter, classify, gates, gitx, paths, proc, review, state, workspace
 from chargehand.config import Config
 from chargehand.errors import ChargehandError, ConflictError, GitError, RefusedError
 from chargehand.paths import Repo
@@ -137,19 +137,22 @@ def _verify_merged(repo: Repo, cfg: Config, run: state.Run, new: str) -> None:
     the end of the output as feedback, and RefusedError says so.
     """
     ref = f"refs/chargehand/verify/{run.run_id}"
-    gitx.update_ref(repo.root, ref, new, gitx.rev_parse(repo.root, ref) or "")
-    try:
-        merged = workspace.create_merged(repo, run.run_id, new)
-        shell = gates.Shell(merged, adapter.base_env(cfg, run.run_id), cfg.verify.timeout)
-        failures, output = gates.run_commands(shell, cfg.setup.commands)
-        if not failures:
-            failures, verify_output = gates.run_commands(shell, cfg.verify.commands)
-            output += verify_output
-    finally:
-        with contextlib.suppress(ChargehandError, OSError):
-            workspace.remove_merged(repo, run.run_id)
-        with contextlib.suppress(ChargehandError):
-            gitx.delete_ref(repo.root, ref, new)
+    # Only this process enforces the commands' timeout, so a signal must not end it before
+    # their group is killed and the clone and ref are gone.
+    with proc.stop_on_signals():
+        try:
+            gitx.update_ref(repo.root, ref, new, gitx.rev_parse(repo.root, ref) or "")
+            merged = workspace.create_merged(repo, run.run_id, new)
+            shell = gates.Shell(merged, adapter.base_env(cfg, run.run_id), cfg.verify.timeout)
+            failures, output = gates.run_commands(shell, cfg.setup.commands)
+            if not failures:
+                failures, verify_output = gates.run_commands(shell, cfg.verify.commands)
+                output += verify_output
+        finally:
+            with contextlib.suppress(ChargehandError, OSError):
+                workspace.remove_merged(repo, run.run_id)
+            with contextlib.suppress(ChargehandError):
+                gitx.delete_ref(repo.root, ref, new)
     if not failures:
         return
     what = f"{'; '.join(failures)} on the merge into {run.integration_branch}"

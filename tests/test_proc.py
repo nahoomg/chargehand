@@ -9,7 +9,7 @@ import time
 import pytest
 
 from chargehand import proc
-from chargehand.errors import ProcError
+from chargehand.errors import ProcError, StoppedError
 
 
 def run(tmp_path, argv, **options):
@@ -240,3 +240,12 @@ def test_process_readers(tmp_path):
     child.wait()
     assert proc.info(child.pid) is None
     assert proc.command_line(child.pid) is None
+
+
+def test_stop_on_signals_raises_then_puts_the_handlers_back():
+    before = signal.getsignal(signal.SIGTERM)
+    with pytest.raises(StoppedError) as caught, proc.stop_on_signals():
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(5)  # the handler raises before this ends
+    assert (str(caught.value), caught.value.exit_code) == ("stopped by SIGTERM", 143)
+    assert signal.getsignal(signal.SIGTERM) == before

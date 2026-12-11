@@ -16,11 +16,11 @@ import selectors
 import signal
 import subprocess
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from chargehand.errors import ProcError
+from chargehand.errors import ProcError, StoppedError
 
 KILL_GRACE = 5.0  # seconds from SIGTERM to SIGKILL (AC3.3)
 CANCEL_POLL = 1.0  # seconds between cancel checks (SPEC §6.3)
@@ -274,6 +274,30 @@ def _signal_group(pgid: int, sig: int) -> None:
 # Detached children of this process, kept so they're reaped once they end rather than
 # dropped while they run.
 _detached: list[subprocess.Popen[bytes]] = []
+
+
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+
+
+@contextlib.contextmanager
+def stop_on_signals() -> Iterator[None]:
+    """Inside the block, SIGTERM, SIGHUP and SIGINT raise StoppedError instead of ending
+    the process where it stands. run_streaming then kills the child's whole group, and the
+    cleanups run on the way out, with any further signal ignored until the block ends.
+    Only the main thread may use it.
+    """
+
+    def stop(signum: int, _frame: object) -> None:
+        for each in STOP_SIGNALS:
+            signal.signal(each, signal.SIG_IGN)
+        raise StoppedError(signal.Signals(signum).name, signum)
+
+    saved = {signum: signal.signal(signum, stop) for signum in STOP_SIGNALS}
+    try:
+        yield
+    finally:
+        for signum, handler in saved.items():
+            signal.signal(signum, handler)
 
 
 def spawn_detached(argv: Sequence[str], *, cwd: Path, log_path: Path) -> int:
