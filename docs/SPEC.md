@@ -72,7 +72,7 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC6.2** `usage` sums each run's token usage per UTC day. It shows a cost only when `[pricing]` is set.
 
 **F7. Sandbox** (§6.5)
-- **AC7.1** In `bwrap` mode the worker sees an empty home except the paths in §6.5. The clone and the agy state directory are writable. The rest of the filesystem is read-only. A write outside those paths fails.
+- **AC7.1** In `bwrap` mode the worker sees an empty home except the paths in §6.5. The clone and the agy state directory are writable. The rest of the filesystem is read-only: a write there fails, except in the sandbox's own empty `/tmp` and home, which vanish with it.
 - **AC7.2** The worker gets `--dangerously-skip-permissions` only in `bwrap` mode, never in `scoped` mode.
 - **AC7.3** `auto` chooses `bwrap` when bubblewrap is installed and its probe passes, and `scoped` otherwise. `doctor` and `run.json` show the mode chosen.
 
@@ -371,7 +371,8 @@ src/chargehand/
   errors.py     ChargehandError and subclasses with exit codes
   gitx.py       every git call, safe environment, plumbing helpers
   proc.py       process groups, line streaming, stall and hard timeouts, kill tree
-  sandbox.py    isolation modes: command prefix and environment; bwrap probe
+  sandbox.py    isolation modes: command prefix, bwrap probe, the worker's filtered session bus
+  confine.py    launcher run before bwrap as its own program: Landlock scopes, then exec
   tickets.py    ticket parsing, edges, cycles, derived states, frontier
   state.py      run.json model, atomic I/O, transition table, flock
   workspace.py  run clones: create, identity, push disable, fetch back, remove
@@ -507,14 +508,18 @@ The adapter resolves `agy` with `shutil.which`, then `os.path.realpath`. The san
 `bwrap` mode prefix, in this order (later binds cover earlier ones):
 
 ```text
-bwrap --die-with-parent --unshare-pid --new-session
+[python -I -m chargehand.confine]     when the kernel has Landlock scopes (ABI 6, Linux 6.12)
+bwrap --die-with-parent --unshare-pid --unshare-ipc --new-session
   --ro-bind / /
   --dev /dev --proc /proc --tmpfs /tmp
+  --tmpfs /run
+  --ro-bind <f> <f>            the file /etc/resolv.conf points to, when it's under /run
   --tmpfs $HOME
   --ro-bind <p> <p>            for each existing [sandbox] ro_paths entry, and the directory holding agy
   --bind <p> <p>               for each existing [sandbox] rw_paths entry
   --bind <agy_state_dir> <agy_state_dir>    (worker only; never for setup or verify)
   --ro-bind <run>/schema.json <run>/schema.json    (worker only, for --json-schema)
+  --bind <proxy socket> /run/user/<uid>/bus        (worker only, when there's a session bus)
   --bind <run>/ws <run>/ws     (or <run>/merged for verify_merged)
   --chdir <workdir>
 ```
@@ -523,12 +528,21 @@ bwrap --die-with-parent --unshare-pid --new-session
 
 Paths that don't exist are skipped, and `doctor` lists them. When the main repo or the state root sits outside `$HOME`, the read-only bind of `/` exposes it read-only. That's acceptable: nothing there is secret, and nothing can write to it.
 
-**Known gap (docs/SPIKE.md P5b), closed in Phase 4.** `--ro-bind / /` also exposes `/run/user/<uid>`, and agy needs part of it.
-- agy signs in through the OS keyring over the session D-Bus. It finds the bus at `/run/user/<uid>/bus` even without `DBUS_SESSION_BUS_ADDRESS`, so hiding the directory breaks sign-in.
-- As written, a sandboxed worker can also reach `systemd --user` over that bus, which can start processes outside the sandbox. It can reach the SSH and gpg agent sockets and every other socket there too.
-- Phase 4 either exposes only what agy's sign-in needs and proves the rest unreachable, or records the accepted risk in an ADR.
+**What the sandbox hides (ADR 0003).** A read-only mount doesn't stop a process from connecting to a socket, so hiding paths isn't enough on its own.
+- `/run` holds the sockets of the system's services and the user's: the Docker daemon (root for members of the `docker` group), libvirt, the system bus, the session bus, and the SSH and gpg agents. bwrap mode hides all of it, except the file `/etc/resolv.conf` points to.
+- The session bus reaches `systemd --user` and Flatpak, which start processes outside the sandbox. But agy signs in through the OS keyring over that bus, and finds it at `/run/user/<uid>/bus` even without `DBUS_SESSION_BUS_ADDRESS` (docs/SPIKE.md P5b). So, for the worker only:
+  - Chargehand runs `xdg-dbus-proxy <address> <socket> --filter --talk=org.freedesktop.secrets` outside the sandbox, from just before the worker starts until it has exited. The proxy's socket is in a private directory under `/tmp`, because a socket's path must fit in 108 bytes.
+  - The worker's sandbox binds that socket at `/run/user/<uid>/bus`. The worker can talk to the Secret Service and to nothing else on the bus.
+  - The session bus is `DBUS_SESSION_BUS_ADDRESS`, or else the socket `bus` in `XDG_RUNTIME_DIR` or `/run/user/<uid>`. With none, the worker gets no bus.
+  - Setup, verify, extra and `verify_merged` never get a bus.
+- Abstract unix sockets belong to the network namespace, which the worker shares because agy needs the network, so no mount hides them. The X server listens on one, and with `xhost +si:localuser` it lets any process of the user type into the user's windows. When the kernel has Landlock scopes, `python -I -m chargehand.confine` restricts itself, then execs bwrap. No process in the sandbox can then connect to an abstract socket, or send a signal, outside it. Without them, `doctor` warns that the gap is open.
+- Accepted in ADR 0003:
+  - the worker can read and change every item in the user's unlocked keyring, not only agy's;
+  - it can reach services on localhost over TCP;
+  - sockets outside `/run`, `/tmp` and `$HOME` stay reachable;
+  - without Landlock scopes, abstract sockets stay reachable too.
 
-Probe: run `true` and then `sh -c 'test ! -e "$HOME/.ssh" && touch <ws-or-tmp>/probe'` under the prefix. Both must succeed.
+Probe: bwrap must be installed, and xdg-dbus-proxy too when there's a session bus. Then `true`, and `sh -c 'test ! -e "$HOME/.ssh" && touch <tmp>/probe'` (plus `test -S /run/user/<uid>/bus` when there's a bus), run under the worker's prefix with its bus. Both must succeed, and `<tmp>/probe` must then exist outside the sandbox.
 
 The worker, the `[setup] commands`, the `verify` and `extra` gates, and `verify_merged` all run inside the sandbox. Only gitleaks and git plumbing run outside it, because they read and never execute repository code.
 
@@ -589,7 +603,7 @@ Attempt counting: the ticket's runs in any final state except `quota`, `auth`, `
 ## 7. Security and compliance rules
 - Workers run only the unmodified `agy` binary (ADR 0001). Chargehand never opens files in the agy state directory. It only bind-mounts that directory in place.
 - One login per machine user. No feature, setting or doc may switch or rotate accounts.
-- The worker environment is rebuilt from scratch (§6.4). Sandbox mode hides `$HOME` (§6.5).
+- The worker environment is rebuilt from scratch (§6.4). bwrap mode hides `$HOME`, `/tmp` and `/run`, gives the worker a session bus that reaches only the Secret Service, and scopes abstract sockets with Landlock where the kernel can (§6.5, ADR 0003).
 - Repository code from a worker (setup, verify, extra, merged verify) runs only inside the sandbox in `bwrap` mode.
 - No push code path exists. Clones have push URL `DISABLED`.
 - Logs and gate evidence never contain secrets: gitleaks runs with `--redact`, and Chargehand doesn't print environment variables.
@@ -600,7 +614,7 @@ Attempt counting: the ticket's runs in any final state except `quota`, `auth`, `
 ### 8.1 Stack (versions checked Dec 2, 2026)
 - Python 3.12 or later, standard library only at runtime. The package uses `tomllib`, `selectors`, `pty`, `fcntl`, `subprocess` and `json`.
 - Dev: pytest 9.2, ruff 0.17. The project is managed with uv (0.11 or later), with a hatchling build backend.
-- External tools, not bundled: `agy`, `git` 2.38 or later, `bwrap`, `gitleaks` 8.16 or later (8.19 and later use the `git` subcommand; Ubuntu 24.04's package is 8.16).
+- External tools, not bundled: `agy`, `git` 2.38 or later, `bwrap`, `xdg-dbus-proxy` (bwrap mode with a session bus), `gitleaks` 8.16 or later (8.19 and later use the `git` subcommand; Ubuntu 24.04's package is 8.16).
 - CI: GitHub Actions with `actions/checkout@v7` and `astral-sh/setup-uv@v7`. `setup-uv` has newer releases (v10.4.1), but none with a `v10` major tag, so `@v7` stays.
 
 ### 8.2 Layout
@@ -704,7 +718,7 @@ jobs:
       - name: Tools for gate and sandbox tests
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap || true
+          sudo apt-get install -y bubblewrap xdg-dbus-proxy dbus-daemon || true
           sudo apt-get install -y gitleaks || true
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - run: uv sync --locked
