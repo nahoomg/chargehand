@@ -1,0 +1,208 @@
+"""The Claude Code plugin: the guard hook (AC9.1) and the manifests (AC9.2, SPEC §10).
+
+`claude plugin validate` is the authoritative check of the manifests. These tests cover
+what runs in CI without Claude Code.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import chargehand
+
+ROOT = Path(__file__).resolve().parent.parent
+PLUGIN = ROOT / "plugin"
+GUARD = PLUGIN / "hooks" / "guard.py"
+
+
+def guard(event, **env):
+    """Run the guard on `event` (JSON-encoded unless it's already text or bytes)."""
+    data = event if isinstance(event, str | bytes) else json.dumps(event)
+    result = subprocess.run(
+        [sys.executable, str(GUARD)],
+        input=data.encode() if isinstance(data, str) else data,
+        capture_output=True,
+        timeout=30,
+        env={"PATH": os.environ["PATH"], **env},
+        check=False,
+    )
+    return result.returncode, result.stderr.decode()
+
+
+def bash(command):
+    return {"tool_name": "Bash", "tool_input": {"command": command}}
+
+
+BLOCKED_COMMANDS = [
+    # git push, however it's spelled
+    "git push",
+    "git push -u origin HEAD",
+    "git -C /tmp/repo push origin main",
+    "cd repo && git -c push.default=current push",
+    # agy, directly or through a wrapper or a shell
+    "agy -p hi",
+    "/home/u/.local/bin/agy models",
+    '"agy" --version',
+    "FOO=1 agy -p hi",
+    "env agy -p hi",
+    "env -i FOO=1 agy -p hi",
+    "nohup agy -p hi > /dev/null &",
+    "command agy -p hi",
+    "exec agy -p hi",
+    "timeout 5m agy -p hi",
+    "sudo -u me agy",
+    "ls | xargs agy -p",
+    "bash -c 'agy -p hi'",
+    'env sh -c "nohup agy -p hi"',
+    "eval agy -p hi",
+    "echo start; agy -p hi",
+    "true && agy -p hi",
+    "false || agy -p hi",
+    "(agy -p hi)",
+    "x=$(agy -p hi)",
+    "echo `agy -p hi`",
+    "if true; then agy -p hi; fi",
+    "ls\nagy -p hi",
+    "2>/dev/null agy -p hi",
+    "cat <<'EOF'\nit's a heredoc\nEOF\nagy -p hi",
+    # the skip-permissions flag, in either spelling
+    "chargehand dispatch calc/01 --dangerously-skip-permissions",
+    "tool -dangerously-skip-permissions=true",
+    # writes to chargehand.toml
+    "echo '[worker]' > chargehand.toml",
+    "sed -i 's/a/b/' chargehand.toml",
+    "rm chargehand.toml",
+]
+
+ALLOWED_COMMANDS = [
+    "ls -la",
+    "chargehand dispatch calc/01 --note-file /tmp/chargehand-notes/calc-01.md",
+    "chargehand status --json",
+    "chargehand wait --any --timeout 9m",
+    "git status",
+    "git log --oneline crew/integration/calc",
+    "grep -rn agy src/",
+    "echo agy",
+    "which agy",
+    "command -v agy",
+    "cat chargehand.toml",
+    "uv run pytest -q",
+    "git commit -m \"$(cat <<'EOF'\nIt's done\nEOF\n)\"",
+]
+
+
+@pytest.mark.parametrize(
+    ("event", "allowed"),
+    [
+        *((bash(command), False) for command in BLOCKED_COMMANDS),
+        *((bash(command), True) for command in ALLOWED_COMMANDS),
+        ({"tool_name": "Edit", "tool_input": {"file_path": "/repo/chargehand.toml"}}, False),
+        ({"tool_name": "Write", "tool_input": {"file_path": "chargehand.toml"}}, False),
+        ({"tool_name": "MultiEdit", "tool_input": {"file_path": "/r/chargehand.toml/"}}, False),
+        ({"tool_name": "Edit", "tool_input": {"file_path": "/repo/src/calc.py"}}, True),
+        ({"tool_name": "Read", "tool_input": {"file_path": "/repo/chargehand.toml"}}, True),
+        # Input that isn't a JSON object with the expected fields fails closed.
+        ("", False),
+        ("not json", False),
+        (b"\xff\xfe", False),
+        ("[]", False),
+        ("null", False),
+        ("42", False),
+        ({"tool_name": "Bash"}, False),
+        ({"tool_input": {"command": "ls"}}, False),
+        ({"tool_name": 7, "tool_input": {"command": "ls"}}, False),
+        ({"tool_name": "Bash", "tool_input": ["ls"]}, False),
+        ({"tool_name": "Bash", "tool_input": {"command": 5}}, False),
+        ({"tool_name": "Bash", "tool_input": {}}, False),
+        ({"tool_name": "Edit", "tool_input": {}}, False),
+        ({"tool_name": "Write", "tool_input": {"file_path": None}}, False),
+    ],
+    ids=lambda value: repr(value)[:60] if not isinstance(value, bool) else str(value),
+)
+def test_ac9_1_guard_hook(event, allowed):
+    code, err = guard(event)
+    if allowed:
+        assert (code, err) == (0, "")
+    else:
+        assert code == 2
+        assert err.startswith("Blocked by the Chargehand guard: ")
+
+
+def test_guard_lets_the_human_allow_config_edits():
+    edit = {"tool_name": "Edit", "tool_input": {"file_path": "/repo/chargehand.toml"}}
+    assert guard(edit, CHARGEHAND_ALLOW_CONFIG_EDIT="1") == (0, "")
+    assert guard(bash("sed -i s/a/b/ chargehand.toml"), CHARGEHAND_ALLOW_CONFIG_EDIT="1") == (0, "")
+    # The switch never lets agy or a push through.
+    assert guard(bash("env agy -p hi"), CHARGEHAND_ALLOW_CONFIG_EDIT="1")[0] == 2
+
+
+def test_guard_blocks_when_it_crashes(tmp_path):
+    # A guard that raises must still exit 2: Claude Code treats exit 1 as allow.
+    broken = tmp_path / "guard.py"
+    broken.write_text(
+        GUARD.read_text().replace(
+            "def main() -> None:\n", "def main() -> None:\n    raise RuntimeError('boom')\n"
+        )
+    )
+    result = subprocess.run(
+        [sys.executable, str(broken)],
+        input=json.dumps(bash("ls")).encode(),
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert b"the guard failed (RuntimeError)" in result.stderr
+
+
+def frontmatter(path):
+    """The `key: value` lines between a markdown file's opening `---` lines."""
+    match = re.match(r"---\n(.*?)\n---\n", path.read_text(encoding="utf-8"), re.S)
+    assert match, f"{path} has no frontmatter"
+    values = {}
+    for line in match[1].splitlines():
+        key, _, value = line.partition(":")
+        assert key.strip() and _, f"{path}: bad frontmatter line {line!r}"
+        values[key.strip()] = value.strip().strip('"')
+    return values
+
+
+def test_ac9_2_plugin_manifest_valid():
+    manifest = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
+    assert manifest["name"] == "chargehand"
+    assert manifest["version"] == chargehand.__version__
+    assert manifest["description"] and manifest["author"]["name"]
+    market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text())
+    assert market["name"] and market["owner"]["name"]
+    for entry in market["plugins"]:
+        source = ROOT / entry["source"]
+        listed = json.loads((source / ".claude-plugin" / "plugin.json").read_text())
+        assert listed["name"] == entry["name"]
+    # Every command a hook runs exists in the plugin.
+    hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
+    commands = [h["command"] for groups in hooks.values() for g in groups for h in g["hooks"]]
+    assert commands
+    for command in commands:
+        for path in re.findall(r"\$\{CLAUDE_PLUGIN_ROOT\}([^\"' ]+)", command):
+            assert (PLUGIN / path.lstrip("/")).is_file(), command
+    matchers = {g["matcher"] for g in hooks["PreToolUse"]}
+    assert {"Bash", "Edit", "Write"} <= {tool for m in matchers for tool in m.split("|")}
+    # The skill and the agent have the frontmatter Claude Code reads.
+    skills = sorted((PLUGIN / "skills").glob("*/SKILL.md"))
+    agents = sorted((PLUGIN / "agents").glob("*.md"))
+    assert [s.parent.name for s in skills] == ["chargehand"]
+    assert [a.stem for a in agents] == ["chargehand-reviewer"]
+    for skill in skills:
+        values = frontmatter(skill)
+        assert values["name"] == skill.parent.name
+        assert values["description"]
+    for agent in agents:
+        values = frontmatter(agent)
+        assert values["name"] == agent.stem
+        assert values["description"]
+        assert set(values["tools"].replace(" ", "").split(",")) <= {"Bash", "Read", "Grep", "Glob"}

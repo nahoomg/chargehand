@@ -780,7 +780,11 @@ The plugin lives in `plugin/`, and the repo root has a marketplace file pointing
 - `plugin/.claude-plugin/plugin.json`: the manifest.
 - `plugin/skills/chargehand/SKILL.md`: the lead's procedure (`/chargehand <feature>`).
 - `plugin/agents/chargehand-reviewer.md`: a fresh-context reviewer. Its two-axis rubric (spec, then standards) is adapted from Matt Pocock's `/code-review` (MIT), with credit in the README.
-- `plugin/hooks/hooks.json` and `plugin/hooks/guard.py`: a PreToolUse guard on `Bash`, `Edit` and `Write` (AC9.1). It fails closed: if the hook input doesn't parse, the call is blocked.
+- `plugin/hooks/hooks.json` and `plugin/hooks/guard.py`: a PreToolUse guard on `Bash`, `Edit`, `Write`, `MultiEdit` and `NotebookEdit` (AC9.1).
+  - It runs through `python3`, so it doesn't depend on the script's file mode surviving the install.
+  - It fails closed: input that isn't a JSON object with the expected fields blocks the call, and so does an error in the guard itself, since a crash would exit 1, which Claude Code treats as allow.
+  - It finds `agy` at the start of any simple command, after variable assignments, behind wrappers such as `env`, `nohup`, `command`, `exec`, `timeout` and `xargs`, and inside `sh -c` and `eval`. A command it can't split into words, such as one with a heredoc's apostrophe, falls back to a pattern match.
+  - It guards against mistakes, not against someone set on getting around it.
 
 `claude plugin validate ./plugin` and `claude plugin validate .` (the marketplace root) are the authoritative checks. Run them in Phase 4's verification. The unit test in AC9.2 only covers what can run in CI without Claude Code.
 
