@@ -87,7 +87,11 @@ class Clone:
     ws: Path
 
 
-EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # every repository has it
+# The empty tree's id in each object format; every repository has it.
+EMPTY_TREES = {
+    "sha1": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "sha256": "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+}
 
 
 @dataclass(frozen=True)
@@ -101,6 +105,7 @@ class ObjectView:
     """
 
     git_dir: Path
+    empty_tree: str  # in the clone's object format
 
 
 def run(
@@ -115,7 +120,7 @@ def run(
         cwd = cwd.ws
     elif isinstance(cwd, ObjectView):
         # attr.tree (git 2.42 and later) also rules out any attributes in the view's HEAD.
-        args = ("--git-dir", str(cwd.git_dir), "-c", f"attr.tree={EMPTY_TREE}", *args)
+        args = ("--git-dir", str(cwd.git_dir), "-c", f"attr.tree={cwd.empty_tree}", *args)
         cwd = cwd.git_dir
     argv = ["git", *SAFE_CONFIG, *args]
     try:
@@ -151,19 +156,23 @@ def locate(path: Path) -> tuple[Path, Path]:
 
 
 def object_view(clone: Clone, git_dir: Path) -> ObjectView:
-    """A new ObjectView of `clone` at `git_dir`, replacing any there. No template is copied,
-    so it has no `info/attributes` or hooks either.
+    """A new ObjectView of `clone` at `git_dir`, replacing any there, in the clone's object
+    format. No template is copied, so it has no `info/attributes` or hooks either.
     """
+    object_format = run(clone, "rev-parse", "--show-object-format").stdout.strip()
+    if object_format not in EMPTY_TREES:
+        raise ChargehandError(f"{clone.ws} uses object format {object_format!r}, unknown here")
     if git_dir.is_symlink() or git_dir.is_file():
         git_dir.unlink()
     elif git_dir.exists():
         shutil.rmtree(git_dir)
     git_dir.parent.mkdir(parents=True, exist_ok=True)
-    run(git_dir.parent, "init", "--bare", "--quiet", "--template=", str(git_dir))
+    init = ("init", "--bare", "--quiet", "--template=", f"--object-format={object_format}")
+    run(git_dir.parent, *init, str(git_dir))
     alternates = git_dir / "objects" / "info" / "alternates"
     alternates.parent.mkdir(parents=True, exist_ok=True)
     alternates.write_text(f"{(clone.ws / '.git' / 'objects').absolute()}\n", encoding="utf-8")
-    return ObjectView(git_dir)
+    return ObjectView(git_dir, EMPTY_TREES[object_format])
 
 
 def rev_parse(repo: Path | Clone, rev: str) -> str | None:

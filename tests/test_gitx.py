@@ -386,3 +386,14 @@ def test_object_view_ignores_the_worker_attributes_but_not_binary_content(repo, 
     assert gitx.Change("A", "big.txt") in gitx.diff_name_status(view, base, head)
     assert not (view.git_dir / "info" / "attributes").exists()
     assert not (view.git_dir / "hooks").exists()
+
+
+def test_object_view_takes_the_clone_object_format(tmp_path):
+    repo = tmp_path / "sha256"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main", "--object-format=sha256")
+    base = commit(repo, {"a.txt": "a\n"}, "base")
+    head = commit(repo, {".gitattributes": "* -diff\n", "a.txt": "a\nb\n"}, "head")
+    view = gitx.object_view(gitx.Clone(repo), tmp_path / "view.git")
+    assert view.empty_tree == gitx.EMPTY_TREES["sha256"]
+    assert gitx.NumStat("a.txt", 1, 0) in gitx.diff_numstat(view, base, head)

@@ -208,6 +208,13 @@ WEAKENING_CASES = {
 }
 
 
+def test_ac4_6_a_sha256_repository_reaches_review(capsys, tmp_path):
+    toy = copy_toyrepo(tmp_path / "toy repo", object_format="sha256")
+    run_id = start_run(capsys, toy, "calc/01")
+    assert wait_for(toy, run_id, "review").gates == "pass"
+    assert set(results(toy, run_id).values()) <= {"pass", "skip"}
+
+
 def test_ac4_2_ac4_3_attributes_the_worker_wrote_change_nothing(toy, capsys, tmp_path):
     # Every file marked binary, in the clone's .git and in a committed .gitattributes.
     tests = "from calc import add\n\n\ndef test_adds():\n    assert add(2, 3) == 5\n"
