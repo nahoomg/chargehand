@@ -10,10 +10,21 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from support import NO_BWRAP, bwrap_works, copy_toyrepo, run_cli, start_run, wait_for, write
+from support import (
+    NO_BWRAP,
+    bwrap_works,
+    copy_toyrepo,
+    git,
+    run_cli,
+    set_config,
+    start_run,
+    wait_for,
+    write,
+)
 
-from chargehand import config, confine, proc, sandbox
+from chargehand import config, confine, proc, sandbox, state
 from chargehand.errors import ChargehandError
+from chargehand.paths import Repo
 
 FAKE_DBUS = Path(__file__).resolve().parent / "fake_dbus.py"
 SYSTEMD = "org.freedesktop.systemd1"
@@ -534,3 +545,53 @@ def proxies_in(directory):
         ):
             found.append(int(entry.name))
     return found
+
+
+def gated_in_bwrap(tmp_path, capsys):
+    """A toy run gated in bwrap and approved, whose verify fails when it can see a file in
+    the real home. Returns the toy repo and the run id.
+    """
+    (Path.home() / "host-secret.txt").write_text("secret\n")
+    toy = copy_toyrepo(
+        tmp_path / "toy",
+        sandbox={"mode": "bwrap"},
+        verify={"commands": ['test ! -e "$HOME/host-secret.txt" && python -m pytest -q']},
+    )
+    run_id = start_run(capsys, toy, "calc/01")
+    wait_for(toy, run_id, "review", gates="pass")
+    notes = tmp_path / "notes.md"
+    notes.write_text("VERDICT: approve\n")
+    code, _, err = run_cli(
+        capsys, "--repo", toy, "review", run_id, "--verdict", "approve", "--notes-file", notes
+    )
+    assert code == 0, err
+    return toy, run_id
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_merged_verify_keeps_bwrap_for_a_run_gated_in_it(tmp_path, capsys):
+    # The config turns to scoped after the gates: the merged verify still runs in bwrap
+    # (SPEC §6.7), or it would see the file and fail.
+    toy, run_id = gated_in_bwrap(tmp_path, capsys)
+    set_config(toy, sandbox={"mode": "scoped"})
+    code, _, err = run_cli(capsys, "--repo", toy, "accept", run_id)
+    assert code == 0, err
+    assert state.read_run(Repo.discover(toy).run_dir(run_id)).state == "integrated"
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_merged_verify_refuses_when_bwrap_breaks_after_the_gates(tmp_path, capsys, monkeypatch):
+    toy, run_id = gated_in_bwrap(tmp_path, capsys)
+    start = git(toy, "rev-parse", "crew/integration/calc").strip()
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "bwrap").write_text("#!/bin/sh\nexit 1\n")
+    (broken / "bwrap").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{broken}{os.pathsep}{os.environ['PATH']}")
+    code, out, err = run_cli(capsys, "--repo", toy, "accept", run_id)
+    assert (code, out) == (1, "")
+    assert f"{run_id}'s gates ran in bwrap, but its probe fails now" in err
+    assert state.read_run(Repo.discover(toy).run_dir(run_id)).state == "review"
+    assert git(toy, "rev-parse", "crew/integration/calc").strip() == start
