@@ -1,13 +1,27 @@
 """Review, accept and reject (SPEC §6.7, AC5.1 to AC5.7)."""
 
 import json
+import os
 import re
+from pathlib import Path
 
 import pytest
-from support import copy_toyrepo, run_cli, start_run, wait_for
+from support import commit, copy_toyrepo, git, run_cli, start_run, wait_for
 
-from chargehand import state
+from chargehand import integrate, state
 from chargehand.paths import Repo
+
+INTEGRATION = "crew/integration/calc"
+# calc/01 adds sub() at the end of calc.py, with its test in a file of its own.
+SUB = {
+    "calc/01": [
+        {"append": "calc.py", "text": "\n\ndef sub(a, b):\n    return a - b\n"},
+        {
+            "write": "tests/test_sub.py",
+            "text": "from calc import sub\n\n\ndef test_sub():\n    assert sub(5, 3) == 2\n",
+        },
+    ]
+}
 
 
 @pytest.fixture
@@ -29,6 +43,28 @@ def text_file(tmp_path, name, text):
     path = tmp_path / name
     path.write_text(text)
     return path
+
+
+def approved(capsys, toy, tmp_path, ticket="calc/01") -> str:
+    """A run of `ticket` in review, with the lead's approval, made with the SUB plan."""
+    plan = text_file(tmp_path, "plan.json", json.dumps(SUB))
+    run_id = in_review(capsys, toy, ticket, plan=plan)
+    notes = text_file(tmp_path, "notes.md", "Looks right.\n")
+    assert cli(capsys, toy, "review", run_id, "--verdict", "approve", "--notes-file", notes)[0] == 0
+    return run_id
+
+
+def head(toy, ref=INTEGRATION) -> str:
+    return git(toy, "rev-parse", ref).strip()
+
+
+def advance(toy, tmp_path, files: dict[str, str]) -> str:
+    """Commit `files` on top of the integration branch elsewhere, as another accept would."""
+    other = tmp_path / f"other-{len(list(tmp_path.glob('other-*')))}"
+    git(tmp_path, "clone", "-q", "--branch", INTEGRATION, str(toy), str(other))
+    moved = commit(other, files, "moved by someone else")
+    git(toy, "fetch", "-q", str(other), f"HEAD:refs/heads/{INTEGRATION}")
+    return moved
 
 
 def test_ac5_1_review_record(toy, capsys, tmp_path):
@@ -90,3 +126,152 @@ def test_review_needs_a_readable_notes_file(toy, capsys, tmp_path):
     )
     assert code == 1
     assert f"can't read the notes file {missing}" in err
+
+
+def test_ac5_2_accept_preconditions(toy, capsys, tmp_path):
+    failed = start_run(capsys, toy, "calc/01", scenario="no_commit")
+    wait_for(toy, failed, "failed")
+    code, out, err = cli(capsys, toy, "accept", failed)
+    assert (code, out) == (4, "")
+    assert "is failed; only a run in review can be accepted" in err
+
+    run_id = in_review(capsys, toy)
+    start = head(toy)
+    run_dir = Repo.discover(toy).run_dir(run_id)
+
+    def refused(message):
+        code, out, err = cli(capsys, toy, "accept", run_id)
+        assert (code, out) == (4, ""), err
+        assert message in err
+        assert head(toy) == start
+        assert state.read_run(run_dir).state == "review"
+
+    refused("verdict is not recorded")
+    notes = text_file(tmp_path, "notes.md", "Needs work.\n")
+    cli(capsys, toy, "review", run_id, "--verdict", "changes", "--notes-file", notes)
+    refused("verdict is changes")
+    cli(capsys, toy, "review", run_id, "--verdict", "approve", "--notes-file", notes)
+    repo = Repo.discover(toy)
+    state.record(repo, run_id, expect=frozenset({"review"}), gates="fail")
+    refused("gates are fail, not pass")
+    state.record(repo, run_id, expect=frozenset({"review"}), gates="pass")
+    worktree = tmp_path / "wt"
+    git(toy, "worktree", "add", "-q", str(worktree), INTEGRATION)
+    refused(f"{INTEGRATION} is checked out in {worktree}")
+    git(toy, "worktree", "remove", str(worktree))
+
+    assert cli(capsys, toy, "accept", run_id)[0] == 0
+    assert state.read_run(run_dir).state == "integrated"
+
+
+@pytest.mark.parametrize("identity", ["repo", "none"])
+def test_ac5_3_accept_merges_without_checkout(toy, capsys, tmp_path, checkout_snapshot, identity):
+    checkout_snapshot(toy)
+    run_id = approved(capsys, toy, tmp_path)
+    old = head(toy)
+    theirs = head(toy, f"refs/chargehand/runs/{run_id}")
+    if identity == "none":  # the main repo has no user.name or user.email
+        Path(os.environ["GIT_CONFIG_GLOBAL"]).write_text("")
+
+    code, out, err = cli(capsys, toy, "accept", run_id)
+    assert code == 0, err
+    new = head(toy)
+    first, *log = out.splitlines()
+    assert first == f"{run_id}: integrated into {INTEGRATION} at {new}"
+    assert log == git(toy, "log", "--oneline", f"main..{new}").splitlines()
+    assert log[0].endswith(f"Merge calc/01 ({run_id})")
+    run = state.read_run(Repo.discover(toy).run_dir(run_id))
+    assert (run.state, run.integrated_sha) == ("integrated", new)
+
+    assert git(toy, "rev-list", "--parents", "-n1", new).split() == [new, old, theirs]
+    assert git(toy, "rev-parse", f"{new}^{{tree}}") == git(toy, "rev-parse", f"{theirs}^{{tree}}")
+    assert git(toy, "log", "-1", "--format=%B", new) == (
+        f"Merge calc/01 ({run_id})\n\n"
+        f"Ticket: calc/01\nChargehand-Run: {run_id}\nReviewed-by: claude\n\n"
+    )
+    who = git(toy, "log", "-1", "--format=%an <%ae>|%cn <%ce>", new).strip()
+    name = (
+        "Test User <test@example.com>"
+        if identity == "repo"
+        else ("Chargehand Worker <chargehand@localhost>")
+    )
+    assert who == f"{name}|{name}"
+    # The merged verify left nothing behind.
+    assert git(toy, "for-each-ref", "refs/chargehand/verify/") == ""
+    assert not (Repo.discover(toy).run_dir(run_id) / "merged").exists()
+
+
+def test_ac5_4_conflict(toy, capsys, tmp_path):
+    run_id = approved(capsys, toy, tmp_path)
+    moved = advance(
+        toy,
+        tmp_path,
+        {"calc.py": "def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a * b\n"},
+    )
+
+    code, out, err = cli(capsys, toy, "accept", run_id)
+    assert (code, out) == (5, "calc.py\n")
+    assert f"{run_id} doesn't merge cleanly into {INTEGRATION}" in err
+    assert head(toy) == moved
+    run_dir = Repo.discover(toy).run_dir(run_id)
+    run = state.read_run(run_dir)
+    assert (run.state, run.detail, run.integrated_sha) == ("conflict", "conflicts in calc.py", None)
+    feedback = (run_dir / "feedback.md").read_text()
+    assert feedback.startswith(
+        f"Attempt {run_id} ended `conflict`: rebase your change onto the latest integration "
+        "head; conflicts in: calc.py\n"
+    )
+    assert "CONFLICT (content): Merge conflict in calc.py" in feedback
+    assert cli(capsys, toy, "accept", run_id)[0] == 4  # conflict is final
+
+
+@pytest.mark.parametrize("verify_merged", [True, False])
+def test_ac5_5_verify_merged(capsys, tmp_path, verify_merged):
+    toy = copy_toyrepo(tmp_path / "toy repo", integration={"verify_merged": verify_merged})
+    run_id = approved(capsys, toy, tmp_path)
+    # Passes alone, and the run passes alone, but not together: the merge needs verifying.
+    broken = "def test_broken():\n    assert False, 'broken on the integration branch'\n"
+    moved = advance(toy, tmp_path, {"tests/test_broken.py": broken})
+
+    code, out, err = cli(capsys, toy, "accept", run_id)
+    run_dir = Repo.discover(toy).run_dir(run_id)
+    run = state.read_run(run_dir)
+    if not verify_merged:
+        assert (code, run.state) == (0, "integrated")
+        assert git(toy, "rev-parse", f"{head(toy)}^1").strip() == moved
+        return
+    assert (code, out) == (4, "")
+    assert f"{run_id} is now changes_requested: `python -m pytest -q` exited 1" in err
+    assert head(toy) == moved
+    assert (run.state, run.detail) == ("changes_requested", "verify failed on the merge result")
+    feedback = (run_dir / "feedback.md").read_text()
+    assert feedback.startswith(f"Attempt {run_id} ended `changes_requested`: `python -m pytest")
+    assert "broken on the integration branch" in feedback
+    assert git(toy, "for-each-ref", "refs/chargehand/verify/") == ""
+    assert not (run_dir / "merged").exists()
+
+
+@pytest.mark.parametrize("moves", [1, 2])
+def test_accept_merges_again_when_the_branch_moves(toy, capsys, tmp_path, monkeypatch, moves):
+    run_id = approved(capsys, toy, tmp_path)
+    verify = integrate._verify_merged
+    merges, moved = [], []
+
+    def moving(repo, cfg, run, new):
+        merges.append(new)
+        verify(repo, cfg, run, new)
+        if len(merges) <= moves:  # another accept moves the branch while this one verifies
+            moved.append(advance(toy, tmp_path, {f"other-{len(merges)}.txt": "x\n"}))
+
+    monkeypatch.setattr(integrate, "_verify_merged", moving)
+    code, out, err = cli(capsys, toy, "accept", run_id)
+    run = state.read_run(Repo.discover(toy).run_dir(run_id))
+    assert len(merges) == 2
+    if moves == 2:
+        assert (code, out) == (1, "")
+        assert f"{INTEGRATION} kept moving during accept; try again" in err
+        assert (head(toy), run.state) == (moved[-1], "review")
+        return
+    assert code == 0, err
+    assert (head(toy), run.state, run.integrated_sha) == (merges[1], "integrated", merges[1])
+    assert git(toy, "rev-parse", f"{merges[1]}^1").strip() == moved[0]

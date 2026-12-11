@@ -17,6 +17,7 @@ from chargehand import (
     classify,
     config,
     cooldown,
+    integrate,
     paths,
     review,
     runs,
@@ -25,7 +26,7 @@ from chargehand import (
     tickets,
     usage,
 )
-from chargehand.errors import ChargehandError, UsageError
+from chargehand.errors import ChargehandError, ConflictError, UsageError
 from chargehand.paths import Repo
 
 EXIT_USAGE = 2
@@ -143,6 +144,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NAME",
         help=f"who reviewed it (default {review.DEFAULT_REVIEWER})",
     )
+    sub = command("accept", cmd_accept, "merge an approved run into its integration branch")
+    sub.add_argument("run")
     sub = command("cancel", cmd_cancel, "stop an active run")
     sub.add_argument("run")
     sub = command("usage", cmd_usage, "token totals per day, and the cost if [pricing] is set")
@@ -396,6 +399,23 @@ def cmd_review(args: argparse.Namespace) -> int:
     notes = _read_text(args.notes_file, "notes")
     updated = review.record(repo, run.run_id, args.verdict, notes, args.reviewer)
     print(f"{updated.run_id}: {args.verdict}, by {updated.review['reviewer']}")
+    return 0
+
+
+def cmd_accept(args: argparse.Namespace) -> int:
+    repo = _repo(args)
+    cfg = config.load(repo.root)
+    run = runs.find_run(repo, args.run)
+    try:
+        accepted = integrate.accept(repo, cfg, run.run_id)
+    except ConflictError as e:
+        for path in e.paths:  # the result: the conflicting paths, one per line (SPEC §4.1)
+            print(path)
+        raise
+    done = accepted.run
+    print(f"{done.run_id}: integrated into {done.integration_branch} at {done.integrated_sha}")
+    for line in accepted.log:
+        print(line)
     return 0
 
 

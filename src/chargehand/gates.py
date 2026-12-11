@@ -286,7 +286,7 @@ def verify(shell: Shell, commands: Sequence[str], test_result: str | None) -> Ga
     worker = f"the worker reported test_result {test_result or 'nothing'}"
     if not commands:
         return Gate("verify", "skip", f"no [verify] commands; {worker}")
-    failures, evidence = _run_commands(shell, commands)
+    failures, evidence = run_commands(shell, commands)
     if failures:
         return Gate("verify", "fail", f"{'; '.join(failures)}; {worker}", evidence)
     return Gate("verify", "pass", f"{_count(len(commands), 'command')} passed; {worker}", evidence)
@@ -296,7 +296,7 @@ def extra(shell: Shell, commands: Sequence[str], values: Mapping[str, str]) -> G
     """Run each `[gates] extra` command, with {base}, {head} and {ws} filled in."""
     if not commands:
         return Gate("extra", "skip", "no [gates] extra commands")
-    failures, evidence = _run_commands(shell, [substitute(c, values) for c in commands])
+    failures, evidence = run_commands(shell, [substitute(c, values) for c in commands])
     if failures:
         return Gate("extra", "fail", "; ".join(failures), evidence)
     return Gate("extra", "pass", f"{_count(len(commands), 'command')} passed", evidence)
@@ -313,7 +313,7 @@ def substitute(command: str, values: Mapping[str, str]) -> str:
     return _PLACEHOLDER.sub(lambda match: shlex.quote(values[match[1]]), command)
 
 
-def _run_commands(shell: Shell, commands: Sequence[str]) -> tuple[list[str], tuple[str, ...]]:
+def run_commands(shell: Shell, commands: Sequence[str]) -> tuple[list[str], tuple[str, ...]]:
     """Run each command as `sh -c` in the clone. Returns what failed, and the last lines.
 
     Every command runs, even after one fails, unless the run is canceled.

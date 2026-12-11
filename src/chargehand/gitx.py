@@ -8,6 +8,7 @@ submodules, which would contact their remotes and write refs in `.git/modules/`.
 import os
 import re
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -196,6 +197,10 @@ def clone_local(source: Path, dest: Path) -> None:
 
 def checkout_new_branch(ws: Path, branch: str, start: str) -> None:
     run(ws, "checkout", "-q", "--no-recurse-submodules", "-b", branch, start, timeout=SLOW_TIMEOUT)
+
+
+def checkout_detached(ws: Path, commit: str) -> None:
+    run(ws, "checkout", "-q", "--no-recurse-submodules", "--detach", commit, timeout=SLOW_TIMEOUT)
 
 
 def set_push_url(ws: Path, remote: str, url: str) -> None:
@@ -436,3 +441,17 @@ def merge_tree(repo: Path, ours: str, theirs: str) -> MergeResult:
     if result.returncode == 1 and not conflicts:
         raise GitError(["merge-tree", ours, theirs], 1, "conflict reported without paths")
     return MergeResult(fields[0], conflicts, tuple(messages))
+
+
+def commit_tree(
+    repo: Path, tree: str, parents: Sequence[str], message: str, name: str, email: str
+) -> str:
+    """`git commit-tree`: a commit of `tree` with `parents`, by `name` <`email`>. Returns its id.
+
+    It's never signed: a signing key could ask for a passphrase, and nobody is there to type it.
+    """
+    args = ["-c", f"user.name={name}", "-c", f"user.email={email}", "commit-tree"]
+    args += ["--no-gpg-sign", "-m", message]
+    for parent in parents:
+        args += ["-p", parent]
+    return run(repo, *args, tree).stdout.strip()
