@@ -1,4 +1,4 @@
-GO — agy 1.5.17, probed 2026-12-03. Both GO conditions hold; P6 was cut short and P7 not run because the account's weekly quota ran out.
+GO — agy 1.5.17, probed 2026-12-03. Both GO conditions hold. P6 was cut short and P7 not run because the account's weekly quota ran out. Phase 4 reran both on 2026-12-11 ("Phase 4 reruns" below).
 
 # Spike: `agy` as a headless worker
 
@@ -146,6 +146,54 @@ From agy's docs:
 
 `agy --help`'s `--settings` could carry `{"modelProvider": "gemini"}` for one session without editing the user's settings. That's untested.
 
+## Phase 4 reruns (2026-12-11)
+agy 1.5.17, the same binary as in Phase 0: still the 278,438,600-byte file dated 2026-11-25. The human approved each command. Raw output is in `spike/out/p1b`, `p6b` and `p7`, which git ignores.
+
+### P1b: the updater switch
+Command: `agy models` through the harness, in the worker environment with `AGY_CLI_DISABLE_AUTO_UPDATE=true`, with a 60 s watchdog.
+- Exit 0 in 6.1 s. It listed the same four models, with `Fetching available models...` on stderr.
+- The harness found no process left in the group or working in the probe's directory. `pgrep -ax agy` showed no agy process before the run, right after it, or during the following minutes.
+- In P1 the same command, without the variable, started `agy --bg-updater` outside the group.
+
+**Answer:** with the variable set, `agy models` started no updater. No agy process was running before, and this session hadn't run agy yet. Whether the human ran agy in the 15 minutes before, inside agy's update debounce, isn't known, so this is strong evidence rather than proof.
+
+### P5c: sign-in through the Phase 4 sandbox
+Command: `agy models` in Chargehand's own bwrap worker sandbox (SPEC §6.5, ADR 0003):
+- `/run` hidden except the resolv.conf target;
+- the session bus only through `xdg-dbus-proxy --filter --talk=org.freedesktop.secrets`;
+- the Landlock scopes applied (this kernel has ABI 8);
+- the worker environment, with no D-Bus variable.
+
+Exit 0 in 3.8 s, and it listed the models.
+
+**Answer:** agy signs in through the filtered proxy. Its keyring client needs nothing on the bus beyond the Secret Service. P5b's failure came from hiding the bus entirely.
+
+### P6b: `--json-schema` inside the Phase 4 sandbox
+Command: P6's task, `Create hello.txt containing hi, then git add it and commit with message 'test: hello'. Then reply with JSON that matches the provided schema.`, run with `--output-format stream-json --json-schema <run>/schema.json --print-timeout 4m --dangerously-skip-permissions` in P5c's sandbox. `schema.json` was SPEC §4.7's, bound read-only. The watchdog was 300 s.
+
+- Exit 0 in 53.5 s (agy's own time). There were 2 turns and 31,092 tokens: 26,874 input, 4,218 output, and 56,648 read from cache. stderr was empty.
+- It committed `test: hello` with `hello.txt` inside the sandbox, so the hidden `/run`, the filtered bus and Landlock didn't get in the way of tool use, git or the network.
+- The stream had 1 `init`, 49 `step_update` and 1 `result` event. The step types were `user_input`, `agent_response`, `tool` and a new `finish`.
+- The result had `status: "SUCCESS"`, `json_schema` (the schema, echoed unchanged) and `structured_output`. `structured_output` passed Chargehand's validator.
+- **But the model never saw the schema.** `structured_output.status` was `partial`, with `blocked_reason: "No JSON schema was provided in the prompt or workspace files..."` and the open question "What JSON schema should the reply match?".
+- `response` was the model's prose about the work, not the same JSON as text, as the headless docs suggested.
+
+**Answer:**
+- `structured_output` is present and has the schema's shape. agy enforces the shape, but the model doesn't see the schema text.
+- A brief that asks for JSON matching "the provided schema" therefore gets `partial` back, which Chargehand classifies as `blocked`. So the brief now names every field and its values itself (SPEC §4.7).
+- Read the result from `structured_output`, never from `response`.
+
+### P7: workspace skills in headless mode
+Command: `agy -p "What is the secret word? Check your skills." --output-format json --print-timeout 2m` through the harness, in a repository seeded with `.agents/skills/secret-word/SKILL.md` (`spike/seed/p7`). It ran in the worker environment with the updater switch, without a sandbox, with a 180 s watchdog.
+
+Exit 0, `SUCCESS` in 7.7 s, 1 turn, 13,272 tokens. The response:
+
+> The secret word is **kumquat** (from the `secret-word` skill in SKILL.md).
+
+**Answer:** in headless mode agy finds and reads workspace skills under `.agents/skills/`. The brief's "If .agents/skills/tdd/SKILL.md exists, follow it" can rely on that.
+
+**Quota for the reruns:** 2 prompts, 44,364 tokens. P1b and P5c sent no prompt.
+
 ## Decisions for SPEC
 1. **§4.2 `stdin_mode = "devnull"` and `prompt_via = "argv"`.** Unchanged (P2–P5). The stream input shape for §6.4 is P8's.
 2. **§4.2 `soft_deny_patterns`.** Unchanged, because no soft-deny was observed (P4).
@@ -161,3 +209,8 @@ From agy's docs:
 8. **§6.4.** Set `AGY_CLI_DISABLE_AUTO_UPDATE=true` for workers, so no updater escapes the process group (P1). The variable comes from agy's docs, and Phase 4 confirms it outside the 15-minute update debounce.
 9. **§6.5.** The session-bus exposure is a known gap for Phase 4 to close, either by exposing only what agy's sign-in needs or by recording an accepted risk (P5b).
 10. **§6.8.** agy's quota error says when the quota resets, here almost 7 days away. A cooldown capped at 60 minutes would keep dispatching into the same error, so the cooldown should run until the reported reset (P6).
+11. **Phase 4 (2026-12-11).**
+    - §4.7: the brief names the result's fields and values, because the model doesn't see `--json-schema`'s schema (P6b).
+    - §6.3: `response` is prose. The result comes from `structured_output`, as the classifier already reads it (P6b).
+    - §6.4: `AGY_CLI_DISABLE_AUTO_UPDATE=true` kept agy's updater from starting (P1b).
+    - §6.5: agy signs in through the filtered proxy (P5c).
