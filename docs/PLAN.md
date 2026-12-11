@@ -203,8 +203,8 @@ Each `feat` commit includes the tests for what it adds.
 **Goal:** finished runs pass through the six gates, the lead's verdict is recorded, and approved runs merge into the integration branch with plumbing only. The end-to-end flow of SPEC §12.1 passes in CI.
 
 **Tasks**
-- [ ] `gates.py`: the six gates of SPEC §6.6, including the `**` glob translator and gitleaks exit-code handling.
-- [ ] `review.py`: `review` (AC5.1).
+- [x] `gates.py`: the six gates of SPEC §6.6, including the `**` glob translator and gitleaks exit-code handling.
+- [x] `review.py`: `review` (AC5.1).
 - [ ] `integrate.py`: `accept`, covering preconditions, merge-tree, `verify_merged`, compare-and-swap and the checked-out guard (SPEC §6.7). Also `reject` and attempt counting (AC5.6, AC5.7).
 - [ ] `tests/fixtures/toyrepo/` and its fake plan, then `tests/test_e2e.py`.
 - [ ] `scripts/demo.sh`: runs the §12.1 flow on a temp copy with the fake worker and prints `git log --oneline --graph` of the integration branch. The README will use it.
