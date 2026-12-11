@@ -464,6 +464,8 @@ def test_ac7_2_skip_permissions_only_in_bwrap(tmp_path, capsys):
             canary.exists(),
         )
         canary.unlink(missing_ok=True)
+    # Without a session bus, the worker's sandbox has none.
+    assert fake_log(tmp_path / "log-bwrap")["bus"] is False
     # Scoped: agy's own permission rules, and the write lands in the real home.
     assert seen["scoped"] == ("scoped", False, "written", True)
     # bwrap: the flag, and the write lands in the sandbox's own home, which vanishes.
@@ -499,3 +501,36 @@ def test_setup_verify_extra_and_merged_verify_run_in_the_sandbox(tmp_path, capsy
     assert code == 0, err
     assert not (home / "setup-canary").exists()
     assert not (home / "extra-canary").exists()
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_supervisor_runs_the_proxy_only_while_the_worker_does(private_bus, tmp_path, capsys):
+    log_dir = tmp_path / "log"
+    log_dir.mkdir()
+    toy = copy_toyrepo(tmp_path / "toy", sandbox={"mode": "bwrap", "rw_paths": [str(log_dir)]})
+    run_id = start_run(capsys, toy, "calc/01", log_dir=log_dir)
+    wait_for(toy, run_id, "review")
+    assert fake_log(log_dir)["bus"] is True  # the proxy's socket, where agy looks for the bus
+    # The proxy ended with the worker. Each one works in this test's temporary directory.
+    assert proxies_in(Path(tempfile.gettempdir())) == []
+
+
+def proxies_in(directory):
+    """The live xdg-dbus-proxy processes working in `directory` or below it."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            name = (entry / "comm").read_text().strip()
+            cwd = (entry / "cwd").readlink()
+        except OSError:
+            continue
+        if (
+            name == "xdg-dbus-proxy"
+            and cwd.is_relative_to(directory)
+            and proc.alive(int(entry.name))
+        ):
+            found.append(int(entry.name))
+    return found
