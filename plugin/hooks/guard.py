@@ -6,8 +6,9 @@ and the like, or inside `sh -c`), `--dangerously-skip-permissions`, and edits to
 chargehand.toml. Exit 2 blocks the tool call and shows the message to Claude; exit 0
 allows it. It fails closed: input that isn't a JSON object with the expected fields
 blocks the call, and so does any error in the guard itself, since Claude Code treats a
-crash's exit 1 as allow. Set CHARGEHAND_ALLOW_CONFIG_EDIT=1 when starting Claude Code to
-let the session edit chargehand.toml.
+crash's exit 1 as allow. hooks.json's `"onFailure": "block"` (Claude Code 2.1.295 or
+later) covers a guard that can't start or times out. Set CHARGEHAND_ALLOW_CONFIG_EDIT=1
+when starting Claude Code to let the session edit chargehand.toml.
 
 It guards against mistakes, not against someone set on getting around it: a command
 built at run time, such as `$(echo agy)`, gets through.
@@ -26,7 +27,7 @@ CONFIG = re.compile(r"chargehand\.toml")
 WRITES = re.compile(
     r"(>|\btee\b|\bsed\b[^;&|]*\s-i|\bperl\b[^;&|]*\s-i|\bmv\b|\bcp\b|\brm\b|\btruncate\b)"
 )
-EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+EDIT_TOOLS = ("Edit", "Write", "NotebookEdit")
 
 # Commands that run the words after them as a command.
 WRAPPERS = {

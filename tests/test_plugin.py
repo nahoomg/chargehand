@@ -103,7 +103,10 @@ ALLOWED_COMMANDS = [
         *((bash(command), True) for command in ALLOWED_COMMANDS),
         ({"tool_name": "Edit", "tool_input": {"file_path": "/repo/chargehand.toml"}}, False),
         ({"tool_name": "Write", "tool_input": {"file_path": "chargehand.toml"}}, False),
-        ({"tool_name": "MultiEdit", "tool_input": {"file_path": "/r/chargehand.toml/"}}, False),
+        (
+            {"tool_name": "NotebookEdit", "tool_input": {"notebook_path": "/r/chargehand.toml/"}},
+            False,
+        ),
         ({"tool_name": "Edit", "tool_input": {"file_path": "/repo/src/calc.py"}}, True),
         ({"tool_name": "Read", "tool_input": {"file_path": "/repo/chargehand.toml"}}, True),
         # Input that isn't a JSON object with the expected fields fails closed.
@@ -183,15 +186,23 @@ def test_ac9_2_plugin_manifest_valid():
         source = ROOT / entry["source"]
         listed = json.loads((source / ".claude-plugin" / "plugin.json").read_text())
         assert listed["name"] == entry["name"]
-    # Every command a hook runs exists in the plugin.
+    # Every hook runs a file of the plugin through python3, so the file's mode doesn't
+    # matter, and blocks the call when it can't run at all (Claude Code 2.1.295 or later).
     hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
-    commands = [h["command"] for groups in hooks.values() for g in groups for h in g["hooks"]]
-    assert commands
-    for command in commands:
-        for path in re.findall(r"\$\{CLAUDE_PLUGIN_ROOT\}([^\"' ]+)", command):
-            assert (PLUGIN / path.lstrip("/")).is_file(), command
+    entries = [h for groups in hooks.values() for g in groups for h in g["hooks"]]
+    assert entries
+    for entry in entries:
+        assert (entry["type"], entry["command"], entry["onFailure"]) == (
+            "command",
+            "python3",
+            "block",
+        )
+        (script,) = entry["args"]
+        assert script.startswith("${CLAUDE_PLUGIN_ROOT}/")
+        assert (PLUGIN / script.removeprefix("${CLAUDE_PLUGIN_ROOT}/")).is_file()
     matchers = {g["matcher"] for g in hooks["PreToolUse"]}
-    assert {"Bash", "Edit", "Write"} <= {tool for m in matchers for tool in m.split("|")}
+    tools = {tool for m in matchers for tool in m.split("|")}
+    assert {"Bash", "Edit", "Write", "NotebookEdit"} <= tools
     # The skill and the agent have the frontmatter Claude Code reads.
     skills = sorted((PLUGIN / "skills").glob("*/SKILL.md"))
     agents = sorted((PLUGIN / "agents").glob("*.md"))

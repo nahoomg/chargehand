@@ -17,7 +17,7 @@ Claude Code leads a feature while headless Antigravity CLI (`agy`) workers imple
 - `agy` 1.5.17 or later, signed in.
 - For the sandbox: [bubblewrap](https://github.com/containers/bubblewrap), and [xdg-dbus-proxy](https://github.com/flatpak/xdg-dbus-proxy) on a desktop with a session bus. Closing the abstract-socket gap needs Linux 6.12 or later.
 - [gitleaks](https://github.com/gitleaks/gitleaks) 8.16 or later, which the secrets gate requires by default.
-- Claude Code, for the plugin.
+- Claude Code, for the plugin. Version 2.1.295 or later also blocks a tool call when the guard hook can't run at all.
 
 ## Install
 The CLI:
