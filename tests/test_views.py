@@ -5,7 +5,7 @@ import re
 import time
 
 import pytest
-from support import cancel_active, copy_toyrepo, run_cli, start_run, wait_for
+from support import cancel_active, copy_toyrepo, run_cli, set_config, start_run, wait_for
 
 from chargehand import runs
 from chargehand.paths import Repo
@@ -103,6 +103,7 @@ def test_wait_rejects_bad_arguments(toy, capsys, args, code, message):
 @pytest.fixture
 def huge_run(toy, capsys):
     """A run in review whose diff has over 1000 lines, with a review written as Phase 3 will."""
+    set_config(toy, limits={"max_lines": 2000})  # so the scope gate lets it through
     run_id = start_run(capsys, toy, "calc/01", scenario="huge")
     wait_for(toy, run_id, "review")
     run_dir = Repo.discover(toy).run_dir(run_id)
@@ -157,7 +158,7 @@ def test_show_views(toy, capsys, huge_run):
     assert gates[:3] == [
         "overall: pass",
         "commits: pass (1 commit, nothing uncommitted)",
-        "scope: skip (added in Phase 3)",
+        "scope: pass (1 file, 1000 lines)",
     ]
     diff = show(capsys, toy, huge_run, "--diff", "--max-lines", "2").splitlines()
     assert diff[0].startswith(" huge.txt | 1000 +")

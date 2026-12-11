@@ -7,7 +7,9 @@ submodules, which would contact their remotes and write refs in `.git/modules/`.
 
 import os
 import re
+import shutil
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -60,6 +62,19 @@ def env() -> dict[str, str]:
     return safe
 
 
+def tool_env() -> dict[str, str]:
+    """env(), plus SAFE_CONFIG as GIT_CONFIG_* variables: for a tool that runs git itself
+    (gitleaks), so that its git gets the same settings as Chargehand's own.
+    """
+    safe = env()
+    settings = [setting.split("=", 1) for setting in SAFE_CONFIG[1::2]]
+    safe["GIT_CONFIG_COUNT"] = str(len(settings))
+    for n, (key, value) in enumerate(settings):
+        safe[f"GIT_CONFIG_KEY_{n}"] = key
+        safe[f"GIT_CONFIG_VALUE_{n}"] = value
+    return safe
+
+
 @dataclass(frozen=True)
 class Clone:
     """A run clone, which the worker could write to (SPEC §6.5).
@@ -72,13 +87,41 @@ class Clone:
     ws: Path
 
 
+# The empty tree's id in each object format; every repository has it.
+EMPTY_TREES = {
+    "sha1": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "sha256": "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+}
+
+
+@dataclass(frozen=True)
+class ObjectView:
+    """A bare repository with nothing of its own but a run clone's objects, which it
+    borrows through `objects/info/alternates` (SPEC §6.6). The gates diff there.
+
+    Git reads attributes from the work tree, the index, `info/attributes` and, in a bare
+    repository, HEAD's tree. The worker can write all of those in the clone, and a
+    `* -diff` there makes every file count as a binary file of 0 lines. A view has none.
+    """
+
+    git_dir: Path
+    empty_tree: str  # in the clone's object format
+
+
 def run(
-    cwd: Path | Clone, *args: str, ok: tuple[int, ...] = (0,), timeout: float = TIMEOUT
+    cwd: Path | Clone | ObjectView,
+    *args: str,
+    ok: tuple[int, ...] = (0,),
+    timeout: float = TIMEOUT,
 ) -> subprocess.CompletedProcess[str]:
     """Run `git <args>` in `cwd`. An exit code outside `ok` raises GitError."""
     if isinstance(cwd, Clone):
         args = ("--git-dir", str(cwd.ws / ".git"), "--work-tree", str(cwd.ws), *args)
         cwd = cwd.ws
+    elif isinstance(cwd, ObjectView):
+        # attr.tree (git 2.42 and later) also rules out any attributes in the view's HEAD.
+        args = ("--git-dir", str(cwd.git_dir), "-c", f"attr.tree={cwd.empty_tree}", *args)
+        cwd = cwd.git_dir
     argv = ["git", *SAFE_CONFIG, *args]
     try:
         result = subprocess.run(
@@ -110,6 +153,26 @@ def locate(path: Path) -> tuple[Path, Path]:
     ).stdout
     toplevel, common_dir = out.splitlines()[:2]
     return Path(toplevel), Path(common_dir)
+
+
+def object_view(clone: Clone, git_dir: Path) -> ObjectView:
+    """A new ObjectView of `clone` at `git_dir`, replacing any there, in the clone's object
+    format. No template is copied, so it has no `info/attributes` or hooks either.
+    """
+    object_format = run(clone, "rev-parse", "--show-object-format").stdout.strip()
+    if object_format not in EMPTY_TREES:
+        raise ChargehandError(f"{clone.ws} uses object format {object_format!r}, unknown here")
+    if git_dir.is_symlink() or git_dir.is_file():
+        git_dir.unlink()
+    elif git_dir.exists():
+        shutil.rmtree(git_dir)
+    git_dir.parent.mkdir(parents=True, exist_ok=True)
+    init = ("init", "--bare", "--quiet", "--template=", f"--object-format={object_format}")
+    run(git_dir.parent, *init, str(git_dir))
+    alternates = git_dir / "objects" / "info" / "alternates"
+    alternates.parent.mkdir(parents=True, exist_ok=True)
+    alternates.write_text(f"{(clone.ws / '.git' / 'objects').absolute()}\n", encoding="utf-8")
+    return ObjectView(git_dir, EMPTY_TREES[object_format])
 
 
 def rev_parse(repo: Path | Clone, rev: str) -> str | None:
@@ -183,6 +246,10 @@ def clone_local(source: Path, dest: Path) -> None:
 
 def checkout_new_branch(ws: Path, branch: str, start: str) -> None:
     run(ws, "checkout", "-q", "--no-recurse-submodules", "-b", branch, start, timeout=SLOW_TIMEOUT)
+
+
+def checkout_detached(ws: Path, commit: str) -> None:
+    run(ws, "checkout", "-q", "--no-recurse-submodules", "--detach", commit, timeout=SLOW_TIMEOUT)
 
 
 def set_push_url(ws: Path, remote: str, url: str) -> None:
@@ -261,6 +328,13 @@ def fetch_branch(repo: Path, git_dir: Path, branch: str, dest_ref: str) -> None:
     )
 
 
+# For diffs between two commits: no command that the repository's config or attributes
+# name (an external diff, a textconv filter), no look inside a nested repository even when
+# the user's config says diff.submodule=log, and every gitlink shown, even one that a
+# .gitmodules marks `ignore = all` (SPEC §6.6).
+_TREE_DIFF = ("--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--submodule=short")
+
+
 @dataclass(frozen=True)
 class NumStat:
     path: str
@@ -269,9 +343,11 @@ class NumStat:
     old_path: str | None = None  # set for a rename or copy
 
 
-def diff_numstat(repo: Path, base: str, head: str) -> list[NumStat]:
+def diff_numstat(repo: Path | Clone | ObjectView, base: str, head: str) -> list[NumStat]:
     """`git diff --numstat -M base head`, one entry per changed path."""
-    fields = run(repo, "diff", "--numstat", "-z", "-M", base, head, "--").stdout.split("\0")
+    fields = run(repo, "diff", "--numstat", "-z", "-M", *_TREE_DIFF, base, head, "--").stdout.split(
+        "\0"
+    )
     stats, i = [], 0
     while i < len(fields) and fields[i]:
         added, removed, path = fields[i].split("\t", 2)
@@ -298,9 +374,11 @@ class Change:
     old_path: str | None = None  # set for R and C
 
 
-def diff_name_status(repo: Path, base: str, head: str) -> list[Change]:
+def diff_name_status(repo: Path | Clone | ObjectView, base: str, head: str) -> list[Change]:
     """`git diff --name-status -M base head`, one entry per changed path."""
-    fields = run(repo, "diff", "--name-status", "-z", "-M", base, head, "--").stdout.split("\0")
+    fields = run(
+        repo, "diff", "--name-status", "-z", "-M", *_TREE_DIFF, base, head, "--"
+    ).stdout.split("\0")
     changes, i = [], 0
     while i < len(fields) and fields[i]:
         status = fields[i][0]
@@ -311,6 +389,73 @@ def diff_name_status(repo: Path, base: str, head: str) -> list[Change]:
             changes.append(Change(status, fields[i + 1]))
             i += 2
     return changes
+
+
+@dataclass(frozen=True)
+class Removed:
+    path: str  # the file the line was removed from; git's quoting kept for unusual names
+    line: str  # without the leading "-"
+
+
+def removed_lines(repo: Path | Clone | ObjectView, base: str, head: str) -> list[Removed]:
+    """Every line that `head` removes from `base`, from `git diff -U0 -M`.
+
+    The prefixes and the hunk spacing are given here, so a `diff.noprefix` or
+    `diff.interHunkContext` in the user's config doesn't change what gets parsed.
+    """
+    patch = run(
+        repo,
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "-U0",
+        "--inter-hunk-context=0",
+        "-M",
+        "--no-color",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        *_TREE_DIFF,
+        base,
+        head,
+        "--",
+    ).stdout
+    return parse_removed(patch)
+
+
+_HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
+def parse_removed(patch: str) -> list[Removed]:
+    """The removed lines of a unified diff, read hunk by hunk with the hunks' line counts.
+
+    Counting keeps a removed line that itself starts with "-- " from passing for a file
+    header.
+    """
+    removed, path = [], ""
+    old = new = 0  # lines of the current hunk still to come, on each side
+    for line in patch.split("\n"):
+        if old > 0 or new > 0:
+            kind = line[:1]
+            if kind in ("-", "+", " ", "\\"):  # "\ No newline at end of file" is the hunk's
+                if kind == "-":
+                    removed.append(Removed(path, line[1:]))
+                    old -= 1
+                elif kind == "+":
+                    new -= 1
+                elif kind == " ":  # context, which -U0 shouldn't produce
+                    old, new = old - 1, new - 1
+                continue
+            old = new = 0  # the hunk ended before its header said: read this line as a header
+        if line.startswith("diff --git "):
+            path = ""
+        elif line.startswith("--- "):
+            path = line[6:] if line.startswith("--- a/") else line[4:]
+        elif line.startswith("+++ ") and path in ("", "/dev/null"):
+            path = line[6:] if line.startswith("+++ b/") else line[4:]
+        elif match := _HUNK.match(line):
+            old = 1 if match[1] is None else int(match[1])
+            new = 1 if match[2] is None else int(match[2])
+    return removed
 
 
 @dataclass(frozen=True)
@@ -345,3 +490,17 @@ def merge_tree(repo: Path, ours: str, theirs: str) -> MergeResult:
     if result.returncode == 1 and not conflicts:
         raise GitError(["merge-tree", ours, theirs], 1, "conflict reported without paths")
     return MergeResult(fields[0], conflicts, tuple(messages))
+
+
+def commit_tree(
+    repo: Path, tree: str, parents: Sequence[str], message: str, name: str, email: str
+) -> str:
+    """`git commit-tree`: a commit of `tree` with `parents`, by `name` <`email`>. Returns its id.
+
+    It's never signed: a signing key could ask for a passphrase, and nobody is there to type it.
+    """
+    args = ["-c", f"user.name={name}", "-c", f"user.email={email}", "commit-tree"]
+    args += ["--no-gpg-sign", "-m", message]
+    for parent in parents:
+        args += ["-p", parent]
+    return run(repo, *args, tree).stdout.strip()

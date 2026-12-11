@@ -118,10 +118,11 @@ def wait_for(repo: Path, run_id: str, *states: str, timeout: float = WAIT, **fie
         )
         if run.state in states and wanted:
             return run
-        if time.monotonic() >= deadline:
+        # A final state never changes, so waiting longer can't help.
+        if time.monotonic() >= deadline or run.state in state.FINAL_STATES:
             log = run_dir / "supervisor.log"
             raise AssertionError(
-                f"{run_id} is {run.state} {values} after {timeout}s, not {states} {fields}; "
+                f"{run_id} is {run.state} {values}, not {states} {fields}; "
                 f"supervisor.log:\n{log.read_text() if log.exists() else '(none)'}"
             )
         time.sleep(0.05)
@@ -205,7 +206,7 @@ def run_cli(capsys, *args: object) -> tuple[int, str, str]:
     return code, out, err
 
 
-def copy_toyrepo(dest: Path, **sections: dict[str, object]) -> Path:
+def copy_toyrepo(dest: Path, object_format: str = "sha1", **sections: dict[str, object]) -> Path:
     """A repository at `dest` holding SPEC §12.1's toy repo, committed on main.
 
     Its chargehand.toml also points the workers at the fake and lets the FAKE_AGY_*
@@ -213,7 +214,7 @@ def copy_toyrepo(dest: Path, **sections: dict[str, object]) -> Path:
     """
     shutil.copytree(TOYREPO, dest)
     set_config(dest, **merged(fake_worker(), sections))
-    git(dest, "init", "-q", "-b", "main")
+    git(dest, "init", "-q", "-b", "main", f"--object-format={object_format}")
     git(dest, "add", "-A")
     git(dest, "commit", "-q", "-m", "initial")
     return dest

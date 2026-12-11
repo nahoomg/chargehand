@@ -9,7 +9,7 @@ import time
 import pytest
 
 from chargehand import proc
-from chargehand.errors import ProcError
+from chargehand.errors import ProcError, StoppedError
 
 
 def run(tmp_path, argv, **options):
@@ -240,3 +240,29 @@ def test_process_readers(tmp_path):
     child.wait()
     assert proc.info(child.pid) is None
     assert proc.command_line(child.pid) is None
+
+
+def test_stop_on_signals_notes_the_signal_then_puts_the_handlers_back():
+    before = signal.getsignal(signal.SIGTERM)
+    with proc.stop_on_signals() as stop:
+        assert not stop()
+        os.kill(os.getpid(), signal.SIGTERM)
+        deadline = time.monotonic() + 5
+        while not stop() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        with pytest.raises(StoppedError) as caught:
+            stop.check()
+    assert (str(caught.value), caught.value.exit_code) == ("stopped by SIGTERM", 143)
+    assert signal.getsignal(signal.SIGTERM) == before
+
+
+def test_stop_on_signals_leaves_an_inherited_ignored_signal_ignored():
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        with proc.stop_on_signals() as stop:
+            os.kill(os.getpid(), signal.SIGHUP)
+            time.sleep(0.2)
+            assert not stop()
+        assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGHUP, before)
