@@ -1,4 +1,4 @@
-"""accept: merge an approved run into its integration branch (SPEC §6.7, AC5.2 to AC5.5).
+"""accept and reject: what becomes of a run in review (SPEC §6.7, AC5.2 to AC5.6).
 
 accept merges with plumbing only, so no working tree or index changes: merge-tree,
 commit-tree, then a compare-and-swap update-ref (ADR 0002). It holds the state-root lock
@@ -55,6 +55,16 @@ def accept(repo: Repo, cfg: Config, run_id: str) -> Accepted:
             since = gitx.commit_of(repo.root, cfg.integration.base) or run.base_sha
             return Accepted(done, tuple(gitx.log_oneline(repo.root, since, new, LOG_LINES)))
     raise ChargehandError(f"{run.integration_branch} kept moving during accept; try again")
+
+
+def reject(repo: Repo, run_id: str, feedback: str) -> state.Run:
+    """Send a run in review back with the lead's feedback, for the ticket's next brief (AC5.6)."""
+    with state.locked(repo):
+        run = state.read_run(repo.run_dir(run_id))
+        if run.state != "review":
+            raise RefusedError(f"{run_id} is {run.state}; only a run in review can be rejected")
+        (repo.run_dir(run_id) / paths.FEEDBACK).write_text(feedback, encoding="utf-8")
+        return state.transition(repo, run_id, "changes_requested", detail="rejected by the lead")
 
 
 def _acceptable(repo: Repo, run_id: str) -> state.Run:

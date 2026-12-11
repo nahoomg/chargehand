@@ -146,6 +146,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = command("accept", cmd_accept, "merge an approved run into its integration branch")
     sub.add_argument("run")
+    sub = command("reject", cmd_reject, "send a run in review back with feedback")
+    sub.add_argument("run")
+    sub.add_argument("--feedback-file", required=True, type=Path, metavar="P")
     sub = command("cancel", cmd_cancel, "stop an active run")
     sub.add_argument("run")
     sub = command("usage", cmd_usage, "token totals per day, and the cost if [pricing] is set")
@@ -416,6 +419,15 @@ def cmd_accept(args: argparse.Namespace) -> int:
     print(f"{done.run_id}: integrated into {done.integration_branch} at {done.integrated_sha}")
     for line in accepted.log:
         print(line)
+    return 0
+
+
+def cmd_reject(args: argparse.Namespace) -> int:
+    repo = _repo(args)
+    run = runs.find_run(repo, args.run)
+    feedback = _read_text(args.feedback_file, "feedback")
+    rejected = integrate.reject(repo, run.run_id, feedback)
+    print(f"{rejected.run_id}: {rejected.state}")
     return 0
 
 

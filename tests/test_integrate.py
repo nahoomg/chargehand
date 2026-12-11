@@ -275,3 +275,66 @@ def test_accept_merges_again_when_the_branch_moves(toy, capsys, tmp_path, monkey
     assert code == 0, err
     assert (head(toy), run.state, run.integrated_sha) == (merges[1], "integrated", merges[1])
     assert git(toy, "rev-parse", f"{merges[1]}^1").strip() == moved[0]
+
+
+@pytest.mark.parametrize("how", ["reject", "conflict", "verify_merged"])
+def test_ac5_6_reject_feedback_in_next_brief(toy, capsys, tmp_path, how):
+    run_id = approved(capsys, toy, tmp_path)
+    run_dir = Repo.discover(toy).run_dir(run_id)
+    if how == "reject":
+        feedback = text_file(tmp_path, "feedback.md", "Use the seam the ticket names.\n")
+        code, out, _ = cli(capsys, toy, "reject", run_id, "--feedback-file", feedback)
+        assert (code, out) == (0, f"{run_id}: changes_requested\n")
+        run = state.read_run(run_dir)
+        assert (run.state, run.detail) == ("changes_requested", "rejected by the lead")
+        assert (run_dir / "feedback.md").read_text() == "Use the seam the ticket names.\n"
+        code, _, err = cli(capsys, toy, "reject", run_id, "--feedback-file", feedback)
+        assert code == 4
+        assert "is changes_requested; only a run in review can be rejected" in err
+    elif how == "conflict":
+        advance(toy, tmp_path, {"calc.py": "def add(a, b):\n    return a + b\n\n\nX = 1\n"})
+        assert cli(capsys, toy, "accept", run_id)[0] == 5
+    else:
+        advance(toy, tmp_path, {"tests/test_broken.py": "def test_broken():\n    assert False\n"})
+        assert cli(capsys, toy, "accept", run_id)[0] == 4
+    sent_back = (run_dir / "feedback.md").read_text()
+
+    # The next attempt's brief carries the newest feedback, whatever wrote it.
+    again = start_run(capsys, toy, "calc/01")
+    assert again == "calc-01-a2"
+    brief = (Repo.discover(toy).run_dir(again) / "brief.md").read_text()
+    assert f"## Feedback from the previous attempt\n{sent_back.strip()}\n" in brief
+    wait_for(toy, again, *state.FINAL_STATES, "review")
+
+
+def test_ac5_6_reject_needs_a_readable_feedback_file(toy, capsys, tmp_path):
+    run_id = in_review(capsys, toy)
+    missing = tmp_path / "missing.md"
+    code, out, err = cli(capsys, toy, "reject", run_id, "--feedback-file", missing)
+    assert (code, out) == (1, "")
+    assert f"can't read the feedback file {missing}" in err
+    assert state.read_run(Repo.discover(toy).run_dir(run_id)).state == "review"
+
+
+def test_ac5_7_attempt_limits(toy, capsys):
+    repo = Repo.discover(toy)
+
+    def ended(scenario, *states):
+        run_id = start_run(capsys, toy, "calc/01", scenario=scenario)
+        return wait_for(toy, run_id, *states)
+
+    # Runs that end quota, auth or canceled cost no attempt (supervisor_lost: test_tickets).
+    assert ended("quota", "failed").reason == "quota"
+    repo.cooldown_file.unlink()  # the quota outcome started a cooldown
+    assert ended("auth", "failed").reason == "auth"
+    hung = start_run(capsys, toy, "calc/01", scenario="hang")
+    wait_for(toy, hung, "running", worker_pgid=...)
+    assert cli(capsys, toy, "cancel", hung)[0] == 0
+    wait_for(toy, hung, "canceled")
+    # max_attempts is 2: two runs that count use them up.
+    assert ended("no_commit", "failed").reason == "gate_failed"
+    assert ended("no_commit", "failed").run_id == "calc-01-a5"
+    code, out, err = cli(capsys, toy, "dispatch", "calc/01")
+    assert (code, out) == (4, "")
+    assert "calc/01 has no attempts left (2 of 2)" in err
+    assert "calc/01" not in cli(capsys, toy, "frontier")[1]
