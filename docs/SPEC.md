@@ -120,7 +120,7 @@ Cut in this order: `usage` (F6.2), `verify_merged` (AC5.5, default it to false),
 | `cancel <run>` | Stops an active run (§6.3) and prints the state it ended in. Exit 4 when the run isn't active. |
 | `clean [--run R \| --finished] [--purge]` | Removes run clones (AC8.3). Without `--run` it takes every run in a final state. |
 | `usage [--since YYYY-MM-DD]` | Token totals per day, plus cost if `[pricing]` is set. |
-| `doctor [--live]` | Checks the setup: git 2.38 or later; Python 3.12 or later; `agy` found, with its version (1.5.17 or later, from docs/SPIKE.md); `chargehand.toml` valid and verify commands set (warn if empty); sandbox mode and probe; gitleaks 8.16 or later if `required`; tickets parse; the integration branch isn't checked out; `.agents/skills/tdd/SKILL.md` present (warn). `--live` adds a real "reply ok" prompt and checks the envelope. |
+| `doctor [--live]` | Checks the setup: git 2.38 or later; Python 3.12 or later; `agy` found, with its version (1.5.17 or later, from docs/SPIKE.md); `chargehand.toml` valid and verify commands set (warn if empty); sandbox mode and probe; gitleaks 8.16 or later if `required`; tickets parse; the integration branch isn't checked out; `.agents/skills/tdd/SKILL.md` present (warn). In scoped mode it warns that setup and verify run unsandboxed. In bwrap mode it lists configured paths that don't exist, warns when Landlock scopes are missing, and notes the keyring exposure (ADR 0003). `agy --version` runs with the worker's environment. `--live` adds a real "reply ok" prompt, in the worker's sandbox with its bus, and checks the envelope. |
 
 Durations are written `90s`, `15m` or `1h`. Ticket arguments accept `feature/NN`, or `NN` together with `--feature`.
 
@@ -504,7 +504,7 @@ The adapter resolves `agy` with `shutil.which`, then `os.path.realpath`. The san
 
 ### 6.5 Sandbox
 
-`scoped` mode: no prefix. The worker runs as the user, without `--dangerously-skip-permissions`, so `agy`'s own permission rules apply. Soft-denied actions surface as `permission_denied`. `doctor` prints the `permissions.allow` rules from docs/SPIKE.md that the human may add. Chargehand never edits `agy`'s settings. Verify and setup commands run unsandboxed in this mode, and `doctor` warns about it.
+`scoped` mode: no prefix. The worker runs as the user, without `--dangerously-skip-permissions`, so `agy`'s own permission rules apply. Soft-denied actions surface as `permission_denied`. Phase 0 found no rule to add: agy's print-mode defaults let a run edit files and commit (docs/SPIKE.md P4), and `doctor` says so. Chargehand never edits `agy`'s settings. Verify and setup commands run unsandboxed in this mode, and `doctor` warns about it.
 
 `bwrap` mode prefix, in this order (later binds cover earlier ones):
 

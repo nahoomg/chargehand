@@ -146,6 +146,11 @@ def run(
     return result
 
 
+def version(cwd: Path) -> str:
+    """What `git --version` prints, like "git version 2.43.0"."""
+    return run(cwd, "--version").stdout.strip()
+
+
 def locate(path: Path) -> tuple[Path, Path]:
     """The top level of the checkout holding `path`, and the absolute git common directory."""
     out = run(
