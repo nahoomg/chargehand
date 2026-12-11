@@ -730,7 +730,8 @@ jobs:
       - name: Tools for gate and sandbox tests
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap xdg-dbus-proxy dbus-daemon || true
+          sudo apt-get install -y bubblewrap || true
+          sudo apt-get install -y xdg-dbus-proxy dbus-daemon || true
           sudo apt-get install -y gitleaks || true
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - run: uv sync --locked
