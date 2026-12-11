@@ -245,3 +245,45 @@ Append one entry per session, newest at the bottom. Keep each entry short and fa
   3. Then commit 5 (`reject`, plus the `test_ac5_6` and `test_ac5_7` tests).
   4. Then commit 6: a fake plan fixture and `tests/test_e2e.py`. Each ticket's test goes in its own file, so only `calc.py` conflicts (SPEC §12.1).
   5. Then `scripts/demo.sh`, the verification, the reviewer passes, the push, and the PR against `phase-2-supervisor-watchdog-classification`.
+
+### 2026-12-11 — Phase 3: gates, review and integration — session 5
+- **Done:**
+  - Resumed `phase-3-gates-review-integration` at `1770470` and finished planned commits 4–6:
+    - `f2625e5` `accept`: merge-tree, commit-tree, compare-and-swap, `verify_merged`, and `ConflictError` with exit 5;
+    - `ed31319` `reject` and the attempt cap;
+    - `bd81ed9` the end-to-end test, with the fake plan in `tests/fixtures/calc-plan.json`.
+  - Extra commit `519b29f`: `scripts/demo.sh`.
+  - Three reviewer passes. The first found three gaps. The second found two regressions caused by those fixes. The third found "No correctness gaps found". The fixes:
+    - `8a95af1`: the diff gates run in a bare view of the clone's objects, so the worker's `.gitattributes` and `.git/info/attributes` can't turn off `max_lines` or the test-weakening warning;
+    - `2539f42` and `945b213`: a signal to `accept` cancels the merged verify's process group and is obeyed only at safe points;
+    - `effc688`: `accept` refuses bwrap before the merged verify, until Phase 4;
+    - `e91ec7d`: the view takes the clone's object format, for SHA-256 repositories.
+  - Opened PR #4 against `phase-2-supervisor-watchdog-classification`, stacked on #3, because #1–#3 are still open.
+- **Verification:**
+  - `make check` at `945b213`: 586 passed, 1 skipped. The skip is `test_ac4_4_secrets_gate` (marker `gitleaks`), because gitleaks isn't installed here. No `bwrap` tests exist yet.
+  - `bash scripts/demo.sh`: three merges on `crew/integration/calc`, and `5 passed` on its head.
+  - PR #4's CI was still running when this entry was written. The real-gitleaks test runs there for the first time, with apt's gitleaks 8.16.0.
+- **Decisions and why:**
+  - Merge commits use `commit-tree --no-gpg-sign`: a signing key could ask for a passphrase in a headless run.
+  - The diff gates use a bare view rather than `attr.tree` alone. `attr.tree` needs git 2.42 while SPEC allows 2.38, and git reads `info/attributes` regardless.
+  - `accept` obeys stop signals only before step 2, before step 6 and after the merged verify's cleanup, and exits 128 plus the signal number. Once the branch has moved, it finishes. A signal inherited as ignored stays ignored, so `nohup` works.
+  - `accept` prints `<run>: integrated into <branch> at <sha>`, then the log. On a conflict, the paths go to stdout and the message to stderr.
+  - `reject` stores the feedback file as it is.
+- **Deviations from the spec:**
+  - The review fixes are written into SPEC §6.5, §6.6, §6.7 and §4.8.
+  - `scripts/demo.sh` is an extra commit, and it builds the toy repo with `tests/support.copy_toyrepo`.
+- **Open issues:**
+  - The real-gitleaks test hasn't run until PR #4's CI.
+  - A Phase 4 session started in its own worktree, cut from `519b29f`. The hand-over note in the shared notes folder (`phase-3-for-phase-4.md`) covers what changes for Phase 4:
+    - the merged verify must run in the sandbox;
+    - `accept`'s bwrap refusal and its test go;
+    - `doctor --live` should use `proc.stop_on_signals()`.
+  - The suite now takes about 2 minutes. Another session's pytest overlapped with this one's a few times, and no run died.
+- **Quota:**
+  - agy prompts: 0.
+  - Claude weekly usage read 99% at the start, with the reset due 2026-12-12 at 23:00 EAT. The user chose to start anyway. The reading then dropped to 0%, with the same reset time, and was 13% near the end.
+  - The 5-hour window reached 95%, so the session ended here at a green commit.
+- **Exact next step:**
+  1. Read PR #4's CI. Check that it's green and that `test_ac4_4_secrets_gate` ran, not skipped, in the `pytest -q -rs` summary. If gitleaks 8.16.0 breaks the test, fix the gate or the test in a `fix:` or `test:` commit.
+  2. The human merges #1, #2, #3, then #4, each with a merge commit, clicking **Update branch** on each PR after the one below it merges.
+  3. Phase 4 is already running in its own worktree session. It merges this branch.
