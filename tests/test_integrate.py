@@ -22,7 +22,7 @@ from support import (
     wait_gone,
 )
 
-from chargehand import integrate, state
+from chargehand import integrate, state, workspace
 from chargehand.paths import Repo
 
 INTEGRATION = "crew/integration/calc"
@@ -271,9 +271,9 @@ def test_accept_merges_again_when_the_branch_moves(toy, capsys, tmp_path, monkey
     verify = integrate._verify_merged
     merges, moved = [], []
 
-    def moving(repo, cfg, run, new):
+    def moving(repo, cfg, run, new, stop):
         merges.append(new)
-        verify(repo, cfg, run, new)
+        verify(repo, cfg, run, new, stop)
         if len(merges) <= moves:  # another accept moves the branch while this one verifies
             moved.append(advance(toy, tmp_path, {f"other-{len(merges)}.txt": "x\n"}))
 
@@ -354,6 +354,24 @@ def test_ac5_7_attempt_limits(toy, capsys):
     assert "calc/01" not in cli(capsys, toy, "frontier")[1]
 
 
+def start_accept(toy, run_id, *wrapper: str) -> subprocess.Popen:
+    """`chargehand accept` in a process of its own, so a test can signal it."""
+    argv = [*wrapper, sys.executable, "-m", "chargehand", "--repo", str(toy), "accept", run_id]
+    return subprocess.Popen(
+        argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+
+
+def verify_started(accept: subprocess.Popen, pid_file) -> int:
+    """Wait until the merged verify's command has written its PID, and return it."""
+    deadline = time.monotonic() + 60
+    while not (pid_file.exists() and pid_file.read_text().strip()):
+        assert accept.poll() is None, accept.communicate()
+        assert time.monotonic() < deadline, "the merged verify never started"
+        time.sleep(0.05)
+    return int(pid_file.read_text())
+
+
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
 def test_ac5_5_a_stopped_accept_stops_the_merged_verify(toy, capsys, tmp_path, signum):
     run_id = approved(capsys, toy, tmp_path)
@@ -362,16 +380,8 @@ def test_ac5_5_a_stopped_accept_stops_the_merged_verify(toy, capsys, tmp_path, s
     set_config(
         toy, verify={"commands": [f"echo $$ > {shlex.quote(str(pid_file))}; exec sleep 117"]}
     )
-    argv = [sys.executable, "-m", "chargehand", "--repo", str(toy), "accept", run_id]
-    accept = subprocess.Popen(
-        argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-    )
-    deadline = time.monotonic() + 60
-    while not (pid_file.exists() and pid_file.read_text().strip()):
-        assert accept.poll() is None, accept.communicate()
-        assert time.monotonic() < deadline, "the merged verify never started"
-        time.sleep(0.05)
-    verify_pid = int(pid_file.read_text())
+    accept = start_accept(toy, run_id)
+    verify_pid = verify_started(accept, pid_file)
 
     accept.send_signal(signum)
     out, err = accept.communicate(timeout=30)
@@ -382,6 +392,39 @@ def test_ac5_5_a_stopped_accept_stops_the_merged_verify(toy, capsys, tmp_path, s
     assert not (run_dir / "merged").exists()
     assert git(toy, "for-each-ref", "refs/chargehand/verify/") == ""
     assert (head(toy), state.read_run(run_dir).state) == (start, "review")
+
+
+def test_a_signal_during_the_cleanup_still_stops_accept(toy, capsys, tmp_path, monkeypatch):
+    run_id = approved(capsys, toy, tmp_path)
+    start = head(toy)
+    remove = workspace.remove_merged
+
+    def remove_after_a_signal(repo, run):
+        assert signal.getsignal(signal.SIGTERM) not in (signal.SIG_DFL, None)
+        os.kill(os.getpid(), signal.SIGTERM)  # it lands while the cleanup runs
+        remove(repo, run)
+
+    monkeypatch.setattr(workspace, "remove_merged", remove_after_a_signal)
+    code, out, err = cli(capsys, toy, "accept", run_id)
+    assert (code, out) == (143, "")
+    assert "chargehand: stopped by SIGTERM" in err
+    run_dir = Repo.discover(toy).run_dir(run_id)
+    assert not (run_dir / "merged").exists()
+    assert git(toy, "for-each-ref", "refs/chargehand/verify/") == ""
+    assert (head(toy), state.read_run(run_dir).state) == (start, "review")
+
+
+def test_accept_under_nohup_ignores_a_hangup(toy, capsys, tmp_path):
+    run_id = approved(capsys, toy, tmp_path)
+    pid_file = tmp_path / "verify.pid"
+    set_config(toy, verify={"commands": [f"echo $$ > {shlex.quote(str(pid_file))}; sleep 3"]})
+    accept = start_accept(toy, run_id, "nohup")
+    verify_started(accept, pid_file)
+
+    accept.send_signal(signal.SIGHUP)
+    _, err = accept.communicate(timeout=60)
+    assert accept.returncode == 0, err
+    assert state.read_run(Repo.discover(toy).run_dir(run_id)).state == "integrated"
 
 
 def test_ac5_5_merged_verify_refuses_bwrap_until_phase_4(toy, capsys, tmp_path):

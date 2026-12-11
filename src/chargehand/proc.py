@@ -279,22 +279,42 @@ _detached: list[subprocess.Popen[bytes]] = []
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 
 
-@contextlib.contextmanager
-def stop_on_signals() -> Iterator[None]:
-    """Inside the block, SIGTERM, SIGHUP and SIGINT raise StoppedError instead of ending
-    the process where it stands. run_streaming then kills the child's whole group, and the
-    cleanups run on the way out, with any further signal ignored until the block ends.
-    Only the main thread may use it.
+class Stop:
+    """The first stop signal that came inside `stop_on_signals`, if any. Calling it says
+    whether one came, so it can be run_streaming's `canceled`.
     """
 
-    def stop(signum: int, _frame: object) -> None:
-        for each in STOP_SIGNALS:
-            signal.signal(each, signal.SIG_IGN)
-        raise StoppedError(signal.Signals(signum).name, signum)
+    def __init__(self) -> None:
+        self.signum: int | None = None
 
-    saved = {signum: signal.signal(signum, stop) for signum in STOP_SIGNALS}
+    def __call__(self) -> bool:
+        return self.signum is not None
+
+    def check(self) -> None:
+        """Raise StoppedError if a stop signal came."""
+        if self.signum is not None:
+            raise StoppedError(signal.Signals(self.signum).name, self.signum)
+
+
+@contextlib.contextmanager
+def stop_on_signals() -> Iterator[Stop]:
+    """Inside the block, SIGTERM, SIGHUP and SIGINT only note themselves in the Stop it
+    yields, and the code stops where nothing is half done: no exception lands in a cleanup
+    or between a git command and its effect. A signal the process inherited as ignored,
+    like nohup's SIGHUP, stays ignored. Only the main thread may use it.
+    """
+    stop = Stop()
+
+    def note(signum: int, _frame: object) -> None:
+        if stop.signum is None:
+            stop.signum = signum
+
+    saved = {}
+    for signum in STOP_SIGNALS:
+        if signal.getsignal(signum) != signal.SIG_IGN:
+            saved[signum] = signal.signal(signum, note)
     try:
-        yield
+        yield stop
     finally:
         for signum, handler in saved.items():
             signal.signal(signum, handler)

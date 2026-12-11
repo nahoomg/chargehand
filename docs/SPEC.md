@@ -359,6 +359,7 @@ Reply with JSON that matches the provided schema.
 | 3 | `wait` timed out with nothing finished |
 | 4 | Refused by policy (not ready, slots full, cooldown, attempts, gates, review, checked-out branch) |
 | 5 | Merge conflict on `accept` |
+| 128+N | Stopped by signal N (`accept`, §6.7) |
 
 ## 5. Architecture
 
@@ -579,6 +580,8 @@ All gates compare `<base_sha>..<head>` of the clone, where `<head>` is the commi
    On failure, take the lock and, if the run is still in `review`, set `changes_requested` with the output tail as feedback. Then exit 4.
 6. Take the lock again and check AC5.2 again, because the run may have changed while step 5 ran. Then `update-ref refs/heads/<int> <new> <old>`. If the compare-and-swap fails because the branch moved, recompute from step 2 once; if it fails again, error.
 7. Set state `integrated` and `integrated_sha`. Print the new head and `git log --oneline <base>..<int> | head -20`.
+
+A SIGTERM, SIGHUP or SIGINT during `accept` is noted, not obeyed on the spot, unless the process inherited it as ignored. It cancels the step-5 commands, which kills their group. After step 5's cleanup, or before step 2 or 6, `accept` then exits 128 plus the signal's number, with the run still in `review` and the branch where it was. Once step 6 has moved the branch, `accept` finishes.
 
 Attempt counting: the ticket's runs in any final state except `quota`, `auth`, `canceled` and `supervisor_lost`. `dispatch` refuses when the count reaches `max_attempts`. The next brief includes the newest `feedback.md` among the ticket's runs.
 
