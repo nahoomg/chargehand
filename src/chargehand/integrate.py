@@ -6,11 +6,23 @@ for every step except the merged verify, which may run for minutes.
 """
 
 import contextlib
+import functools
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NoReturn
 
-from chargehand import adapter, classify, gates, gitx, paths, proc, review, state, workspace
+from chargehand import (
+    adapter,
+    classify,
+    gates,
+    gitx,
+    paths,
+    proc,
+    review,
+    sandbox,
+    state,
+    workspace,
+)
 from chargehand.config import Config
 from chargehand.errors import ChargehandError, ConflictError, GitError, RefusedError
 from chargehand.paths import Repo
@@ -34,8 +46,6 @@ def accept(repo: Repo, cfg: Config, run_id: str) -> Accepted:
     again, once, on its new head.
     """
     verify = cfg.integration.verify_merged and bool(cfg.verify.commands)
-    if verify:
-        adapter.sandbox_mode(cfg)  # refuses a sandbox that doesn't exist yet, like dispatch
     # A stop signal cancels the merged verify's commands, and takes effect only before the
     # branch moves: never between the move and the record of it.
     with proc.stop_on_signals() as stop:
@@ -147,12 +157,14 @@ def _verify_merged(repo: Repo, cfg: Config, run: state.Run, new: str, stop: proc
     the end of the output as feedback, and RefusedError says so. A stop signal cancels the
     commands instead, and once the clone and ref are gone, StoppedError says so.
     """
+    mode = _merged_mode(cfg, run)
     ref = f"refs/chargehand/verify/{run.run_id}"
     try:
         gitx.update_ref(repo.root, ref, new, gitx.rev_parse(repo.root, ref) or "")
         merged = workspace.create_merged(repo, run.run_id, new)
         env = adapter.base_env(cfg, run.run_id)
-        shell = gates.Shell(merged, env, cfg.verify.timeout, canceled=stop)
+        wrap = functools.partial(sandbox.wrap, mode, cfg.sandbox, workdir=merged)
+        shell = gates.Shell(merged, env, cfg.verify.timeout, canceled=stop, wrap=wrap)
         failures, output = gates.run_commands(shell, cfg.setup.commands)
         if not failures:
             failures, verify_output = gates.run_commands(shell, cfg.verify.commands)
@@ -180,6 +192,19 @@ def _verify_merged(repo: Repo, cfg: Config, run: state.Run, new: str, stop: proc
             repo, run.run_id, "changes_requested", detail="verify failed on the merge result"
         )
     raise RefusedError(f"{run.run_id} is now changes_requested: {what}")
+
+
+def _merged_mode(cfg: Config, run: state.Run) -> str:
+    """The merged verify's sandbox: bwrap when the run's gates ran in it, or when the config
+    chooses it now (SPEC §6.7). A bwrap whose probe fails is an error, before anything runs.
+    """
+    if run.sandbox == "bwrap":
+        if failure := sandbox.probe(cfg.sandbox):
+            raise ChargehandError(
+                f"{run.run_id}'s gates ran in bwrap, but its probe fails now: {failure}"
+            )
+        return "bwrap"
+    return sandbox.choose(cfg.sandbox).mode
 
 
 def _listed(items: Sequence[str]) -> str:

@@ -415,9 +415,9 @@ Every git call goes through `gitx` with this environment:
 - `-c core.hooksPath=/dev/null`, on every command that could run hooks (clone, checkout, commit, merge-related)
 - `-c gc.auto=0 -c maintenance.auto=false`, on every command run in the main repo, so Chargehand never starts gc or maintenance there
 
-Dispatch, under the state-root lock:
+Dispatch first chooses the sandbox mode, outside the lock (§6.5). A `bwrap` setting whose probe fails is an error, and nothing is made. Then, under the state-root lock:
 1. Check AC2.2's refusals. Then compute `k` (one more than the highest attempt recorded for the ticket) and the run id.
-2. Create the run directory and the marker, and write `run.json` in state `preparing`.
+2. Create the run directory and the marker, and write `run.json` in state `preparing`, with the sandbox mode chosen. The supervisor uses it for setup, the worker and the gates.
 3. If the integration branch doesn't exist, run `update-ref <int> <base-sha> ""`. The empty old value makes git create the ref only if it's missing, so this fails if something else created it first.
 4. `git clone --local --no-checkout --no-recurse-submodules <repo> <run>/ws`. Then, in the clone:
    - `git checkout -q --no-recurse-submodules -b <prefix>/<run-id> <int-head-sha>`
@@ -589,7 +589,7 @@ All gates compare `<base_sha>..<head>` of the clone, where `<head>` is the commi
 5. If `verify_merged` is set and `[verify] commands` isn't empty, without the lock (each verify command may run for `[verify] timeout`, and a supervisor waits at most 10 minutes for the lock):
    - `update-ref refs/chargehand/verify/<run-id> <new> <old value, or "">`, which also replaces a ref that an interrupted accept left;
    - clone into `<run>/merged` (after removing one that an interrupted accept left), then `checkout --detach <new>`;
-   - run setup, then verify, in the sandbox, each with `[verify] timeout`;
+   - run setup, then verify, each with `[verify] timeout`, in the sandbox: bwrap when the run's gates ran in it (an error, before anything runs, if bwrap's probe fails now), and otherwise the mode the config chooses now;
    - delete the ref and the directory in a `finally`.
    On failure, take the lock and, if the run is still in `review`, set `changes_requested` with the output tail as feedback. Then exit 4.
 6. Take the lock again and check AC5.2 again, because the run may have changed while step 5 ran. Then `update-ref refs/heads/<int> <new> <old>`. If the compare-and-swap fails because the branch moved, recompute from step 2 once; if it fails again, error.

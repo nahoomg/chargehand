@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from support import NO_BWRAP, bwrap_works, write
+from support import NO_BWRAP, bwrap_works, copy_toyrepo, run_cli, start_run, wait_for, write
 
 from chargehand import config, confine, proc, sandbox
 from chargehand.errors import ChargehandError
@@ -411,3 +411,66 @@ def test_ac7_3_auto_mode_selection(tmp_path, monkeypatch):
         "bubblewrap's probe failed: "
         "xdg-dbus-proxy isn't installed, and agy signs in over the session bus",
     )
+
+
+def fake_log(log_dir):
+    """The fake worker's one log record in `log_dir`."""
+    (record,) = log_dir.glob("*.json")
+    return json.loads(record.read_text())
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac7_2_skip_permissions_only_in_bwrap(tmp_path, capsys):
+    # The escape scenario writes $HOME/chargehand-escape-canary, then works as usual.
+    canary = Path.home() / "chargehand-escape-canary"
+    seen = {}
+    for mode in ("scoped", "bwrap"):
+        log_dir = tmp_path / f"log-{mode}"
+        log_dir.mkdir()
+        toy = copy_toyrepo(tmp_path / mode, sandbox={"mode": mode, "rw_paths": [str(log_dir)]})
+        run_id = start_run(capsys, toy, "calc/01", scenario="escape", log_dir=log_dir)
+        run = wait_for(toy, run_id, "review")
+        record = fake_log(log_dir)
+        seen[mode] = (
+            run.sandbox,
+            "--dangerously-skip-permissions" in record["argv"],
+            record["escape"],
+            canary.exists(),
+        )
+        canary.unlink(missing_ok=True)
+    # Scoped: agy's own permission rules, and the write lands in the real home.
+    assert seen["scoped"] == ("scoped", False, "written", True)
+    # bwrap: the flag, and the write lands in the sandbox's own home, which vanishes.
+    assert seen["bwrap"] == ("bwrap", True, "written", False)
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_setup_verify_extra_and_merged_verify_run_in_the_sandbox(tmp_path, capsys):
+    # Each command would see the host's secret, or leave a file in the real home, if it
+    # ran outside the sandbox. The verify command fails when it can see the secret.
+    home = Path.home()
+    (home / "host-secret.txt").write_text("secret\n")
+    hidden = 'test ! -e "$HOME/host-secret.txt"'
+    toy = copy_toyrepo(
+        tmp_path / "toy",
+        sandbox={"mode": "bwrap"},
+        setup={"commands": [f'{hidden} && touch "$HOME/setup-canary"']},
+        verify={"commands": [f"{hidden} && python -m pytest -q"]},
+        gates={"extra": [f'{hidden} && touch "$HOME/extra-canary"']},
+    )
+    run_id = start_run(capsys, toy, "calc/01")
+    run = wait_for(toy, run_id, "review")
+    assert (run.sandbox, run.gates) == ("bwrap", "pass")
+    notes = tmp_path / "notes.md"
+    notes.write_text("VERDICT: approve\n")
+    code, _, err = run_cli(
+        capsys, "--repo", toy, "review", run_id, "--verdict", "approve", "--notes-file", notes
+    )
+    assert code == 0, err
+    # verify_merged is on: the merge result's verify runs in the sandbox too (SPEC §6.7).
+    code, _, err = run_cli(capsys, "--repo", toy, "accept", run_id)
+    assert code == 0, err
+    assert not (home / "setup-canary").exists()
+    assert not (home / "extra-canary").exists()
