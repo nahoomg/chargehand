@@ -359,6 +359,7 @@ Reply with JSON that matches the provided schema.
 | 3 | `wait` timed out with nothing finished |
 | 4 | Refused by policy (not ready, slots full, cooldown, attempts, gates, review, checked-out branch) |
 | 5 | Merge conflict on `accept` |
+| 128+N | Stopped by signal N (`accept`, §6.7) |
 
 ## 5. Architecture
 
@@ -547,7 +548,7 @@ Probe: bwrap must be installed, and xdg-dbus-proxy too when there's a session bu
 The worker, the `[setup] commands`, the `verify` and `extra` gates, and `verify_merged` all run inside the sandbox. Only gitleaks and git plumbing run outside it, because they read and never execute repository code.
 
 Git does run commands that a repository's own config names: `core.fsmonitor`, filters, `log.showSignature` with `gpg.program`, and others. The worker can write anywhere in the clone, so:
-- Every git command Chargehand runs in a clone is pinned to it with `--git-dir ws/.git --work-tree ws`. Git then never goes looking for a repository, so a broken `.git` or a `ws` dressed up as a bare repository can't lead it to config the worker wrote. Fetch back reads exactly `ws/.git`: `upload-pack --strict` doesn't first try a `ws/.git/.git` that could name another repository, so the run ref gets the commits the gates checked.
+- Every git command Chargehand runs in a clone is pinned to it with `--git-dir ws/.git --work-tree ws`, except the gates' diffs, which run in a bare view of the clone's objects (§6.6). Git then never goes looking for a repository, so a broken `.git` or a `ws` dressed up as a bare repository can't lead it to config the worker wrote. Fetch back reads exactly `ws/.git`: `upload-pack --strict` doesn't first try a `ws/.git/.git` that could name another repository, so the run ref gets the commits the gates checked.
 - `git status` there runs with `--ignore-submodules=all`, because git would otherwise run inside a nested repository the worker committed, with that repository's config.
 - Once the worker has exited, before any of those commands (fetch back, the gates, gitleaks), the clone's git setup is put back. `.git/config` is replaced by `<run>/clone-config`, and `.git/commondir` and `.git/config.worktree`, which point git at other config, are removed.
 - If `ws` or `ws/.git` is no longer a plain directory, or `.git` has lost its `HEAD`, `objects` or `refs`, git doesn't run there again, and the run ends `failed` with reason `worker_error`.
@@ -556,7 +557,7 @@ The commits gate fails when the worker changed the clone's git setup (§6.6). Th
 
 ### 6.6 Gates
 
-All gates compare `<base_sha>..<head>` of the clone, where `<head>` is the commit HEAD names when the gates start. Their git commands run through `gitx.Clone` after the clone's git setup is put back (§6.5), with `--no-ext-diff --no-textconv`. Diffs between two commits also pass `--ignore-submodules=none`, so a `.gitmodules` the worker wrote can't hide a gitlink, and `--submodule=short`, so git never opens a nested repository, even when the user's config says `diff.submodule = log`. Gates 1–4 only read. Repository code runs in gates 5 and 6, after them.
+All gates compare `<base_sha>..<head>` of the clone, where `<head>` is the commit HEAD names when the gates start. Their git commands run after the clone's git setup is put back (§6.5), with `--no-ext-diff --no-textconv`. The `commits` gate runs git through `gitx.Clone`. The diffs of `scope` and `tests_not_weakened` run in `<run>/gates/view.git` instead: a bare repository made with `git init --bare --template=` in the clone's object format, which borrows the clone's objects through `objects/info/alternates`, and gets `-c attr.tree=<empty tree>`. Git reads attributes from the work tree, the index, `info/attributes` and a bare repository's HEAD, and in the clone the worker can write all of them: a `* -diff` would make every file a binary file of 0 lines. The view has none, on any git version. Diffs between two commits also pass `--ignore-submodules=none`, so a `.gitmodules` the worker wrote can't hide a gitlink, and `--submodule=short`, so git never opens a nested repository, even when the user's config says `diff.submodule = log`. Gates 1–4 only read. Repository code runs in gates 5 and 6, after them.
 1. **commits:** `rev-list --count` is 1 or more, `status --porcelain` is empty, HEAD is on the run's branch, and the worker left the clone's git setup alone (§6.5). Ignored files don't count.
 2. **scope:** read `diff --numstat -M` and `diff --name-status -M`. Match paths against `forbidden_paths` with a glob matcher. A renamed file's old and new paths both count.
    - A pattern matches the whole path. `**` matches across directories: `**/` also matches no directory at all, and a trailing `/**` also matches the directory's own path. `*` and `?` stay within a path segment. Implement it with a regex translator.
@@ -593,6 +594,8 @@ All gates compare `<base_sha>..<head>` of the clone, where `<head>` is the commi
    On failure, take the lock and, if the run is still in `review`, set `changes_requested` with the output tail as feedback. Then exit 4.
 6. Take the lock again and check AC5.2 again, because the run may have changed while step 5 ran. Then `update-ref refs/heads/<int> <new> <old>`. If the compare-and-swap fails because the branch moved, recompute from step 2 once; if it fails again, error.
 7. Set state `integrated` and `integrated_sha`. Print the new head and `git log --oneline <base>..<int> | head -20`.
+
+A SIGTERM, SIGHUP or SIGINT during `accept` is noted, not obeyed on the spot, unless the process inherited it as ignored. It cancels the step-5 commands, which kills their group. After step 5's cleanup, or before step 2 or 6, `accept` then exits 128 plus the signal's number, with the run still in `review` and the branch where it was. Once step 6 has moved the branch, `accept` finishes.
 
 Attempt counting: the ticket's runs in any final state except `quota`, `auth`, `canceled` and `supervisor_lost`. `dispatch` refuses when the count reaches `max_attempts`. The next brief includes the newest `feedback.md` among the ticket's runs.
 

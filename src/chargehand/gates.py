@@ -1,8 +1,10 @@
 """The gates a finished run passes before review, in SPEC §6.6's order (AC4.1).
 
 Every gate runs, even after one fails. `commits`, `scope` and `tests_not_weakened` only
-read the clone's history, through git pinned to the clone (SPEC §6.5), and `secrets` reads
-the run ref in the main repo. Repository code runs only in `verify` and `extra`, after them.
+read the clone's history: `commits` through git pinned to the clone (SPEC §6.5), the two
+diff gates through a bare view of its objects that ignores the worker's attributes (§6.6).
+`secrets` reads the run ref in the main repo. Repository code runs only in `verify` and
+`extra`, after them.
 """
 
 import collections
@@ -67,8 +69,9 @@ def run_all(
     if head is None:
         found += [Gate(name, "skip", "HEAD names no commit") for name in ORDER[1:3]]
     else:
-        found.append(scope(clone, run.base_sha, head, cfg.limits))
-        found.append(tests_not_weakened(clone, run.base_sha, head, cfg.limits))
+        view = gitx.object_view(clone, run_dir / paths.GATES_DIR / paths.VIEW)
+        found.append(scope(view, run.base_sha, head, cfg.limits))
+        found.append(tests_not_weakened(view, run.base_sha, head, cfg.limits))
     found.append(secrets(repo, run, cfg, canceled))
     shell = Shell(ws, adapter.base_env(cfg, run.run_id), cfg.verify.timeout, canceled)
     found.append(verify(shell, cfg.verify.commands, test_result))
@@ -112,13 +115,13 @@ def commits(
     return Gate("commits", "pass", f"{_count(count, 'commit')}, nothing uncommitted", evidence)
 
 
-def scope(clone: gitx.Clone, base: str, head: str, limits: Limits) -> Gate:
+def scope(view: gitx.ObjectView | gitx.Clone, base: str, head: str, limits: Limits) -> Gate:
     """No forbidden path changed, and the change is within the size limits (AC4.2).
 
     A renamed file's old and new paths both count. Lockfiles count toward the files but
     not the lines, and binary files count as 0 lines.
     """
-    stats = gitx.diff_numstat(clone, base, head)
+    stats = gitx.diff_numstat(view, base, head)
     lines = 0
     listing = [f"$ git diff --numstat -M {base[:12]}..{head[:12]}"]
     forbidden: list[str] = []
@@ -145,12 +148,14 @@ def scope(clone: gitx.Clone, base: str, head: str, limits: Limits) -> Gate:
     return Gate("scope", "pass", f"{_count(len(stats), 'file')}, {_count(lines, 'line')}", evidence)
 
 
-def tests_not_weakened(clone: gitx.Clone, base: str, head: str, limits: Limits) -> Gate:
+def tests_not_weakened(
+    view: gitx.ObjectView | gitx.Clone, base: str, head: str, limits: Limits
+) -> Gate:
     """Fail when a test file is deleted, moved out of the test paths or changed into another
     type of file, such as a link. Warn when removed lines look like tests (AC4.3).
     """
     problems = []
-    for change in gitx.diff_name_status(clone, base, head):
+    for change in gitx.diff_name_status(view, base, head):
         is_test = matches_any(limits.test_paths, change.path)
         if change.status == "D" and is_test:
             problems.append(f"deleted {change.path}")
@@ -165,7 +170,7 @@ def tests_not_weakened(clone: gitx.Clone, base: str, head: str, limits: Limits) 
     patterns = [re.compile(pattern) for pattern in limits.test_patterns]
     suspects = [
         found
-        for found in gitx.removed_lines(clone, base, head)
+        for found in gitx.removed_lines(view, base, head)
         if any(pattern.search(found.line) for pattern in patterns)
     ]
     evidence = (*problems, *(f"removed from {found.path}: {found.line}" for found in suspects))

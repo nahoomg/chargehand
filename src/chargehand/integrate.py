@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NoReturn
 
-from chargehand import adapter, classify, gates, gitx, paths, review, state, workspace
+from chargehand import adapter, classify, gates, gitx, paths, proc, review, state, workspace
 from chargehand.config import Config
 from chargehand.errors import ChargehandError, ConflictError, GitError, RefusedError
 from chargehand.paths import Repo
@@ -33,27 +33,37 @@ def accept(repo: Repo, cfg: Config, run_id: str) -> Accepted:
     the branch doesn't move. If the branch moves while the verify runs, the merge is made
     again, once, on its new head.
     """
-    for _ in range(2):
-        with state.locked(repo):
-            run = _acceptable(repo, run_id)
-            ref = f"refs/heads/{run.integration_branch}"
-            old = gitx.commit_of(repo.root, ref)
-            if old is None:
-                raise ChargehandError(f"the integration branch {run.integration_branch} is gone")
-            new = _merge(repo, run, old)
-        if cfg.integration.verify_merged and cfg.verify.commands:
-            _verify_merged(repo, cfg, run, new)
-        with state.locked(repo):
-            run = _acceptable(repo, run_id)  # it may have changed while the verify ran
-            try:
-                gitx.update_ref(repo.root, ref, new, old)
-            except GitError:
-                if gitx.rev_parse(repo.root, ref) == old:
-                    raise
-                continue  # the branch moved: merge again on its new head
-            done = state.transition(repo, run_id, "integrated", integrated_sha=new)
-            since = gitx.commit_of(repo.root, cfg.integration.base) or run.base_sha
-            return Accepted(done, tuple(gitx.log_oneline(repo.root, since, new, LOG_LINES)))
+    verify = cfg.integration.verify_merged and bool(cfg.verify.commands)
+    if verify:
+        adapter.sandbox_mode(cfg)  # refuses a sandbox that doesn't exist yet, like dispatch
+    # A stop signal cancels the merged verify's commands, and takes effect only before the
+    # branch moves: never between the move and the record of it.
+    with proc.stop_on_signals() as stop:
+        for _ in range(2):
+            with state.locked(repo):
+                stop.check()
+                run = _acceptable(repo, run_id)
+                ref = f"refs/heads/{run.integration_branch}"
+                old = gitx.commit_of(repo.root, ref)
+                if old is None:
+                    raise ChargehandError(
+                        f"the integration branch {run.integration_branch} is gone"
+                    )
+                new = _merge(repo, run, old)
+            if verify:
+                _verify_merged(repo, cfg, run, new, stop)
+            with state.locked(repo):
+                stop.check()
+                run = _acceptable(repo, run_id)  # it may have changed while the verify ran
+                try:
+                    gitx.update_ref(repo.root, ref, new, old)
+                except GitError:
+                    if gitx.rev_parse(repo.root, ref) == old:
+                        raise
+                    continue  # the branch moved: merge again on its new head
+                done = state.transition(repo, run_id, "integrated", integrated_sha=new)
+                since = gitx.commit_of(repo.root, cfg.integration.base) or run.base_sha
+                return Accepted(done, tuple(gitx.log_oneline(repo.root, since, new, LOG_LINES)))
     raise ChargehandError(f"{run.integration_branch} kept moving during accept; try again")
 
 
@@ -129,18 +139,20 @@ def _conflict(repo: Repo, run: state.Run, merge: gitx.MergeResult) -> NoReturn:
     )
 
 
-def _verify_merged(repo: Repo, cfg: Config, run: state.Run, new: str) -> None:
+def _verify_merged(repo: Repo, cfg: Config, run: state.Run, new: str, stop: proc.Stop) -> None:
     """Step 5, without the lock: run the setup and verify commands on the merge result.
 
     `new` is reachable from refs/chargehand/verify/<run-id> while `<run>/merged` exists.
     When a command fails, the run becomes `changes_requested` if it's still in review, with
-    the end of the output as feedback, and RefusedError says so.
+    the end of the output as feedback, and RefusedError says so. A stop signal cancels the
+    commands instead, and once the clone and ref are gone, StoppedError says so.
     """
     ref = f"refs/chargehand/verify/{run.run_id}"
-    gitx.update_ref(repo.root, ref, new, gitx.rev_parse(repo.root, ref) or "")
     try:
+        gitx.update_ref(repo.root, ref, new, gitx.rev_parse(repo.root, ref) or "")
         merged = workspace.create_merged(repo, run.run_id, new)
-        shell = gates.Shell(merged, adapter.base_env(cfg, run.run_id), cfg.verify.timeout)
+        env = adapter.base_env(cfg, run.run_id)
+        shell = gates.Shell(merged, env, cfg.verify.timeout, canceled=stop)
         failures, output = gates.run_commands(shell, cfg.setup.commands)
         if not failures:
             failures, verify_output = gates.run_commands(shell, cfg.verify.commands)
@@ -150,6 +162,7 @@ def _verify_merged(repo: Repo, cfg: Config, run: state.Run, new: str) -> None:
             workspace.remove_merged(repo, run.run_id)
         with contextlib.suppress(ChargehandError):
             gitx.delete_ref(repo.root, ref, new)
+    stop.check()  # a canceled command isn't the merge result failing
     if not failures:
         return
     what = f"{'; '.join(failures)} on the merge into {run.integration_branch}"

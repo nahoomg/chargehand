@@ -205,9 +205,9 @@ Each `feat` commit includes the tests for what it adds.
 **Tasks**
 - [x] `gates.py`: the six gates of SPEC §6.6, including the `**` glob translator and gitleaks exit-code handling.
 - [x] `review.py`: `review` (AC5.1).
-- [ ] `integrate.py`: `accept`, covering preconditions, merge-tree, `verify_merged`, compare-and-swap and the checked-out guard (SPEC §6.7). Also `reject` and attempt counting (AC5.6, AC5.7).
-- [ ] `tests/fixtures/toyrepo/` and its fake plan, then `tests/test_e2e.py`.
-- [ ] `scripts/demo.sh`: runs the §12.1 flow on a temp copy with the fake worker and prints `git log --oneline --graph` of the integration branch. The README will use it.
+- [x] `integrate.py`: `accept`, covering preconditions, merge-tree, `verify_merged`, compare-and-swap and the checked-out guard (SPEC §6.7). Also `reject` and attempt counting (AC5.6, AC5.7).
+- [x] `tests/fixtures/toyrepo/` and its fake plan, then `tests/test_e2e.py`.
+- [x] `scripts/demo.sh`: runs the §12.1 flow on a temp copy with the fake worker and prints `git log --oneline --graph` of the integration branch. The README will use it.
 
 **Acceptance criteria:** AC4.1–AC4.6, AC5.1–AC5.7, and SPEC §12.1.
 
@@ -247,7 +247,7 @@ Each `feat` commit includes the tests for what it adds.
 **Goal:** workers and repository code run in the sandbox, the adapter matches the real `agy` (from SPIKE), `doctor` checks the setup, the Claude Code plugin is valid and installed, and one live run passes.
 
 **Tasks**
-- [ ] `sandbox.py`: `scoped`, `bwrap` and `auto` with the probe (SPEC §6.5). Apply it to the worker, setup, verify, extra and `verify_merged`. Remove Phase 2's `bwrap` refusal in `dispatch`.
+- [ ] `sandbox.py`: `scoped`, `bwrap` and `auto` with the probe (SPEC §6.5). Apply it to the worker, setup, verify, extra and `verify_merged`. Remove Phase 2's `bwrap` refusal in `dispatch`, and Phase 3's in `accept` (`test_ac5_5_merged_verify_refuses_bwrap_until_phase_4`).
 - [ ] Close the session-bus gap in SPEC §6.5 (docs/SPIKE.md P5b). Either expose only what agy's sign-in needs, for example the bus socket alone or a D-Bus proxy limited to the Secret Service, and test that `systemd --user` and the SSH and gpg agent sockets are unreachable from the sandbox; or record the accepted risk in an ADR.
 - [ ] Rerun SPIKE P6 (`structured_output`) and P7 (workspace skills) once the agy quota allows. Confirm that `AGY_CLI_DISABLE_AUTO_UPDATE=true` works: at least 15 minutes after the last agy run (agy's update debounce), run `agy models` with it set and check that no `agy --bg-updater` starts. Update SPEC where the results disagree with agy's docs.
 - [ ] `adapter.py`: apply the SPIKE findings (pty stdin and stream input if needed, agy install paths).

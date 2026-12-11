@@ -41,6 +41,14 @@ class UsageError(ChargehandError):
     exit_code = 2
 
 
+class StoppedError(ChargehandError):
+    """A signal stopped the command. The exit code is 128 plus the signal's number."""
+
+    def __init__(self, signal_name: str, signum: int) -> None:
+        self.exit_code = 128 + signum
+        super().__init__(f"stopped by {signal_name}")
+
+
 class RefusedError(ChargehandError):
     """A policy refused the command: not ready, no free slot, no attempts, branch checked out."""
 

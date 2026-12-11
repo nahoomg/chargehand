@@ -7,6 +7,7 @@ submodules, which would contact their remotes and write refs in `.git/modules/`.
 
 import os
 import re
+import shutil
 import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -86,13 +87,41 @@ class Clone:
     ws: Path
 
 
+# The empty tree's id in each object format; every repository has it.
+EMPTY_TREES = {
+    "sha1": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "sha256": "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+}
+
+
+@dataclass(frozen=True)
+class ObjectView:
+    """A bare repository with nothing of its own but a run clone's objects, which it
+    borrows through `objects/info/alternates` (SPEC §6.6). The gates diff there.
+
+    Git reads attributes from the work tree, the index, `info/attributes` and, in a bare
+    repository, HEAD's tree. The worker can write all of those in the clone, and a
+    `* -diff` there makes every file count as a binary file of 0 lines. A view has none.
+    """
+
+    git_dir: Path
+    empty_tree: str  # in the clone's object format
+
+
 def run(
-    cwd: Path | Clone, *args: str, ok: tuple[int, ...] = (0,), timeout: float = TIMEOUT
+    cwd: Path | Clone | ObjectView,
+    *args: str,
+    ok: tuple[int, ...] = (0,),
+    timeout: float = TIMEOUT,
 ) -> subprocess.CompletedProcess[str]:
     """Run `git <args>` in `cwd`. An exit code outside `ok` raises GitError."""
     if isinstance(cwd, Clone):
         args = ("--git-dir", str(cwd.ws / ".git"), "--work-tree", str(cwd.ws), *args)
         cwd = cwd.ws
+    elif isinstance(cwd, ObjectView):
+        # attr.tree (git 2.42 and later) also rules out any attributes in the view's HEAD.
+        args = ("--git-dir", str(cwd.git_dir), "-c", f"attr.tree={cwd.empty_tree}", *args)
+        cwd = cwd.git_dir
     argv = ["git", *SAFE_CONFIG, *args]
     try:
         result = subprocess.run(
@@ -124,6 +153,26 @@ def locate(path: Path) -> tuple[Path, Path]:
     ).stdout
     toplevel, common_dir = out.splitlines()[:2]
     return Path(toplevel), Path(common_dir)
+
+
+def object_view(clone: Clone, git_dir: Path) -> ObjectView:
+    """A new ObjectView of `clone` at `git_dir`, replacing any there, in the clone's object
+    format. No template is copied, so it has no `info/attributes` or hooks either.
+    """
+    object_format = run(clone, "rev-parse", "--show-object-format").stdout.strip()
+    if object_format not in EMPTY_TREES:
+        raise ChargehandError(f"{clone.ws} uses object format {object_format!r}, unknown here")
+    if git_dir.is_symlink() or git_dir.is_file():
+        git_dir.unlink()
+    elif git_dir.exists():
+        shutil.rmtree(git_dir)
+    git_dir.parent.mkdir(parents=True, exist_ok=True)
+    init = ("init", "--bare", "--quiet", "--template=", f"--object-format={object_format}")
+    run(git_dir.parent, *init, str(git_dir))
+    alternates = git_dir / "objects" / "info" / "alternates"
+    alternates.parent.mkdir(parents=True, exist_ok=True)
+    alternates.write_text(f"{(clone.ws / '.git' / 'objects').absolute()}\n", encoding="utf-8")
+    return ObjectView(git_dir, EMPTY_TREES[object_format])
 
 
 def rev_parse(repo: Path | Clone, rev: str) -> str | None:
@@ -294,7 +343,7 @@ class NumStat:
     old_path: str | None = None  # set for a rename or copy
 
 
-def diff_numstat(repo: Path | Clone, base: str, head: str) -> list[NumStat]:
+def diff_numstat(repo: Path | Clone | ObjectView, base: str, head: str) -> list[NumStat]:
     """`git diff --numstat -M base head`, one entry per changed path."""
     fields = run(repo, "diff", "--numstat", "-z", "-M", *_TREE_DIFF, base, head, "--").stdout.split(
         "\0"
@@ -325,7 +374,7 @@ class Change:
     old_path: str | None = None  # set for R and C
 
 
-def diff_name_status(repo: Path | Clone, base: str, head: str) -> list[Change]:
+def diff_name_status(repo: Path | Clone | ObjectView, base: str, head: str) -> list[Change]:
     """`git diff --name-status -M base head`, one entry per changed path."""
     fields = run(
         repo, "diff", "--name-status", "-z", "-M", *_TREE_DIFF, base, head, "--"
@@ -348,7 +397,7 @@ class Removed:
     line: str  # without the leading "-"
 
 
-def removed_lines(repo: Path | Clone, base: str, head: str) -> list[Removed]:
+def removed_lines(repo: Path | Clone | ObjectView, base: str, head: str) -> list[Removed]:
     """Every line that `head` removes from `base`, from `git diff -U0 -M`.
 
     The prefixes and the hunk spacing are given here, so a `diff.noprefix` or

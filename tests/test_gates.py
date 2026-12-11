@@ -208,6 +208,32 @@ WEAKENING_CASES = {
 }
 
 
+def test_ac4_6_a_sha256_repository_reaches_review(capsys, tmp_path):
+    toy = copy_toyrepo(tmp_path / "toy repo", object_format="sha256")
+    run_id = start_run(capsys, toy, "calc/01")
+    assert wait_for(toy, run_id, "review").gates == "pass"
+    assert set(results(toy, run_id).values()) <= {"pass", "skip"}
+
+
+def test_ac4_2_ac4_3_attributes_the_worker_wrote_change_nothing(toy, capsys, tmp_path):
+    # Every file marked binary, in the clone's .git and in a committed .gitattributes.
+    tests = "from calc import add\n\n\ndef test_adds():\n    assert add(2, 3) == 5\n"
+    actions = [
+        {"write": ".git/info/attributes", "text": "* -diff\n"},
+        {"write": ".gitattributes", "text": "* -diff\n"},
+        {"write": "huge.py", "text": "".join(f"x{n} = {n}\n" for n in range(1000))},
+        {"write": "tests/test_calc.py", "text": tests},
+    ]
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"calc/01": actions}))
+    run_id = start_run(capsys, toy, "calc/01", plan=plan)
+    assert wait_for(toy, run_id, "failed").reason == "gate_failed"
+    report = json.loads((Repo.discover(toy).run_dir(run_id) / "gates.json").read_text())
+    found = {gate["name"]: (gate["result"], gate["detail"]) for gate in report["gates"]}
+    assert found["scope"] == ("fail", "1003 lines changed, more than max_lines (600)")
+    assert found["tests_not_weakened"] == ("warn", "1 removed line matching test_patterns")
+
+
 @pytest.mark.parametrize("case", WEAKENING_CASES, ids=WEAKENING_CASES)
 def test_ac4_3_tests_not_weakened(ws, case):
     repo, base = ws

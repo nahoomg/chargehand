@@ -359,3 +359,41 @@ def test_clone_checkout_and_fetch_back_never_recurse_into_submodules(repo, tmp_p
     # A plain fetch would have gone to the submodule's remote and moved its refs.
     git(repo, "fetch", "-q", str(ws), "+refs/heads/crew/calc-01-a1:refs/chargehand/runs/control")
     assert moved_on in submodule_refs()
+
+
+def test_object_view_ignores_the_worker_attributes_but_not_binary_content(repo, tmp_path):
+    lines = "".join(f"line {n}\n" for n in range(5))
+    base = commit(repo, {"t.py": lines}, "base")
+    commit(repo, {".gitattributes": "* -diff\n", "big.txt": "x\n" * 1000, "t.py": "line 0\n"})
+    (repo / "bin.dat").write_bytes(b"\0\1\2 binary\n")
+    head = commit(repo, {}, "binary")
+    (repo / ".git" / "info" / "attributes").write_text("* -diff\n")
+    # In the clone itself, the worker's attributes make every file binary.
+    assert gitx.NumStat("big.txt", None, None) in gitx.diff_numstat(gitx.Clone(repo), base, head)
+
+    for _ in range(2):  # a second view replaces the first
+        view = gitx.object_view(gitx.Clone(repo), tmp_path / "gates" / "view.git")
+    stats = {s.path: (s.added, s.removed) for s in gitx.diff_numstat(view, base, head)}
+    assert stats == {
+        ".gitattributes": (1, 0),
+        "big.txt": (1000, 0),
+        "bin.dat": (None, None),  # binary by its content, so 0 lines (SPEC §6.6)
+        "t.py": (0, 4),
+    }
+    assert gitx.removed_lines(view, base, head) == [
+        gitx.Removed("t.py", f"line {n}") for n in range(1, 5)
+    ]
+    assert gitx.Change("A", "big.txt") in gitx.diff_name_status(view, base, head)
+    assert not (view.git_dir / "info" / "attributes").exists()
+    assert not (view.git_dir / "hooks").exists()
+
+
+def test_object_view_takes_the_clone_object_format(tmp_path):
+    repo = tmp_path / "sha256"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main", "--object-format=sha256")
+    base = commit(repo, {"a.txt": "a\n"}, "base")
+    head = commit(repo, {".gitattributes": "* -diff\n", "a.txt": "a\nb\n"}, "head")
+    view = gitx.object_view(gitx.Clone(repo), tmp_path / "view.git")
+    assert view.empty_tree == gitx.EMPTY_TREES["sha256"]
+    assert gitx.NumStat("a.txt", 1, 0) in gitx.diff_numstat(view, base, head)
