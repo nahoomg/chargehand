@@ -1,0 +1,239 @@
+"""Isolation for workers and repository code (SPEC §6.5): scoped, bwrap and auto.
+
+`scoped` runs commands as they are. `bwrap` runs each one in a bubblewrap sandbox: the
+filesystem read-only, an empty home with only the configured paths bound back, an empty
+/run apart from the DNS settings, and only the run's clone writable. Where the kernel
+has Landlock scopes, the `confine` launcher also cuts off abstract unix sockets, which no
+mount can hide. The worker also gets agy's directories and state, schema.json, and a
+session bus that reaches only the Secret Service, which agy signs in through. `auto`
+picks bwrap when its probe passes.
+
+This module builds commands and chooses the mode. Its probe and the D-Bus proxy run
+through proc; it starts no process itself.
+"""
+
+import collections
+import contextlib
+import os
+import shlex
+import shutil
+import sys
+import tempfile
+import urllib.parse
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from chargehand import confine, proc
+from chargehand.config import Sandbox
+from chargehand.errors import ChargehandError
+
+PROBE_TIMEOUT = 30  # seconds for each probe command
+SECRET_SERVICE = "org.freedesktop.secrets"  # noqa: S105 (the one bus name the worker may use)
+RUN = Path("/run")
+RESOLV_CONF = Path("/etc/resolv.conf")
+DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
+# Under /tmp, not the state root: a socket's path must fit in 108 bytes.
+PROXY_DIR = "/tmp"  # noqa: S108 (mkdtemp makes a private directory there)
+
+
+@dataclass(frozen=True)
+class Choice:
+    """The mode commands run in, never "auto", and why it was chosen."""
+
+    mode: str  # scoped or bwrap
+    detail: str
+
+
+@dataclass(frozen=True)
+class Worker:
+    """What only the worker's sandbox gets (SPEC §6.5): agy's state directory (from the
+    config), the directories holding agy, the schema, and the filtered session bus.
+    """
+
+    binary_dirs: tuple[Path, ...] = ()
+    schema: Path | None = None
+    bus: Path | None = None  # the proxy's socket, bound where agy looks for the bus
+
+
+def wrap(
+    mode: str, cfg: Sandbox, argv: Sequence[str], workdir: Path, worker: Worker | None = None
+) -> list[str]:
+    """`argv` as it runs in `mode`, with `workdir` writable and its working directory.
+
+    In scoped mode that's `argv` itself. In bwrap mode the confine launcher comes first
+    when the kernel has Landlock scopes.
+    """
+    if mode == "scoped":
+        return list(argv)
+    launcher = [sys.executable, "-I", "-m", "chargehand.confine"] if confine.available() else []
+    return [*launcher, *bwrap_args(cfg, workdir, worker), "--", *argv]
+
+
+def bwrap_args(cfg: Sandbox, workdir: Path, worker: Worker | None = None) -> list[str]:
+    """The bubblewrap prefix of SPEC §6.5, in its order: later mounts cover earlier ones."""
+    args = ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--new-session"]
+    args += ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+    args += ["--tmpfs", "/tmp"]  # noqa: S108 (a fresh, empty /tmp inside the sandbox)
+    if RUN.is_dir():  # sockets: the Docker daemon's, the system bus, the user's agents
+        args += ["--tmpfs", str(RUN)]
+        for path in _run_files():
+            args += ["--ro-bind", str(path), str(path)]
+    args += ["--tmpfs", str(Path.home())]
+    for path in _existing([*cfg.ro_paths, *(worker.binary_dirs if worker else ())]):
+        args += ["--ro-bind", str(path), str(path)]
+    for path in _existing(cfg.rw_paths):
+        args += ["--bind", str(path), str(path)]
+    if worker is not None:
+        if cfg.agy_state_dir.exists():
+            args += ["--bind", str(cfg.agy_state_dir), str(cfg.agy_state_dir)]
+        if worker.schema is not None:
+            args += ["--ro-bind", str(worker.schema), str(worker.schema)]
+        if worker.bus is not None:
+            args += ["--bind", str(worker.bus), str(bus_path())]
+    args += ["--bind", str(workdir), str(workdir), "--chdir", str(workdir)]
+    return args
+
+
+def _run_files() -> list[Path]:
+    """What the sandbox keeps of /run: the file /etc/resolv.conf points into it, if any."""
+    target = RESOLV_CONF.resolve()
+    return [target] if target.is_relative_to(RUN) and target.is_file() else []
+
+
+def _existing(paths: Sequence[Path]) -> list[Path]:
+    """The paths that exist, each once, in their order."""
+    return [path for path in dict.fromkeys(paths) if path.exists()]
+
+
+def missing(cfg: Sandbox) -> list[Path]:
+    """The configured paths that don't exist, which bwrap mode skips (SPEC §6.5)."""
+    paths = (*cfg.ro_paths, *cfg.rw_paths, cfg.agy_state_dir)
+    return [path for path in dict.fromkeys(paths) if not path.exists()]
+
+
+def bus_path() -> Path:
+    """Where agy looks for the session bus when no variable names it (docs/SPIKE.md P5b)."""
+    return RUN / "user" / str(os.getuid()) / "bus"
+
+
+def session_bus() -> str | None:
+    """The session bus's address, or None when there's no session bus.
+
+    DBUS_SESSION_BUS_ADDRESS, or else the socket `bus` in XDG_RUNTIME_DIR or
+    /run/user/<uid>, where agy finds it too.
+    """
+    if address := os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        return address
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or str(RUN / "user" / str(os.getuid()))
+    socket = Path(runtime) / "bus"
+    if not socket.is_socket():
+        return None
+    return "unix:path=" + urllib.parse.quote(str(socket), safe="/._-")
+
+
+@contextlib.contextmanager
+def worker_bus(address: str | None, log_path: Path | None = None) -> Iterator[Path | None]:
+    """The worker's session bus, for the length of the block (SPEC §6.5).
+
+    Yields the socket of an xdg-dbus-proxy that lets its clients talk to the Secret Service
+    and nothing else on the bus at `address`, or None when `address` is None. The worker's
+    sandbox binds the socket where agy looks for the bus, so systemd --user, Flatpak and
+    every other service on the bus stay out of reach. The proxy's own messages go to
+    `log_path`.
+    """
+    if address is None:
+        yield None
+        return
+    proxy = shutil.which("xdg-dbus-proxy")
+    if proxy is None:
+        raise ChargehandError(
+            "xdg-dbus-proxy isn't installed, and the worker reaches the session bus through it"
+        )
+    with tempfile.TemporaryDirectory(prefix="chargehand-bus-", dir=PROXY_DIR) as tmp:
+        socket = Path(tmp) / "bus"
+
+        def argv(fd: int) -> list[str]:
+            return [
+                proxy,
+                f"--fd={fd}",
+                address,
+                str(socket),
+                "--filter",
+                f"--talk={SECRET_SERVICE}",
+            ]
+
+        env = {"PATH": os.environ.get("PATH", DEFAULT_PATH)}
+        with proc.helper(argv, cwd=Path(tmp), env=env, log_path=log_path):
+            yield socket
+
+
+def probe(cfg: Sandbox) -> str | None:
+    """Why bwrap mode can't run here, or None when its probe passes (SPEC §6.5).
+
+    bwrap must be installed, and so must xdg-dbus-proxy when there's a session bus. Then
+    `true`, and a check that the home is hidden and the working directory writable, run in
+    a sandbox shaped like the worker's, with its bus.
+    """
+    if shutil.which("bwrap") is None:
+        return "bubblewrap (bwrap) isn't installed"
+    address = session_bus()
+    if address is not None and shutil.which("xdg-dbus-proxy") is None:
+        return "xdg-dbus-proxy isn't installed, and agy signs in over the session bus"
+    env = {"HOME": str(Path.home()), "PATH": os.environ.get("PATH", DEFAULT_PATH)}
+    with tempfile.TemporaryDirectory(prefix="chargehand-probe-") as tmp:
+        workdir = Path(tmp)
+        mark = workdir / "probe"
+        check = f'test ! -e "$HOME/.ssh" && touch {shlex.quote(str(mark))}'
+        if address is not None:
+            check += f" && test -S {shlex.quote(str(bus_path()))}"
+        try:
+            with worker_bus(address) as bus:
+                for argv in (["true"], ["sh", "-c", check]):
+                    command = wrap("bwrap", cfg, argv, workdir, Worker(bus=bus))
+                    if failure := _failure(command, workdir, env, argv):
+                        return failure
+        except ChargehandError as e:  # the proxy didn't start
+            return str(e)
+        if not mark.exists():
+            return "the probe's file didn't reach the directory bound for it"
+    return None
+
+
+def _failure(
+    command: Sequence[str], cwd: Path, env: Mapping[str, str], shown: Sequence[str]
+) -> str | None:
+    """Run one probe command. Why it failed, or None when it exited 0."""
+    lines: collections.deque[str] = collections.deque(maxlen=3)
+    finished = proc.run_streaming(
+        command,
+        cwd=cwd,
+        env=env,
+        on_stdout=lines.append,
+        on_stderr=lines.append,
+        hard_timeout=PROBE_TIMEOUT,
+    )
+    name = shlex.join(shown)
+    if finished.killed:
+        return f"`{name}` didn't finish in the sandbox within {PROBE_TIMEOUT}s"
+    if finished.returncode != 0:
+        said = f": {' / '.join(lines)}" if lines else ""
+        return f"`{name}` exited {finished.returncode} in the sandbox{said}"
+    return None
+
+
+def choose(cfg: Sandbox) -> Choice:
+    """The mode commands run in (AC7.3).
+
+    `scoped` is used as configured. `auto` is bwrap when bwrap's probe passes and scoped
+    otherwise. `bwrap` whose probe fails is an error, so nothing runs without the sandbox
+    the config asks for.
+    """
+    if cfg.mode == "scoped":
+        return Choice("scoped", '[sandbox] mode = "scoped"')
+    failure = probe(cfg)
+    if failure is None:
+        return Choice("bwrap", "bubblewrap's probe passed")
+    if cfg.mode == "bwrap":
+        raise ChargehandError(f'[sandbox] mode = "bwrap", but its probe failed: {failure}')
+    return Choice("scoped", f"bubblewrap's probe failed: {failure}")

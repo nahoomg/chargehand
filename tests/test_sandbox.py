@@ -1,0 +1,413 @@
+"""sandbox: scoped, bwrap and auto, the probe, the filtered bus and Landlock (SPEC §6.5)."""
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+from support import NO_BWRAP, bwrap_works, write
+
+from chargehand import config, confine, proc, sandbox
+from chargehand.errors import ChargehandError
+
+FAKE_DBUS = Path(__file__).resolve().parent / "fake_dbus.py"
+SYSTEMD = "org.freedesktop.systemd1"
+NO_LANDLOCK = "Landlock scopes need Linux 6.12 or later (ABI 6)"
+
+
+def run(argv, cwd):
+    """Run `argv` in its own group. Returns how it finished, and stdout and stderr lines."""
+    out, err = [], []
+    finished = proc.run_streaming(
+        argv,
+        cwd=cwd,
+        env={"HOME": str(Path.home()), "PATH": os.environ["PATH"]},
+        on_stdout=out.append,
+        on_stderr=err.append,
+        hard_timeout=60,
+    )
+    return finished, out, err
+
+
+def settings(**values):
+    return config.parse("[sandbox]\n" + "".join(f"{k} = {v!r}\n" for k, v in values.items()))
+
+
+def mounts(argv):
+    """The bwrap operations in `argv` that name a place, as (option, destination) pairs."""
+    found, i = [], 0
+    while i < len(argv) and argv[i] != "--":
+        option = argv[i]
+        if option in ("--ro-bind", "--bind"):
+            found.append((option, argv[i + 2]))
+            i += 3
+        elif option in ("--tmpfs", "--dev", "--proc", "--chdir"):
+            found.append((option, argv[i + 1]))
+            i += 2
+        else:
+            i += 1
+    return found
+
+
+@pytest.fixture
+def home_files():
+    """The test home with a key, notes, and one existing path of each configured kind."""
+    home = Path.home()
+    write(
+        home,
+        {
+            ".ssh/id_ed25519": "private key\n",
+            ".gnupg/pubring.kbx": "keys\n",
+            "notes.txt": "private\n",
+            ".local/bin/tool": "#!/bin/sh\n",  # a default ro_path
+            ".cache/uv/cached": "cache\n",  # a default rw_path
+            ".gemini/antigravity-cli/state": "agy\n",  # the default agy_state_dir
+        },
+    )
+    return home
+
+
+def test_scoped_mode_runs_commands_as_they_are(tmp_path):
+    cfg = settings(mode="scoped").sandbox
+    assert sandbox.wrap("scoped", cfg, ["sh", "-c", "true"], tmp_path) == ["sh", "-c", "true"]
+
+
+def test_bwrap_prefix_order(home_files, tmp_path, monkeypatch):
+    monkeypatch.setattr(confine, "available", lambda: False)
+    cfg = config.parse("").sandbox
+    run_dir = tmp_path / "run"
+    ws, schema, agy_dir = run_dir / "ws", run_dir / "schema.json", tmp_path / "agy-bin"
+    bus = tmp_path / "proxy" / "bus"
+    worker = sandbox.Worker(binary_dirs=(agy_dir,), schema=schema, bus=bus)
+    for path in (ws, agy_dir, bus.parent):
+        path.mkdir(parents=True)
+    schema.write_text("{}")
+    bus.write_text("")
+    argv = sandbox.wrap("bwrap", cfg, ["agy", "-p", "hi"], ws, worker)
+    assert argv[:5] == [
+        "bwrap",
+        "--die-with-parent",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--new-session",
+    ]
+    assert argv[-4:] == ["--", "agy", "-p", "hi"]
+    found = mounts(argv)
+    home = str(home_files)
+    expected = [
+        ("--ro-bind", "/"),
+        ("--dev", "/dev"),
+        ("--proc", "/proc"),
+        ("--tmpfs", "/tmp"),
+        ("--tmpfs", "/run"),
+        ("--tmpfs", home),
+        ("--ro-bind", f"{home}/.local/bin"),
+        ("--ro-bind", str(agy_dir)),
+        ("--bind", f"{home}/.cache/uv"),
+        ("--bind", f"{home}/.gemini/antigravity-cli"),
+        ("--ro-bind", str(schema)),
+        ("--bind", str(sandbox.bus_path())),
+        ("--bind", str(ws)),
+        ("--chdir", str(ws)),
+    ]
+    resolv = [m for m in found if m not in expected]
+    assert [m for m in found if m in expected] == expected  # in this order
+    assert all(dest.startswith("/run/") for option, dest in resolv), resolv  # only DNS settings
+    assert "--dangerously-skip-permissions" not in argv
+    # Repository code gets none of the worker's paths.
+    code = mounts(sandbox.wrap("bwrap", cfg, ["sh"], ws))
+    assert ("--bind", f"{home}/.gemini/antigravity-cli") not in code
+    assert ("--ro-bind", str(schema)) not in code
+    assert not any(dest == str(sandbox.bus_path()) for _, dest in code)
+    # With Landlock scopes, the confine launcher comes first.
+    monkeypatch.setattr(confine, "available", lambda: True)
+    launched = sandbox.wrap("bwrap", cfg, ["sh"], ws)
+    assert launched[:5] == [sys.executable, "-I", "-m", "chargehand.confine", "bwrap"]
+
+
+CHECKS = r"""
+import json, os, sys
+from pathlib import Path
+
+def writes(path):
+    try:
+        Path(path).write_text("x\n")
+    except OSError:
+        return False
+    return True
+
+places = json.loads(sys.argv[1])
+print(json.dumps({
+    "home": sorted(os.listdir(os.environ["HOME"])),
+    "sibling": os.path.exists(sys.argv[2]),
+    "writes": {name: writes(path) for name, path in places.items()},
+}))
+"""
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac7_1_bwrap_profile(home_files, tmp_path):
+    cfg = config.parse("").sandbox
+    run_dir = tmp_path / "run"
+    ws = run_dir / "ws"
+    ws.mkdir(parents=True)
+    schema = run_dir / "schema.json"
+    schema.write_text("{}")
+    sibling = tmp_path / "sibling.txt"  # under /tmp, outside every bound path
+    sibling.write_text("hidden\n")
+    checkout = Path(__file__).resolve().parent / f"sandbox-escape-{os.getpid()}"
+    home = home_files
+    places = {
+        "clone": str(ws / "made"),
+        "agy_state": str(home / ".gemini/antigravity-cli/made"),
+        "rw_path": str(home / ".cache/uv/made"),
+        "ro_path": str(home / ".local/bin/made"),
+        "schema": str(schema),
+        "home": str(home / "escape-canary"),
+        "checkout": str(checkout),
+        "usr": "/usr/chargehand-escape",
+        "etc": "/etc/chargehand-escape",
+    }
+    argv = [sys.executable, "-c", CHECKS, json.dumps(places), str(sibling)]
+    worker = sandbox.Worker(schema=schema)
+    try:
+        finished, out, err = run(sandbox.wrap("bwrap", cfg, argv, ws, worker), ws)
+    finally:
+        checkout.unlink(missing_ok=True)
+    assert finished.returncode == 0, err
+    seen = json.loads(out[-1])
+    # An empty home, except the configured paths that exist.
+    assert seen["home"] == [".cache", ".gemini", ".local"]
+    assert not seen["sibling"]
+    assert seen["writes"] == {
+        "clone": True,
+        "agy_state": True,
+        "rw_path": True,
+        "ro_path": False,
+        "schema": False,
+        "home": True,  # into the sandbox's own home, which vanishes with it
+        "checkout": False,
+        "usr": False,
+        "etc": False,
+    }
+    assert (ws / "made").exists()
+    assert (home / ".gemini/antigravity-cli/made").exists()
+    assert not (home / "escape-canary").exists()
+    assert not (home / ".local/bin/made").exists()
+    assert schema.read_text() == "{}"
+
+
+@pytest.fixture
+def private_bus(monkeypatch):
+    """A private session bus where two fake services own the Secret Service's name and
+    systemd's. It's set as the session bus. Yields its address.
+    """
+    tools = ("dbus-daemon", "xdg-dbus-proxy")
+    if not all(shutil.which(tool) for tool in tools):
+        pytest.skip(f"needs {', '.join(tools)}")
+    with tempfile.TemporaryDirectory(prefix="ch-test-bus-", dir="/tmp") as tmp:
+        bus = Path(tmp) / "bus"
+        conf = Path(tmp) / "bus.conf"
+        conf.write_text(
+            "<busconfig><type>session</type>"
+            f"<listen>unix:path={bus}</listen><auth>EXTERNAL</auth>"
+            '<policy context="default"><allow send_destination="*" eavesdrop="true"/>'
+            '<allow eavesdrop="true"/><allow own="*"/></policy></busconfig>'
+        )
+        argv = ["dbus-daemon", "--nofork", f"--config-file={conf}", "--print-address"]
+        started = [subprocess.Popen(argv, cwd=tmp, stdout=subprocess.PIPE, text=True)]
+        try:
+            assert started[0].stdout.readline().startswith("unix:"), "dbus-daemon didn't start"
+            address = f"unix:path={bus}"
+            for name in (sandbox.SECRET_SERVICE, SYSTEMD):
+                service = [sys.executable, str(FAKE_DBUS), address, "serve", name]
+                started.append(
+                    subprocess.Popen(service, cwd=tmp, stdout=subprocess.PIPE, text=True)
+                )
+                assert started[-1].stdout.readline().strip() == "ready"
+            monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", address)
+            yield address
+        finally:
+            for process in started:
+                process.kill()
+                process.wait()
+
+
+def ping(name, address):
+    """The fake D-Bus client calling Ping on `name`, the way agy's Go library connects."""
+    return [sys.executable, str(FAKE_DBUS), address, "ping", name]
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_worker_bus_reaches_only_the_secret_service(private_bus, tmp_path):
+    cfg = config.parse("").sandbox
+    inside = f"unix:path={sandbox.bus_path()}"
+    with sandbox.worker_bus(sandbox.session_bus()) as bus:
+        worker = sandbox.Worker(bus=bus)
+
+        def in_worker(argv):
+            return run(sandbox.wrap("bwrap", cfg, argv, tmp_path, worker), tmp_path)
+
+        secrets, _, err = in_worker(ping(sandbox.SECRET_SERVICE, inside))
+        assert secrets.returncode == 0, err
+        systemd, _, err = in_worker(ping(SYSTEMD, inside))
+        assert systemd.returncode != 0
+        assert err == ["fake_dbus: org.freedesktop.DBus.Error.ServiceUnknown"]
+        uid = os.getuid()
+        _, listing, _ = in_worker(["sh", "-c", f"ls -A /run/user/{uid}; echo --; ls -A /run"])
+    # The same name answers on the bus itself, so it's the proxy that refuses.
+    direct, _, err = run(ping(SYSTEMD, private_bus), tmp_path)
+    assert direct.returncode == 0, err
+    # Of /run/user/<uid> the worker sees only the bus: no SSH or gpg agent, no other socket.
+    cut = listing.index("--")
+    assert listing[:cut] == ["bus"]
+    assert "docker.sock" not in listing[cut + 1 :]
+    assert set(listing[cut + 1 :]) <= {"user", *_resolv_top()}
+
+
+def _resolv_top():
+    """The directory of /run that holds the file /etc/resolv.conf points to, if any."""
+    target = Path("/etc/resolv.conf").resolve()
+    return {target.relative_to("/run").parts[0]} if target.is_relative_to("/run") else set()
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_repository_code_sees_no_bus_and_an_empty_run(tmp_path):
+    cfg = config.parse("").sandbox
+    script = "ls -A /run; test ! -e /run/user && test ! -e /run/dbus && test ! -e /run/docker.sock"
+    finished, listing, err = run(
+        sandbox.wrap("bwrap", cfg, ["sh", "-c", script], tmp_path), tmp_path
+    )
+    assert finished.returncode == 0, err
+    assert set(listing) <= _resolv_top()
+
+
+@pytest.mark.skipif(not confine.available(), reason=NO_LANDLOCK)
+def test_confine_cuts_off_abstract_sockets(tmp_path):
+    name = f"\0chargehand-test-{os.getpid()}"
+    code = f"import socket; socket.socket(socket.AF_UNIX).connect({name!r})"
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(name)
+        server.listen()
+        free, _, err = run([sys.executable, "-c", code], tmp_path)
+        assert free.returncode == 0, err
+        confined, _, err = run(
+            [sys.executable, "-I", "-m", "chargehand.confine", sys.executable, "-c", code],
+            tmp_path,
+        )
+    assert confined.returncode != 0
+    assert "PermissionError" in err[-1]
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+@pytest.mark.skipif(not confine.available(), reason=NO_LANDLOCK)
+def test_bwrap_cuts_off_abstract_sockets_only_with_landlock(tmp_path, monkeypatch):
+    # The X server listens on an abstract socket too: no mount can hide one.
+    cfg = config.parse("").sandbox
+    name = f"\0chargehand-test-{os.getpid()}"
+    code = f"import socket; socket.socket(socket.AF_UNIX).connect({name!r})"
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(name)
+        server.listen()
+        argv = [sys.executable, "-c", code]
+        confined, _, _ = run(sandbox.wrap("bwrap", cfg, argv, tmp_path), tmp_path)
+        monkeypatch.setattr(confine, "available", lambda: False)
+        bare, _, err = run(sandbox.wrap("bwrap", cfg, argv, tmp_path), tmp_path)
+    assert confined.returncode != 0
+    assert bare.returncode == 0, err
+
+
+def test_confine_usage_and_failures(tmp_path):
+    assert confine.main([]) == 2
+    finished, _, err = run(
+        [sys.executable, "-I", "-m", "chargehand.confine", str(tmp_path / "no-such-tool")], tmp_path
+    )
+    assert finished.returncode == 126
+    assert err[-1].startswith("chargehand.confine: ")
+
+
+def test_session_bus_discovery(monkeypatch, tmp_path):
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])  # the empty one isolated_env made
+    assert sandbox.session_bus() is None
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(runtime / "bus"))
+        assert sandbox.session_bus() == f"unix:path={runtime}/bus"
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:abstract=/tmp/dbus-x")
+    assert sandbox.session_bus() == "unix:abstract=/tmp/dbus-x"
+    assert sandbox.bus_path() == Path(f"/run/user/{os.getuid()}/bus")
+
+
+def test_worker_bus_needs_a_bus_and_the_proxy(monkeypatch):
+    with sandbox.worker_bus(None) as bus:
+        assert bus is None
+    monkeypatch.setattr(shutil, "which", lambda name, *args, **kwargs: None)
+    with (
+        pytest.raises(ChargehandError, match="xdg-dbus-proxy isn't installed"),
+        sandbox.worker_bus("unix:path=/nowhere/bus"),
+    ):
+        pass
+
+
+def test_missing_lists_the_configured_paths_that_dont_exist(home_files):
+    cfg = config.parse("").sandbox
+    absent = sandbox.missing(cfg)
+    assert home_files / ".cargo/bin" in absent
+    assert home_files / ".local/bin" not in absent
+    assert home_files / ".gemini/antigravity-cli" not in absent
+
+
+def test_ac7_3_auto_mode_selection(tmp_path, monkeypatch):
+    def choose(mode):
+        return sandbox.choose(settings(mode=mode).sandbox)
+
+    assert choose("scoped") == sandbox.Choice("scoped", '[sandbox] mode = "scoped"')
+    # No bubblewrap: auto falls back to scoped, and bwrap refuses to run without it.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    real_path = os.environ["PATH"]
+    monkeypatch.setenv("PATH", str(empty))
+    assert choose("auto") == sandbox.Choice(
+        "scoped", "bubblewrap's probe failed: bubblewrap (bwrap) isn't installed"
+    )
+    with pytest.raises(ChargehandError, match='mode = "bwrap", but its probe failed: bubble'):
+        choose("bwrap")
+    # A bubblewrap that can't make a sandbox here.
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "bwrap").write_text(
+        "#!/bin/sh\necho 'setting up uid map: Permission denied' >&2\nexit 1\n"
+    )
+    (broken / "bwrap").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{broken}{os.pathsep}{real_path}")
+    choice = choose("auto")
+    assert choice.mode == "scoped"
+    assert "`true` exited 1 in the sandbox: setting up uid map: Permission denied" in choice.detail
+    monkeypatch.setenv("PATH", real_path)
+    if not bwrap_works():
+        pytest.skip(NO_BWRAP)
+    assert choose("auto") == sandbox.Choice("bwrap", "bubblewrap's probe passed")
+    assert choose("bwrap").mode == "bwrap"
+    # With a session bus, the probe needs the proxy, and runs with it.
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path={tmp_path}/no-bus")
+    if shutil.which("xdg-dbus-proxy"):
+        assert choose("auto").mode == "bwrap"
+    real_which = shutil.which
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda name, *a, **k: None if name == "xdg-dbus-proxy" else real_which(name, *a, **k),
+    )
+    assert choose("auto") == sandbox.Choice(
+        "scoped",
+        "bubblewrap's probe failed: "
+        "xdg-dbus-proxy isn't installed, and agy signs in over the session bus",
+    )

@@ -240,3 +240,65 @@ def test_process_readers(tmp_path):
     child.wait()
     assert proc.info(child.pid) is None
     assert proc.command_line(child.pid) is None
+
+
+def helper_argv(code):
+    """A Python helper that runs `code`, with the readiness descriptor's number in `fd`."""
+    prelude = "import os, subprocess, sys, time\nfd = int(sys.argv[1])\n"
+    return lambda fd: [sys.executable, "-c", prelude + code, str(fd)]
+
+
+def test_helper_runs_for_the_block_and_its_whole_group_ends(tmp_path):
+    # The helper starts a grandchild, then says it's ready.
+    code = (
+        "child = subprocess.Popen(['sleep', '300'])\n"
+        "open('child.pid', 'w').write(str(child.pid))\n"
+        "os.write(fd, b'x')\n"
+        "time.sleep(300)\n"
+    )
+    with proc.helper(helper_argv(code), cwd=tmp_path, env={"PATH": os.environ["PATH"]}) as pid:
+        assert proc.alive(pid)
+        child = int((tmp_path / "child.pid").read_text())
+        assert proc.info(child).pgid == pid
+        assert os.getsid(pid) == pid
+    assert not proc.alive(pid)
+    assert wait_gone(child)
+
+
+def test_helper_that_never_gets_ready(tmp_path):
+    started = []
+
+    def argv(fd):
+        started.append(fd)
+        return ["sh", "-c", "echo $$ > helper.pid; exec sleep 300"]
+
+    with (
+        pytest.raises(ProcError, match=r"wasn.t ready after 0\.5s"),
+        proc.helper(argv, cwd=tmp_path, env={"PATH": os.environ["PATH"]}, ready_timeout=0.5),
+    ):
+        pass
+    assert wait_gone(int((tmp_path / "helper.pid").read_text()))
+
+
+def test_helper_that_exits_before_it_is_ready(tmp_path):
+    with (
+        pytest.raises(ProcError, match="exited before it was ready"),
+        proc.helper(helper_argv("sys.exit(3)"), cwd=tmp_path, env={}),
+    ):
+        pass
+
+
+def test_helper_that_cant_start(tmp_path):
+    with (
+        pytest.raises(ProcError, match="can't start"),
+        proc.helper(lambda fd: [str(tmp_path / "missing")], cwd=tmp_path, env={}),
+    ):
+        pass
+
+
+def test_helper_output_goes_to_its_log(tmp_path):
+    log = tmp_path / "helper.log"
+    code = "print('started', file=sys.stderr, flush=True)\nos.write(fd, b'x')\ntime.sleep(300)\n"
+    with proc.helper(helper_argv(code), cwd=tmp_path, env={}, log_path=log):
+        pass
+    assert log.read_text() == "started\n"
