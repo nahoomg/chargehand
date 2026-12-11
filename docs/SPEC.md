@@ -324,10 +324,19 @@ These seams are agreed. Don't ask for confirmation.
 - Don't run code review or open pull requests. The lead reviews your work.
 
 ## Final answer
-Reply with JSON that matches the provided schema.
+Your final answer is collected as structured output, with exactly these fields:
+- status: "done" when the ticket is finished and the checks pass, "blocked" when something stops you, or "partial" when you stop part way
+- summary: what you did, in at most 1500 characters
+- files_changed: the paths you changed
+- tests_added: the tests you added
+- test_command: the command that runs the tests
+- test_result: "pass", "fail" or "not_run"
+- blocked_reason and open_questions: only when you stop
 ```
 
 `{seams}` comes from a section of the ticket whose heading contains "seam". The lead's note can add to it.
+
+The brief names the result's fields itself. With `--json-schema`, agy enforces the shape of `structured_output`, but the model never sees the schema: asked to match "the provided schema", it reported `partial` because none was given (docs/SPIKE.md P6b).
 
 `schema.json` (passed with `--json-schema`):
 
