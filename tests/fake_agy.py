@@ -98,6 +98,8 @@ class Fake:
             "sid": os.getsid(0),
             "scenario": scenario,
             "ticket": self.ticket,
+            # Whether a session bus is where agy looks for one (SPEC §6.5).
+            "bus": Path(f"/run/user/{os.getuid()}/bus").is_socket(),
         }
         self.log()
 

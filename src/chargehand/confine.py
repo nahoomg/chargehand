@@ -26,6 +26,8 @@ _SCOPE_SIGNAL = 1 << 1
 _PR_SET_NO_NEW_PRIVS = 38
 # struct landlock_ruleset_attr: handled_access_fs, handled_access_net, scoped
 _RULESET = struct.pack("=QQQ", 0, 0, _SCOPE_ABSTRACT_UNIX_SOCKET | _SCOPE_SIGNAL)
+# What Python sets LC_CTYPE to when it starts in the C locale (PEP 538).
+_COERCED_CTYPE = frozenset({"C.UTF-8", "C.utf8", "UTF-8"})
 
 
 def _syscall(number: int, *args: object) -> int:
@@ -65,6 +67,21 @@ def _error(call: str) -> OSError:
     return OSError(code, f"{call}: {os.strerror(code)}")
 
 
+def environment(env: dict[str, str]) -> dict[str, str]:
+    """`env` without the LC_CTYPE that Python's start-up may have added (PEP 538).
+
+    In the C locale, without LC_ALL and LANG, Python sets LC_CTYPE for itself and its
+    children. The command's environment is built from scratch (SPEC §6.4), so the launcher
+    takes the variable back out. An LC_CTYPE that Python didn't coerce stays.
+    """
+    coerced = (
+        not env.get("LC_ALL")
+        and env.get("LANG", "") in ("", "C", "POSIX")
+        and env.get("LC_CTYPE") in _COERCED_CTYPE
+    )
+    return {k: v for k, v in env.items() if not (coerced and k == "LC_CTYPE")}
+
+
 def main(argv: list[str]) -> int:
     """Confine, then exec `argv`. Returns only on failure: 2 for usage, 126 otherwise."""
     if not argv:
@@ -72,7 +89,8 @@ def main(argv: list[str]) -> int:
         return 2
     try:
         restrict()
-        os.execvp(argv[0], argv)  # noqa: S606 (bwrap and its prefix, built by sandbox)
+        # bwrap and its prefix, built by sandbox
+        os.execvpe(argv[0], argv, environment(dict(os.environ)))  # noqa: S606
     except OSError as e:
         print(f"chargehand.confine: {argv[0]}: {e.strerror or e}", file=sys.stderr)
     return 126

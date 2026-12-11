@@ -1,10 +1,14 @@
 """doctor: the setup checks of SPEC §4.1, through the CLI (AC8.4, AC7.3)."""
 
 import json
+import os
 import shutil
+from pathlib import Path
 
 import pytest
 from support import NO_BWRAP, bwrap_works, copy_toyrepo, fake_env, git, run_cli, set_config
+
+from chargehand import confine
 
 
 def doctor(capsys, repo, *args):
@@ -99,3 +103,57 @@ def test_doctor_chooses_bwrap_and_runs_the_live_prompt_in_it(toy, capsys):
     assert checks["sandbox"] == ("ok", "bwrap (bubblewrap's probe passed)")
     assert checks["landlock"][0] in ("ok", "warn")
     assert checks["live"] == ("ok", "agy answered 'ok' in bwrap mode (1234 tokens)")
+
+
+def broken_bwrap(tmp_path, monkeypatch):
+    """A bwrap first on PATH that can't make a sandbox."""
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "bwrap").write_text("#!/bin/sh\necho 'no user namespaces' >&2\nexit 1\n")
+    (broken / "bwrap").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{broken}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_doctor_errors_on_a_bwrap_whose_probe_fails(toy, capsys, tmp_path, monkeypatch):
+    broken_bwrap(tmp_path, monkeypatch)
+    set_config(toy, sandbox={"mode": "bwrap"})
+    code, checks, last = doctor(capsys, toy)
+    assert code == 1
+    assert checks["sandbox"][0] == "error"
+    assert 'mode = "bwrap", but its probe failed: `true` exited 1' in checks["sandbox"][1]
+    assert last == "sandbox: none"
+
+
+def test_doctor_on_required_gitleaks_and_empty_verify(toy, capsys, monkeypatch):
+    real_which = shutil.which
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda name, *a, **k: None if name == "gitleaks" else real_which(name, *a, **k),
+    )
+    set_config(toy, gates={"gitleaks": "required"}, verify={"commands": []})
+    code, checks, _ = doctor(capsys, toy)
+    assert code == 1
+    assert checks["gitleaks"] == ("error", 'not installed; [gates] gitleaks = "required"')
+    assert checks["config"] == ("warn", "[verify] commands is empty, so the verify gate skips")
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+@pytest.mark.skipif(not shutil.which("xdg-dbus-proxy"), reason="needs xdg-dbus-proxy")
+def test_doctor_names_what_bwrap_leaves_open(toy, capsys, monkeypatch, tmp_path):
+    # No Landlock scopes, a session bus, and the default paths missing from the test home.
+    monkeypatch.setattr(confine, "available", lambda: False)
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path={tmp_path}/no-bus")
+    set_config(toy, sandbox={"mode": "auto"})
+    code, checks, last = doctor(capsys, toy)
+    assert (code, last) == (0, "sandbox: bwrap")
+    assert checks["landlock"] == (
+        "warn",
+        "abstract unix sockets, such as the X server's, stay reachable from the sandbox: "
+        "Landlock scopes need Linux 6.12 (ADR 0003)",
+    )
+    assert checks["sandbox paths"][0] == "warn"
+    assert str(Path.home() / ".cargo" / "bin") in checks["sandbox paths"][1]
+    assert checks["session bus"][0] == "ok"
+    assert "only the Secret Service" in checks["session bus"][1]

@@ -164,7 +164,9 @@ def worker_bus(address: str | None, log_path: Path | None = None) -> Iterator[Pa
             ]
 
         env = {"PATH": os.environ.get("PATH", DEFAULT_PATH)}
-        with proc.helper(argv, cwd=Path(tmp), env=env, log_path=log_path):
+        # It works in the temporary directory, like the probe; its socket sits in PROXY_DIR.
+        cwd = Path(tempfile.gettempdir())
+        with proc.helper(argv, cwd=cwd, env=env, log_path=log_path):
             yield socket
 
 

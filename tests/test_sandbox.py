@@ -326,6 +326,31 @@ def test_bwrap_cuts_off_abstract_sockets_only_with_landlock(tmp_path, monkeypatc
     assert bare.returncode == 0, err
 
 
+@pytest.mark.skipif(not confine.available(), reason=NO_LANDLOCK)
+@pytest.mark.parametrize(
+    ("given", "seen"),
+    [
+        ({}, {}),  # Python coerces the C locale, and the launcher takes it back out
+        ({"LANG": "C.UTF-8"}, {"LANG": "C.UTF-8"}),
+        ({"LC_CTYPE": "en_US.UTF-8"}, {"LC_CTYPE": "en_US.UTF-8"}),
+    ],
+)
+def test_confine_passes_the_environment_on_unchanged(tmp_path, given, seen):
+    env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", **given}
+    out = []
+    finished = proc.run_streaming(
+        [sys.executable, "-I", "-m", "chargehand.confine", "env"],
+        cwd=tmp_path,
+        env=env,
+        on_stdout=out.append,
+        on_stderr=out.append,
+        hard_timeout=30,
+    )
+    assert finished.returncode == 0, out
+    passed = dict(line.split("=", 1) for line in out)
+    assert passed == {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", **seen}
+
+
 def test_confine_usage_and_failures(tmp_path):
     assert confine.main([]) == 2
     finished, _, err = run(
