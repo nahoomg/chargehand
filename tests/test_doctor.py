@@ -38,7 +38,9 @@ def test_ac8_4_doctor(toy, capsys):
     assert checks["agy"][1].startswith("agy 1.5.17 at ")
     assert checks["sandbox"][0] == "warn"
     assert "setup and verify commands run unsandboxed" in checks["sandbox"][1]
-    assert checks["gitleaks"][0] == ("ok" if shutil.which("gitleaks") else "warn")
+    # The toy repo makes gitleaks optional: never an error. A distribution build that
+    # doesn't stamp its version, like Ubuntu's, is a warning too.
+    assert checks["gitleaks"][0] in (("ok", "warn") if shutil.which("gitleaks") else ("warn",))
     assert checks["tickets"] == ("ok", "3 tickets in 1 feature")
     assert checks["integration"][0] == "ok"
     assert checks["tdd skill"][0] == "warn"
