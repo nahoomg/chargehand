@@ -70,6 +70,25 @@ def test_clone_and_checkout_skip_template_hooks(repo, tmp_path):
     assert marker.exists()
 
 
+def test_a_clone_shares_no_object_file_with_its_source(repo, tmp_path):
+    # Code that writes the clone could otherwise rewrite the main repo's objects through
+    # a shared inode, from inside the sandbox too (ADR 0003).
+    git(repo, "gc", "-q")  # a pack as well as loose objects
+    commit(repo, {"calc.py": "# loose\n"})
+    ws = tmp_path / "run" / "ws"
+    ws.parent.mkdir()
+    gitx.clone_local(repo, ws)
+    source = {
+        (p.stat().st_dev, p.stat().st_ino)
+        for p in (repo / ".git" / "objects").rglob("*")
+        if p.is_file()
+    }
+    copies = [p for p in (ws / ".git" / "objects").rglob("*") if p.is_file()]
+    assert copies
+    assert all(p.stat().st_nlink == 1 for p in copies)
+    assert not {(p.stat().st_dev, p.stat().st_ino) for p in copies} & source
+
+
 def test_update_ref_compare_and_swap(repo):
     first = gitx.rev_parse(repo, "HEAD")
     second = commit(repo, {"calc.py": "# changed\n"})

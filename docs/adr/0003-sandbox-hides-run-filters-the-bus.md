@@ -20,6 +20,7 @@ agy still has to sign in. It reads its login from the OS keyring through the Sec
   - The worker's sandbox binds the proxy's socket at `/run/user/<uid>/bus`.
   - Setup, verify, extra and `verify_merged` get no bus at all.
 - **Abstract sockets:** when the kernel has Landlock scopes (ABI 6, Linux 6.12), the launcher `python -I -m chargehand.confine` restricts itself before it execs bwrap. Every process in the sandbox then can't connect to an abstract unix socket, or send a signal, outside the sandbox.
+- **Run clones copy their objects** (`git clone --local --no-hardlinks`, for the merged clone too). `git clone --local` hardlinks object files, and a hardlinked file shares its inode with the main repo's. Sandboxed code that can write the clone could `chmod u+w` a pack and rewrite it, corrupting the main repo. The reviewer showed `git fsck` failing in the main repo after one such write from inside bwrap.
 - **The probe:** it needs xdg-dbus-proxy whenever there's a session bus, and runs in a sandbox shaped like the worker's, with that bus. So `auto` doesn't pick a sandbox that would break agy's sign-in.
 
 ## Consequences
@@ -30,5 +31,6 @@ agy still has to sign in. It reads its login from the OS keyring through the Sec
   - Sockets outside `/run`, `/tmp` and `$HOME` stay reachable.
   - Without Landlock scopes (kernels before 6.12, including CI's), abstract sockets stay reachable too. `doctor` warns about it.
 - **Tools that live under /run disappear,** such as NixOS's `/run/current-system`. v0.1 doesn't support those systems.
+- **Cost of copying:** a dispatch on a large repository takes longer and uses more disk.
 - **New dependency:** bwrap mode on a desktop needs xdg-dbus-proxy, which Flatpak also uses. sd-bus clients such as `busctl` can't connect through version 0.1.5 ("Invalid message header read"), but GDBus and clients that wait for each authentication reply, as godbus does, can. The live checks confirm that agy signs in through it.
 - **Revisit** when agy can sign in without the session keyring, which would let the worker go without a bus. Revisit too if bwrap gains native Landlock support, or if the worker can do without the network.

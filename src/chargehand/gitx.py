@@ -234,11 +234,17 @@ def checked_out_branches(repo: Path) -> dict[str, Path]:
 
 
 def clone_local(source: Path, dest: Path) -> None:
-    """`git clone --local --no-checkout`: hardlinked objects, independent of the source later."""
+    """`git clone --local --no-hardlinks --no-checkout`: independent of the source later.
+
+    The object files are copies. A hardlinked one would share its inode with the main
+    repo's, so code that writes the clone, even in the sandbox, could rewrite the main
+    repo's objects (ADR 0003).
+    """
     run(
         dest.parent,
         "clone",
         "--local",
+        "--no-hardlinks",
         "--no-checkout",
         "--no-recurse-submodules",
         "--quiet",

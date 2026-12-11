@@ -20,7 +20,7 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **Feature:** a directory `<tickets.root>/<feature>/issues/` of ticket files. The feature slug matches `[a-z0-9][a-z0-9-]*`.
 - **Ticket:** one markdown file `<NN>-<slug>.md` in a feature's `issues/` directory. Its id is `<feature>/<NN>`, where `<NN>` is the file's leading digits as written (`01`, `12`, `003`).
 - **Run:** one attempt at one ticket. Its id is `<feature>-<NN>-a<k>`, where `k` counts attempts from 1.
-- **Run clone (ws):** a `git clone --local` of the main repo, made for one run under the run directory.
+- **Run clone (ws):** a `git clone --local --no-hardlinks` of the main repo, made for one run under the run directory. Its object files are copies, so nothing that writes the clone can reach the main repo's (ADR 0003).
 - **Integration branch:** `refs/heads/<branch_prefix>/integration/<feature>` in the main repo. It starts at `[integration] base`. Every new run starts from its current head.
 - **Run ref:** `refs/chargehand/runs/<run-id>` in the main repo. It holds the worker's branch after the run.
 - **State root:** `${XDG_STATE_HOME:-~/.local/state}/chargehand/<repo-key>/`. `<repo-key>` is the main repo directory's basename (lowercased, with every character outside `[a-z0-9._-]` replaced by `-`), a dash, and the first 10 hex characters of the sha256 of the absolute path of its git common directory.
@@ -428,7 +428,7 @@ Dispatch first chooses the sandbox mode, outside the lock (§6.5). A `bwrap` set
 1. Check AC2.2's refusals. Then compute `k` (one more than the highest attempt recorded for the ticket) and the run id.
 2. Create the run directory and the marker, and write `run.json` in state `preparing`, with the sandbox mode chosen. The supervisor uses it for setup, the worker and the gates.
 3. If the integration branch doesn't exist, run `update-ref <int> <base-sha> ""`. The empty old value makes git create the ref only if it's missing, so this fails if something else created it first.
-4. `git clone --local --no-checkout --no-recurse-submodules <repo> <run>/ws`. Then, in the clone:
+4. `git clone --local --no-hardlinks --no-checkout --no-recurse-submodules <repo> <run>/ws`. Then, in the clone:
    - `git checkout -q --no-recurse-submodules -b <prefix>/<run-id> <int-head-sha>`
    - `git remote set-url --push origin DISABLED`
    - set `user.name` and `user.email` to the main repo's effective values, or to `Chargehand Worker` and `chargehand@localhost` if those are unset
