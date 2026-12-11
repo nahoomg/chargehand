@@ -33,6 +33,9 @@ def accept(repo: Repo, cfg: Config, run_id: str) -> Accepted:
     the branch doesn't move. If the branch moves while the verify runs, the merge is made
     again, once, on its new head.
     """
+    verify = cfg.integration.verify_merged and bool(cfg.verify.commands)
+    if verify:
+        adapter.sandbox_mode(cfg)  # refuses a sandbox that doesn't exist yet, like dispatch
     for _ in range(2):
         with state.locked(repo):
             run = _acceptable(repo, run_id)
@@ -41,7 +44,7 @@ def accept(repo: Repo, cfg: Config, run_id: str) -> Accepted:
             if old is None:
                 raise ChargehandError(f"the integration branch {run.integration_branch} is gone")
             new = _merge(repo, run, old)
-        if cfg.integration.verify_merged and cfg.verify.commands:
+        if verify:
             _verify_merged(repo, cfg, run, new)
         with state.locked(repo):
             run = _acceptable(repo, run_id)  # it may have changed while the verify ran

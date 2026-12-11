@@ -382,3 +382,15 @@ def test_ac5_5_a_stopped_accept_stops_the_merged_verify(toy, capsys, tmp_path, s
     assert not (run_dir / "merged").exists()
     assert git(toy, "for-each-ref", "refs/chargehand/verify/") == ""
     assert (head(toy), state.read_run(run_dir).state) == (start, "review")
+
+
+def test_ac5_5_merged_verify_refuses_bwrap_until_phase_4(toy, capsys, tmp_path):
+    run_id = approved(capsys, toy, tmp_path)
+    start = head(toy)
+    set_config(toy, sandbox={"mode": "bwrap"})  # SPEC §7: the merged verify needs it
+    code, out, err = cli(capsys, toy, "accept", run_id)
+    assert (code, out) == (1, "")
+    assert '[sandbox] mode = "bwrap" arrives in Phase 4' in err
+    run_dir = Repo.discover(toy).run_dir(run_id)
+    assert (head(toy), state.read_run(run_dir).state) == (start, "review")
+    assert not (run_dir / "merged").exists()
