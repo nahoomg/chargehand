@@ -59,6 +59,7 @@ Docs, read by path (don't @-import them): spec `docs/SPEC.md`, phases `docs/PLAN
 - `agy -p` has hung in non-TTY subprocesses (antigravity-cli issue #318, closed but reported again up to 1.4.x). Phase 0 saw no hang on 1.5.17 (docs/SPIKE.md P2, P3), but agy updates often, so the adapter's `stdin_mode` setting and the watchdog stay.
 - agy signs in through the OS keyring over the session D-Bus, which it finds at `/run/user/<uid>/bus` even in a scrubbed environment. The worker gets that bus only through `xdg-dbus-proxy`, filtered to the Secret Service (SPEC §6.5, ADR 0003).
 - A read-only bind doesn't stop `connect()` on a socket, so bwrap mode hides all of `/run`. Abstract sockets, such as the X server's, need Landlock scopes (Linux 6.12).
+- Programs that start on the host in a run clone, such as git, bwrap and xdg-dbus-proxy, are found only in PATH's absolute entries (`proc.which`). An empty or relative entry would run a copy the worker left in the clone.
 - xdg-dbus-proxy 0.1.5 drops sd-bus clients such as `busctl` ("Invalid message header read"). Tests use `tests/fake_dbus.py` as the client.
 - agy's self-updater starts a detached `agy --bg-updater` that leaves the worker's process group. Workers run with `AGY_CLI_DISABLE_AUTO_UPDATE=true` (SPEC §6.4).
 - ruff 0.17's formatter also checks Python code blocks inside Markdown, so `make check` covers the docs too.

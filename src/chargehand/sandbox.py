@@ -16,7 +16,6 @@ import collections
 import contextlib
 import os
 import shlex
-import shutil
 import sys
 import tempfile
 import urllib.parse
@@ -71,8 +70,15 @@ def wrap(
 
 
 def bwrap_args(cfg: Sandbox, workdir: Path, worker: Worker | None = None) -> list[str]:
-    """The bubblewrap prefix of SPEC §6.5, in its order: later mounts cover earlier ones."""
-    args = ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--new-session"]
+    """The bubblewrap prefix of SPEC §6.5, in its order: later mounts cover earlier ones.
+
+    bwrap goes by its absolute path: it starts on the host, in the working directory, which
+    may be a run clone with a `bwrap` of the worker's in it (proc.which).
+    """
+    bwrap = proc.which("bwrap")
+    if bwrap is None:
+        raise ChargehandError("bubblewrap (bwrap) isn't installed")
+    args = [bwrap, "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--new-session"]
     args += ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
     args += ["--tmpfs", "/tmp"]  # noqa: S108 (a fresh, empty /tmp inside the sandbox)
     if RUN.is_dir():  # sockets: the Docker daemon's, the system bus, the user's agents
@@ -145,7 +151,7 @@ def worker_bus(address: str | None, log_path: Path | None = None) -> Iterator[Pa
     if address is None:
         yield None
         return
-    proxy = shutil.which("xdg-dbus-proxy")
+    proxy = proc.which("xdg-dbus-proxy")
     if proxy is None:
         raise ChargehandError(
             "xdg-dbus-proxy isn't installed, and the worker reaches the session bus through it"
@@ -177,10 +183,10 @@ def probe(cfg: Sandbox) -> str | None:
     `true`, and a check that the home is hidden and the working directory writable, run in
     a sandbox shaped like the worker's, with its bus.
     """
-    if shutil.which("bwrap") is None:
+    if proc.which("bwrap") is None:
         return "bubblewrap (bwrap) isn't installed"
     address = session_bus()
-    if address is not None and shutil.which("xdg-dbus-proxy") is None:
+    if address is not None and proc.which("xdg-dbus-proxy") is None:
         return "xdg-dbus-proxy isn't installed, and agy signs in over the session bus"
     env = {"HOME": str(Path.home()), "PATH": os.environ.get("PATH", DEFAULT_PATH)}
     with tempfile.TemporaryDirectory(prefix="chargehand-probe-") as tmp:

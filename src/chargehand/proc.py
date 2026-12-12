@@ -14,6 +14,7 @@ import os
 import pty
 import select
 import selectors
+import shutil
 import signal
 import subprocess
 import time
@@ -31,6 +32,21 @@ READY_TIMEOUT = 10.0  # seconds a helper gets to say it's ready
 MAX_LINE = 1 << 23  # characters; a longer line is passed on in pieces
 _TICK = 0.1  # seconds; the leader's exit wakes nothing while another process holds the pipes
 _CHUNK = 1 << 16
+
+
+def absolute_path(path: str | None = None) -> str:
+    """PATH (the given one, or this process's) without its empty and relative entries.
+
+    Those resolve against the working directory, and a program Chargehand starts on the
+    host, such as git or bwrap, may start in a run clone that the worker wrote (SPEC §6.5).
+    """
+    given = os.environ.get("PATH", os.defpath) if path is None else path
+    return os.pathsep.join(entry for entry in given.split(os.pathsep) if Path(entry).is_absolute())
+
+
+def which(name: str) -> str | None:
+    """`name`'s path in PATH's absolute directories, or None."""
+    return shutil.which(name, path=absolute_path())
 
 
 @dataclass(frozen=True)

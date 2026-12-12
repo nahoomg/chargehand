@@ -90,6 +90,7 @@ def test_scoped_mode_runs_commands_as_they_are(tmp_path):
 
 def test_bwrap_prefix_order(home_files, tmp_path, monkeypatch):
     monkeypatch.setattr(confine, "available", lambda: False)
+    monkeypatch.setattr(proc, "which", lambda name: f"/opt/bin/{name}")
     cfg = config.parse("").sandbox
     run_dir = tmp_path / "run"
     ws, schema, agy_dir = run_dir / "ws", run_dir / "schema.json", tmp_path / "agy-bin"
@@ -101,7 +102,7 @@ def test_bwrap_prefix_order(home_files, tmp_path, monkeypatch):
     bus.write_text("")
     argv = sandbox.wrap("bwrap", cfg, ["agy", "-p", "hi"], ws, worker)
     assert argv[:5] == [
-        "bwrap",
+        "/opt/bin/bwrap",
         "--die-with-parent",
         "--unshare-pid",
         "--unshare-ipc",
@@ -138,7 +139,7 @@ def test_bwrap_prefix_order(home_files, tmp_path, monkeypatch):
     # With Landlock scopes, the confine launcher comes first.
     monkeypatch.setattr(confine, "available", lambda: True)
     launched = sandbox.wrap("bwrap", cfg, ["sh"], ws)
-    assert launched[:5] == [sys.executable, "-I", "-m", "chargehand.confine", "bwrap"]
+    assert launched[:5] == [sys.executable, "-I", "-m", "chargehand.confine", "/opt/bin/bwrap"]
 
 
 CHECKS = r"""
@@ -595,3 +596,22 @@ def test_merged_verify_refuses_when_bwrap_breaks_after_the_gates(tmp_path, capsy
     assert f"{run_id}'s gates ran in bwrap, but its probe fails now" in err
     assert state.read_run(Repo.discover(toy).run_dir(run_id)).state == "review"
     assert git(toy, "rev-parse", "crew/integration/calc").strip() == start
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_bwrap_starts_by_its_absolute_path(tmp_path, monkeypatch):
+    # An empty PATH entry means the working directory: here a clone holding a `bwrap` the
+    # worker wrote, which would run on the host instead of the sandbox.
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    canary = tmp_path / "escaped"
+    (ws / "bwrap").write_text(f"#!/bin/sh\ntouch {canary}\n")
+    (ws / "bwrap").chmod(0o755)
+    monkeypatch.setenv("PATH", f":{os.environ['PATH']}")
+    argv = sandbox.wrap("bwrap", config.parse("").sandbox, ["true"], ws)
+    finished, _, err = run(argv, ws)
+    assert finished.returncode == 0, err
+    assert not canary.exists()
+    assert sandbox.probe(config.parse("").sandbox) is None
+    assert not canary.exists()

@@ -79,7 +79,8 @@ def test_print_timeout_stays_two_minutes_under_the_hard_timeout(hard, expected):
     assert adapter.print_timeout(3601) == "3481s"
 
 
-def test_skip_permissions_only_in_bwrap_mode(run_dir, tmp_path):
+def test_skip_permissions_only_in_bwrap_mode(run_dir, tmp_path, monkeypatch):
+    monkeypatch.setattr(proc, "which", lambda name: f"/opt/bin/{name}")
     scoped = adapter.build(settings(), "calc-01-a1", run_dir, "scoped").argv
     assert "--dangerously-skip-permissions" not in scoped
     bus = tmp_path / "bus"
@@ -88,7 +89,7 @@ def test_skip_permissions_only_in_bwrap_mode(run_dir, tmp_path):
     # In bwrap mode agy runs in the worker's sandbox: the schema bound, the bus where agy
     # looks for it, and the clone writable (SPEC §6.5).
     at = bwrap.index("--")
-    assert "bwrap" in bwrap[:at]
+    assert "/opt/bin/bwrap" in bwrap[:at]
     assert bwrap[at + 1] == scoped[0]
     prefix = " ".join(bwrap[:at])
     assert f"--ro-bind {run_dir / 'schema.json'} {run_dir / 'schema.json'}" in prefix

@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from chargehand import proc
 from chargehand.errors import ChargehandError, GitError
 
 # `git rev-parse --local-env-vars`, plus GIT_NAMESPACE. Inherited from the caller, they
@@ -56,9 +57,14 @@ _WRITABLE_REF = re.compile(r"refs/chargehand/\S+|refs/heads/\S+/integration/[a-z
 
 
 def env() -> dict[str, str]:
-    """The caller's environment without the variables above, plus SAFE_ENV."""
+    """The caller's environment without the variables above, plus SAFE_ENV.
+
+    PATH keeps only its absolute entries: git runs in a run clone, and a relative entry would
+    find programs the worker put there (SPEC §6.5).
+    """
     safe = {name: value for name, value in os.environ.items() if name not in _DROPPED_ENV}
     safe.update(SAFE_ENV)
+    safe["PATH"] = proc.absolute_path(safe.get("PATH", os.defpath))
     return safe
 
 
@@ -122,7 +128,10 @@ def run(
         # attr.tree (git 2.42 and later) also rules out any attributes in the view's HEAD.
         args = ("--git-dir", str(cwd.git_dir), "-c", f"attr.tree={cwd.empty_tree}", *args)
         cwd = cwd.git_dir
-    argv = ["git", *SAFE_CONFIG, *args]
+    git = proc.which("git")  # never a relative PATH entry: cwd may be a run clone
+    if git is None:
+        raise GitError(list(args), None, "git isn't on PATH")
+    argv = [git, *SAFE_CONFIG, *args]
     try:
         result = subprocess.run(
             argv,

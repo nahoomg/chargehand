@@ -423,6 +423,7 @@ Every git call goes through `gitx` with this environment:
 - `GIT_CONFIG_NOSYSTEM=1`
 - `-c core.hooksPath=/dev/null`, on every command that could run hooks (clone, checkout, commit, merge-related)
 - `-c gc.auto=0 -c maintenance.auto=false`, on every command run in the main repo, so Chargehand never starts gc or maintenance there
+- `PATH` with only its absolute entries, and git started by its absolute path from them. An empty or relative entry resolves against the working directory, which may be a run clone holding a `git` the worker wrote.
 
 Dispatch first chooses the sandbox mode, outside the lock (§6.5). A `bwrap` setting whose probe fails is an error, and nothing is made. Then, under the state-root lock:
 1. Check AC2.2's refusals. Then compute `k` (one more than the highest attempt recorded for the ticket) and the run id.
@@ -535,6 +536,8 @@ bwrap --die-with-parent --unshare-pid --unshare-ipc --new-session
 ```
 
 `schema.json` sits outside the clone, so it gets its own read-only bind. Without it, `--json-schema` would point into the hidden home.
+
+bwrap and xdg-dbus-proxy start on the host, so Chargehand finds them only in PATH's absolute entries, and starts them by absolute path. An empty or relative entry would resolve against the working directory, the run clone, where the worker could leave a `bwrap` that runs outside the sandbox.
 
 Paths that don't exist are skipped, and `doctor` lists them. When the main repo or the state root sits outside `$HOME`, the read-only bind of `/` exposes it read-only. That's acceptable: nothing there is secret, and nothing can write to it.
 
