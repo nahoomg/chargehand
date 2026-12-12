@@ -427,13 +427,20 @@ def test_accept_under_nohup_ignores_a_hangup(toy, capsys, tmp_path):
     assert state.read_run(Repo.discover(toy).run_dir(run_id)).state == "integrated"
 
 
-def test_ac5_5_merged_verify_refuses_bwrap_until_phase_4(toy, capsys, tmp_path):
+def test_ac5_5_merged_verify_refuses_a_bwrap_whose_probe_fails(toy, capsys, tmp_path, monkeypatch):
+    # Phase 4 replaced Phase 3's refusal: the merged verify never runs without the sandbox
+    # the config asks for (SPEC §6.7).
     run_id = approved(capsys, toy, tmp_path)
     start = head(toy)
-    set_config(toy, sandbox={"mode": "bwrap"})  # SPEC §7: the merged verify needs it
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "bwrap").write_text("#!/bin/sh\nexit 1\n")
+    (broken / "bwrap").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{broken}{os.pathsep}{os.environ['PATH']}")
+    set_config(toy, sandbox={"mode": "bwrap"})
     code, out, err = cli(capsys, toy, "accept", run_id)
     assert (code, out) == (1, "")
-    assert '[sandbox] mode = "bwrap" arrives in Phase 4' in err
+    assert '[sandbox] mode = "bwrap", but its probe failed: `true` exited 1' in err
     run_dir = Repo.discover(toy).run_dir(run_id)
     assert (head(toy), state.read_run(run_dir).state) == (start, "review")
     assert not (run_dir / "merged").exists()

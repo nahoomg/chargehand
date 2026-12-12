@@ -5,6 +5,7 @@ import json
 import os
 import signal
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -55,10 +56,10 @@ def real_state_root_untouched():
 def isolated_env(tmp_path_factory, monkeypatch):
     """Give every test its own state root, home directory and git global config (SPEC §9.1).
 
-    No test then writes to the real state root or `~/.gemini`, or reads the developer's
-    git config. The global config holds a commit identity, so test repos can commit. An
-    `agy` that only fails comes first on PATH, so a test that forgets to point `[worker]
-    binary` at the fake never reaches the real one.
+    No test then writes to the real state root or `~/.gemini`, reads the developer's git
+    config, or finds the developer's session bus. The global config holds a commit
+    identity, so test repos can commit. An `agy` that only fails comes first on PATH, so a
+    test that forgets to point `[worker] binary` at the fake never reaches the real one.
     """
     base = tmp_path_factory.mktemp("env")
     home = base / "home"
@@ -74,6 +75,17 @@ def isolated_env(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_STATE_HOME", str(base / "state"))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    # No session bus: the sandbox never proxies the developer's real one in a test.
+    runtime = base / "runtime"
+    runtime.mkdir(mode=0o700)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+    # Temporary directories under the test's own: no_orphans then sees the helpers, probes
+    # and doctor commands that work in one, in this process and in supervisors alike.
+    tmp = base / "tmp"
+    tmp.mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmp))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp))
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     for name in GIT_LOCAL_VARS:

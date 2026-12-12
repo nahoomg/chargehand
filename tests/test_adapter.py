@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from support import FAKE_AGY, fake_worker, merged, toml_text
 
-from chargehand import adapter, brief, config, proc
+from chargehand import adapter, brief, config, proc, sandbox
 from chargehand.errors import ChargehandError
 
 BRIEF = "You are an implementer.\n\n## Ticket calc/01: Add sub\nDo it.\n"
@@ -79,18 +79,22 @@ def test_print_timeout_stays_two_minutes_under_the_hard_timeout(hard, expected):
     assert adapter.print_timeout(3601) == "3481s"
 
 
-def test_skip_permissions_only_in_bwrap_mode(run_dir):
+def test_skip_permissions_only_in_bwrap_mode(run_dir, tmp_path, monkeypatch):
+    monkeypatch.setattr(proc, "which", lambda name: f"/opt/bin/{name}")
     scoped = adapter.build(settings(), "calc-01-a1", run_dir, "scoped").argv
     assert "--dangerously-skip-permissions" not in scoped
-    bwrap = adapter.build(settings(), "calc-01-a1", run_dir, "bwrap").argv
+    bus = tmp_path / "bus"
+    bwrap = adapter.build(settings(), "calc-01-a1", run_dir, "bwrap", bus).argv
     assert "--dangerously-skip-permissions" in bwrap
-
-
-def test_sandbox_mode_until_phase_4():
-    assert adapter.sandbox_mode(settings(sandbox={"mode": "scoped"})) == "scoped"
-    assert adapter.sandbox_mode(settings(sandbox={"mode": "auto"})) == "scoped"
-    with pytest.raises(ChargehandError, match='mode = "bwrap" arrives in Phase 4'):
-        adapter.sandbox_mode(settings(sandbox={"mode": "bwrap"}))
+    # In bwrap mode agy runs in the worker's sandbox: the schema bound, the bus where agy
+    # looks for it, and the clone writable (SPEC §6.5).
+    at = bwrap.index("--")
+    assert "/opt/bin/bwrap" in bwrap[:at]
+    assert bwrap[at + 1] == scoped[0]
+    prefix = " ".join(bwrap[:at])
+    assert f"--ro-bind {run_dir / 'schema.json'} {run_dir / 'schema.json'}" in prefix
+    assert f"--bind {bus} {sandbox.bus_path()}" in prefix
+    assert prefix.endswith(f"--bind {run_dir / 'ws'} {run_dir / 'ws'} --chdir {run_dir / 'ws'}")
 
 
 def test_binary_is_split_with_shlex(run_dir, tmp_path):

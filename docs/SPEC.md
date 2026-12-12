@@ -20,7 +20,7 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **Feature:** a directory `<tickets.root>/<feature>/issues/` of ticket files. The feature slug matches `[a-z0-9][a-z0-9-]*`.
 - **Ticket:** one markdown file `<NN>-<slug>.md` in a feature's `issues/` directory. Its id is `<feature>/<NN>`, where `<NN>` is the file's leading digits as written (`01`, `12`, `003`).
 - **Run:** one attempt at one ticket. Its id is `<feature>-<NN>-a<k>`, where `k` counts attempts from 1.
-- **Run clone (ws):** a `git clone --local` of the main repo, made for one run under the run directory.
+- **Run clone (ws):** a `git clone --local --no-hardlinks` of the main repo, made for one run under the run directory. Its object files are copies, so nothing that writes the clone can reach the main repo's (ADR 0003).
 - **Integration branch:** `refs/heads/<branch_prefix>/integration/<feature>` in the main repo. It starts at `[integration] base`. Every new run starts from its current head.
 - **Run ref:** `refs/chargehand/runs/<run-id>` in the main repo. It holds the worker's branch after the run.
 - **State root:** `${XDG_STATE_HOME:-~/.local/state}/chargehand/<repo-key>/`. `<repo-key>` is the main repo directory's basename (lowercased, with every character outside `[a-z0-9._-]` replaced by `-`), a dash, and the first 10 hex characters of the sha256 of the absolute path of its git common directory.
@@ -72,7 +72,7 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC6.2** `usage` sums each run's token usage per UTC day. It shows a cost only when `[pricing]` is set.
 
 **F7. Sandbox** (§6.5)
-- **AC7.1** In `bwrap` mode the worker sees an empty home except the paths in §6.5. The clone and the agy state directory are writable. The rest of the filesystem is read-only. A write outside those paths fails.
+- **AC7.1** In `bwrap` mode the worker sees an empty home except the paths in §6.5. The clone and the agy state directory are writable. The rest of the filesystem is read-only: a write there fails, except in the sandbox's own empty `/tmp` and home, which vanish with it.
 - **AC7.2** The worker gets `--dangerously-skip-permissions` only in `bwrap` mode, never in `scoped` mode.
 - **AC7.3** `auto` chooses `bwrap` when bubblewrap is installed and its probe passes, and `scoped` otherwise. `doctor` and `run.json` show the mode chosen.
 
@@ -120,7 +120,7 @@ Cut in this order: `usage` (F6.2), `verify_merged` (AC5.5, default it to false),
 | `cancel <run>` | Stops an active run (§6.3) and prints the state it ended in. Exit 4 when the run isn't active. |
 | `clean [--run R \| --finished] [--purge]` | Removes run clones (AC8.3). Without `--run` it takes every run in a final state. |
 | `usage [--since YYYY-MM-DD]` | Token totals per day, plus cost if `[pricing]` is set. |
-| `doctor [--live]` | Checks the setup: git 2.38 or later; Python 3.12 or later; `agy` found, with its version (1.5.17 or later, from docs/SPIKE.md); `chargehand.toml` valid and verify commands set (warn if empty); sandbox mode and probe; gitleaks 8.16 or later if `required`; tickets parse; the integration branch isn't checked out; `.agents/skills/tdd/SKILL.md` present (warn). `--live` adds a real "reply ok" prompt and checks the envelope. |
+| `doctor [--live]` | Checks the setup: git 2.38 or later; Python 3.12 or later; `agy` found, with its version (1.5.17 or later, from docs/SPIKE.md); `chargehand.toml` valid and verify commands set (warn if empty); sandbox mode and probe; gitleaks 8.16 or later if `required`; tickets parse; the integration branch isn't checked out; `.agents/skills/tdd/SKILL.md` present (warn). In scoped mode it warns that setup and verify run unsandboxed. In bwrap mode it lists configured paths that don't exist, warns when Landlock scopes are missing, and notes the keyring exposure (ADR 0003). `agy --version` runs with the worker's environment. `--live` adds a real "reply ok" prompt, in the worker's sandbox with its bus, and checks the envelope. |
 
 Durations are written `90s`, `15m` or `1h`. Ticket arguments accept `feature/NN`, or `NN` together with `--feature`.
 
@@ -324,10 +324,19 @@ These seams are agreed. Don't ask for confirmation.
 - Don't run code review or open pull requests. The lead reviews your work.
 
 ## Final answer
-Reply with JSON that matches the provided schema.
+Your final answer is collected as structured output, with exactly these fields:
+- status: "done" when the ticket is finished and the checks pass, "blocked" when something stops you, or "partial" when you stop part way
+- summary: what you did, in at most 1500 characters
+- files_changed: the paths you changed
+- tests_added: the tests you added
+- test_command: the command that runs the tests
+- test_result: "pass", "fail" or "not_run"
+- blocked_reason and open_questions: only when you stop
 ```
 
 `{seams}` comes from a section of the ticket whose heading contains "seam". The lead's note can add to it.
+
+The brief names the result's fields itself. With `--json-schema`, agy enforces the shape of `structured_output`, but the model never sees the schema: asked to match "the provided schema", it reported `partial` because none was given (docs/SPIKE.md P6b).
 
 `schema.json` (passed with `--json-schema`):
 
@@ -372,7 +381,8 @@ src/chargehand/
   errors.py     ChargehandError and subclasses with exit codes
   gitx.py       every git call, safe environment, plumbing helpers
   proc.py       process groups, line streaming, stall and hard timeouts, kill tree
-  sandbox.py    isolation modes: command prefix and environment; bwrap probe
+  sandbox.py    isolation modes: command prefix, bwrap probe, the worker's filtered session bus
+  confine.py    launcher run before bwrap as its own program: Landlock scopes, then exec
   tickets.py    ticket parsing, edges, cycles, derived states, frontier
   state.py      run.json model, atomic I/O, transition table, flock
   workspace.py  run clones: create, identity, push disable, fetch back, remove
@@ -413,12 +423,13 @@ Every git call goes through `gitx` with this environment:
 - `GIT_CONFIG_NOSYSTEM=1`
 - `-c core.hooksPath=/dev/null`, on every command that could run hooks (clone, checkout, commit, merge-related)
 - `-c gc.auto=0 -c maintenance.auto=false`, on every command run in the main repo, so Chargehand never starts gc or maintenance there
+- `PATH` with only its absolute entries, and git started by its absolute path from them. An empty or relative entry resolves against the working directory, which may be a run clone holding a `git` the worker wrote.
 
-Dispatch, under the state-root lock:
+Dispatch first chooses the sandbox mode, outside the lock (§6.5). A `bwrap` setting whose probe fails is an error, and nothing is made. Then, under the state-root lock:
 1. Check AC2.2's refusals. Then compute `k` (one more than the highest attempt recorded for the ticket) and the run id.
-2. Create the run directory and the marker, and write `run.json` in state `preparing`.
+2. Create the run directory and the marker, and write `run.json` in state `preparing`, with the sandbox mode chosen. The supervisor uses it for setup, the worker and the gates.
 3. If the integration branch doesn't exist, run `update-ref <int> <base-sha> ""`. The empty old value makes git create the ref only if it's missing, so this fails if something else created it first.
-4. `git clone --local --no-checkout --no-recurse-submodules <repo> <run>/ws`. Then, in the clone:
+4. `git clone --local --no-hardlinks --no-checkout --no-recurse-submodules <repo> <run>/ws`. Then, in the clone:
    - `git checkout -q --no-recurse-submodules -b <prefix>/<run-id> <int-head-sha>`
    - `git remote set-url --push origin DISABLED`
    - set `user.name` and `user.email` to the main repo's effective values, or to `Chargehand Worker` and `chargehand@localhost` if those are unset
@@ -467,7 +478,7 @@ Lost supervisors (AC3.7):
 
 agy's output (docs/SPIKE.md P2, P4, P6):
 - With `--output-format stream-json`, each stdout line is an event keyed by `event`: `{"event": "init", "init": {...}}`, `{"event": "step_update", "step_update": {...}}`, and last `{"event": "result", "result": {...}}`.
-- The `result` object, like the `json` envelope, has `conversation_id`, `status`, `response`, `duration_seconds`, `num_turns` and `usage`, plus `structured_output` and `json_schema` with `--json-schema`, and `error` and `finished_reason` on failures.
+- The `result` object, like the `json` envelope, has `conversation_id`, `status`, `response`, `duration_seconds`, `num_turns` and `usage`, plus `structured_output` and `json_schema` with `--json-schema`, and `error` and `finished_reason` on failures. `response` is the model's prose, not the structured result: the classifier reads `structured_output` only (docs/SPIKE.md P6b).
 - Statuses, according to agy's headless docs, are `SUCCESS`, `ERROR`, `CANCELED`, `INTERRUPTED`, `INVALID`, `WAITING` and `RUNNING`. Phase 0 saw `SUCCESS` and `ERROR`.
 - A quota failure exits 3 and also prints `AGY_ERROR: {...}` on stderr, with `"status": "RESOURCE_EXHAUSTED"` and `"error_code": 429`.
 
@@ -493,7 +504,7 @@ stdin is `/dev/null` (`devnull`), or the slave end of a fresh pseudo-terminal (`
 The worker's environment is built from scratch:
 - `HOME` (the real path; in bwrap it's a tmpfs with binds) and `USER` and `LOGNAME`
 - `TERM=dumb`, `NO_COLOR=1`, `GIT_TERMINAL_PROMPT=0`, `CHARGEHAND_RUN_ID=<run-id>`
-- `AGY_CLI_DISABLE_AUTO_UPDATE=true`: otherwise agy starts a self-updater that leaves the worker's process group and outlives the run (docs/SPIKE.md P1). The variable comes from agy's troubleshooting docs, and Phase 4 confirms it outside agy's 15-minute update debounce. The human updates agy with `agy update`.
+- `AGY_CLI_DISABLE_AUTO_UPDATE=true`: otherwise agy starts a self-updater that leaves the worker's process group and outlives the run (docs/SPIKE.md P1). The variable comes from agy's troubleshooting docs. With it set, `agy models` started no updater (P1b). The human updates agy with `agy update`.
 - each variable named in `[sandbox] env_allow` that's set
 - in `api_key` mode only, the variable named by `api_key_env`
 
@@ -503,33 +514,48 @@ The adapter resolves `agy` with `shutil.which`, then `os.path.realpath`. The san
 
 ### 6.5 Sandbox
 
-`scoped` mode: no prefix. The worker runs as the user, without `--dangerously-skip-permissions`, so `agy`'s own permission rules apply. Soft-denied actions surface as `permission_denied`. `doctor` prints the `permissions.allow` rules from docs/SPIKE.md that the human may add. Chargehand never edits `agy`'s settings. Verify and setup commands run unsandboxed in this mode, and `doctor` warns about it.
+`scoped` mode: no prefix. The worker runs as the user, without `--dangerously-skip-permissions`, so `agy`'s own permission rules apply. Soft-denied actions surface as `permission_denied`. Phase 0 found no rule to add: agy's print-mode defaults let a run edit files and commit (docs/SPIKE.md P4), and `doctor` says so. Chargehand never edits `agy`'s settings. Verify and setup commands run unsandboxed in this mode, and `doctor` warns about it.
 
 `bwrap` mode prefix, in this order (later binds cover earlier ones):
 
 ```text
-bwrap --die-with-parent --unshare-pid --new-session
+[python -I -m chargehand.confine]     when the kernel has Landlock scopes (ABI 6, Linux 6.12)
+bwrap --die-with-parent --unshare-pid --unshare-ipc --new-session
   --ro-bind / /
   --dev /dev --proc /proc --tmpfs /tmp
+  --tmpfs /run
+  --ro-bind <f> <f>            the file /etc/resolv.conf points to, when it's under /run
   --tmpfs $HOME
   --ro-bind <p> <p>            for each existing [sandbox] ro_paths entry, and the directory holding agy
   --bind <p> <p>               for each existing [sandbox] rw_paths entry
   --bind <agy_state_dir> <agy_state_dir>    (worker only; never for setup or verify)
   --ro-bind <run>/schema.json <run>/schema.json    (worker only, for --json-schema)
+  --bind <proxy socket> /run/user/<uid>/bus        (worker only, when there's a session bus)
   --bind <run>/ws <run>/ws     (or <run>/merged for verify_merged)
   --chdir <workdir>
 ```
 
 `schema.json` sits outside the clone, so it gets its own read-only bind. Without it, `--json-schema` would point into the hidden home.
 
+bwrap and xdg-dbus-proxy start on the host, so Chargehand finds them only in PATH's absolute entries, and starts them by absolute path. An empty or relative entry would resolve against the working directory, the run clone, where the worker could leave a `bwrap` that runs outside the sandbox.
+
 Paths that don't exist are skipped, and `doctor` lists them. When the main repo or the state root sits outside `$HOME`, the read-only bind of `/` exposes it read-only. That's acceptable: nothing there is secret, and nothing can write to it.
 
-**Known gap (docs/SPIKE.md P5b), closed in Phase 4.** `--ro-bind / /` also exposes `/run/user/<uid>`, and agy needs part of it.
-- agy signs in through the OS keyring over the session D-Bus. It finds the bus at `/run/user/<uid>/bus` even without `DBUS_SESSION_BUS_ADDRESS`, so hiding the directory breaks sign-in.
-- As written, a sandboxed worker can also reach `systemd --user` over that bus, which can start processes outside the sandbox. It can reach the SSH and gpg agent sockets and every other socket there too.
-- Phase 4 either exposes only what agy's sign-in needs and proves the rest unreachable, or records the accepted risk in an ADR.
+**What the sandbox hides (ADR 0003).** A read-only mount doesn't stop a process from connecting to a socket, so hiding paths isn't enough on its own.
+- `/run` holds the sockets of the system's services and the user's: the Docker daemon (root for members of the `docker` group), libvirt, the system bus, the session bus, and the SSH and gpg agents. bwrap mode hides all of it, except the file `/etc/resolv.conf` points to.
+- The session bus reaches `systemd --user` and Flatpak, which start processes outside the sandbox. But agy signs in through the OS keyring over that bus, and finds it at `/run/user/<uid>/bus` even without `DBUS_SESSION_BUS_ADDRESS` (docs/SPIKE.md P5b). So, for the worker only:
+  - Chargehand runs `xdg-dbus-proxy <address> <socket> --filter --talk=org.freedesktop.secrets` outside the sandbox, from just before the worker starts until it has exited. The proxy's socket is in a private directory under `/tmp`, because a socket's path must fit in 108 bytes.
+  - The worker's sandbox binds that socket at `/run/user/<uid>/bus`. The worker can talk to the Secret Service and to nothing else on the bus.
+  - The session bus is `DBUS_SESSION_BUS_ADDRESS`, or else the socket `bus` in `XDG_RUNTIME_DIR` or `/run/user/<uid>`. With none, the worker gets no bus.
+  - Setup, verify, extra and `verify_merged` never get a bus.
+- Abstract unix sockets belong to the network namespace, which the worker shares because agy needs the network, so no mount hides them. The X server listens on one, and with `xhost +si:localuser` it lets any process of the user type into the user's windows. When the kernel has Landlock scopes, `python -I -m chargehand.confine` restricts itself, then execs bwrap. No process in the sandbox can then connect to an abstract socket, or send a signal, outside it. Without them, `doctor` warns that the gap is open.
+- Accepted in ADR 0003:
+  - the worker can read and change every item in the user's unlocked keyring, not only agy's;
+  - it can reach services on localhost over TCP;
+  - sockets outside `/run`, `/tmp` and `$HOME` stay reachable;
+  - without Landlock scopes, abstract sockets stay reachable too.
 
-Probe: run `true` and then `sh -c 'test ! -e "$HOME/.ssh" && touch <ws-or-tmp>/probe'` under the prefix. Both must succeed.
+Probe: bwrap must be installed, and xdg-dbus-proxy too when there's a session bus. Then `true`, and `sh -c 'test ! -e "$HOME/.ssh" && touch <tmp>/probe'` (plus `test -S /run/user/<uid>/bus` when there's a bus), run under the worker's prefix with its bus. Both must succeed, and `<tmp>/probe` must then exist outside the sandbox.
 
 The worker, the `[setup] commands`, the `verify` and `extra` gates, and `verify_merged` all run inside the sandbox. Only gitleaks and git plumbing run outside it, because they read and never execute repository code.
 
@@ -575,7 +601,7 @@ All gates compare `<base_sha>..<head>` of the clone, where `<head>` is the commi
 5. If `verify_merged` is set and `[verify] commands` isn't empty, without the lock (each verify command may run for `[verify] timeout`, and a supervisor waits at most 10 minutes for the lock):
    - `update-ref refs/chargehand/verify/<run-id> <new> <old value, or "">`, which also replaces a ref that an interrupted accept left;
    - clone into `<run>/merged` (after removing one that an interrupted accept left), then `checkout --detach <new>`;
-   - run setup, then verify, in the sandbox, each with `[verify] timeout`;
+   - run setup, then verify, each with `[verify] timeout`, in the sandbox: bwrap when the run's gates ran in it (an error, before anything runs, if bwrap's probe fails now), and otherwise the mode the config chooses now;
    - delete the ref and the directory in a `finally`.
    On failure, take the lock and, if the run is still in `review`, set `changes_requested` with the output tail as feedback. Then exit 4.
 6. Take the lock again and check AC5.2 again, because the run may have changed while step 5 ran. Then `update-ref refs/heads/<int> <new> <old>`. If the compare-and-swap fails because the branch moved, recompute from step 2 once; if it fails again, error.
@@ -592,7 +618,7 @@ Attempt counting: the ticket's runs in any final state except `quota`, `auth`, `
 ## 7. Security and compliance rules
 - Workers run only the unmodified `agy` binary (ADR 0001). Chargehand never opens files in the agy state directory. It only bind-mounts that directory in place.
 - One login per machine user. No feature, setting or doc may switch or rotate accounts.
-- The worker environment is rebuilt from scratch (§6.4). Sandbox mode hides `$HOME` (§6.5).
+- The worker environment is rebuilt from scratch (§6.4). bwrap mode hides `$HOME`, `/tmp` and `/run`, gives the worker a session bus that reaches only the Secret Service, and scopes abstract sockets with Landlock where the kernel can (§6.5, ADR 0003).
 - Repository code from a worker (setup, verify, extra, merged verify) runs only inside the sandbox in `bwrap` mode.
 - No push code path exists. Clones have push URL `DISABLED`.
 - Logs and gate evidence never contain secrets: gitleaks runs with `--redact`, and Chargehand doesn't print environment variables.
@@ -603,7 +629,7 @@ Attempt counting: the ticket's runs in any final state except `quota`, `auth`, `
 ### 8.1 Stack (versions checked Dec 2, 2026)
 - Python 3.12 or later, standard library only at runtime. The package uses `tomllib`, `selectors`, `pty`, `fcntl`, `subprocess` and `json`.
 - Dev: pytest 9.2, ruff 0.17. The project is managed with uv (0.11 or later), with a hatchling build backend.
-- External tools, not bundled: `agy`, `git` 2.38 or later, `bwrap`, `gitleaks` 8.16 or later (8.19 and later use the `git` subcommand; Ubuntu 24.04's package is 8.16).
+- External tools, not bundled: `agy`, `git` 2.38 or later, `bwrap`, `xdg-dbus-proxy` (bwrap mode with a session bus), `gitleaks` 8.16 or later (8.19 and later use the `git` subcommand; Ubuntu 24.04's package is 8.16).
 - CI: GitHub Actions with `actions/checkout@v7` and `astral-sh/setup-uv@v7`. `setup-uv` has newer releases (v10.4.1), but none with a `v10` major tag, so `@v7` stays.
 
 ### 8.2 Layout
@@ -708,6 +734,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y bubblewrap || true
+          sudo apt-get install -y xdg-dbus-proxy dbus-daemon || true
           sudo apt-get install -y gitleaks || true
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - run: uv sync --locked
@@ -766,7 +793,11 @@ The plugin lives in `plugin/`, and the repo root has a marketplace file pointing
 - `plugin/.claude-plugin/plugin.json`: the manifest.
 - `plugin/skills/chargehand/SKILL.md`: the lead's procedure (`/chargehand <feature>`).
 - `plugin/agents/chargehand-reviewer.md`: a fresh-context reviewer. Its two-axis rubric (spec, then standards) is adapted from Matt Pocock's `/code-review` (MIT), with credit in the README.
-- `plugin/hooks/hooks.json` and `plugin/hooks/guard.py`: a PreToolUse guard on `Bash`, `Edit` and `Write` (AC9.1). It fails closed: if the hook input doesn't parse, the call is blocked.
+- `plugin/hooks/hooks.json` and `plugin/hooks/guard.py`: a PreToolUse guard on `Bash`, `Edit`, `Write` and `NotebookEdit` (AC9.1).
+  - hooks.json runs it in exec form, `python3` with the script as its argument, so it doesn't depend on the script's file mode surviving the install.
+  - It fails closed: input that isn't a JSON object with the expected fields blocks the call, and so does an error in the guard itself, since a crash would exit 1, which Claude Code treats as allow. `"onFailure": "block"` (Claude Code 2.1.295 or later) also blocks the call when the guard can't start or times out.
+  - It finds `agy` at the start of any simple command, after variable assignments, behind wrappers such as `env`, `nohup`, `command`, `exec`, `timeout` and `xargs`, and inside `sh -c` and `eval`. A command it can't split into words, such as one with a heredoc's apostrophe, falls back to a pattern match.
+  - It guards against mistakes, not against someone set on getting around it.
 
 `claude plugin validate ./plugin` and `claude plugin validate .` (the marketplace root) are the authoritative checks. Run them in Phase 4's verification. The unit test in AC9.2 only covers what can run in CI without Claude Code.
 
@@ -787,6 +818,7 @@ The plugin lives in `plugin/`, and the repo root has a marketplace file pointing
 - `calc.py` with `add`;
 - `tests/test_calc.py`;
 - `chargehand.toml` with `verify.commands = ["python -m pytest -q"]`, `sandbox.mode = "scoped"` and `gitleaks = "optional"`;
+- `.gitignore` with `__pycache__/` and `.pytest_cache/`, as a real Python project has. A real worker runs the tests, and their caches would otherwise fail the commits gate as uncommitted files (§12.2);
 - tickets in `.scratch/calc/issues/`: `01-add-sub.md`; `02-add-mul.md`, blocked by 01; `03-add-div.md`, blocked by 01, which must raise `ZeroDivisionError` on zero.
 
 The test copies the toy repo, then points `[worker] binary` at the fake and adds the `FAKE_AGY_*` names to `env_allow` (§9.2). The fake plan appends one function and one test per ticket. Tickets 02 and 03 both append to the end of `calc.py`.

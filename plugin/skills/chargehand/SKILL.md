@@ -21,7 +21,7 @@ Repeat until `chargehand frontier --feature $ARGUMENTS --json` is empty, and `ch
    - slots full: go to step 2.
 2. **Wait.** Run `chargehand wait --any --timeout 9m` with the Bash tool's timeout set to 600000. Exit 3 means nothing finished yet, so wait again. Don't read files or reason between waits: waiting costs nothing, reading does.
 3. **Handle each finished run** by its state:
-   - **`review`:** start the `chargehand-reviewer` agent with the run id, and save its full output to `/tmp/chargehand-notes/<run>.review.md`.
+   - **`review`:** start the plugin's reviewer agent, `chargehand:chargehand-reviewer`, with the run id, and save its full output to `/tmp/chargehand-notes/<run>.review.md`.
      - `VERDICT: approve`: run `chargehand review <run> --verdict approve --notes-file <that file>`, then `chargehand accept <run>`. Exit 5 (conflict) is fine: Chargehand already wrote feedback, and the ticket returns to the frontier.
      - `VERDICT: changes`: run `chargehand review <run> --verdict changes --notes-file <that file>`. Save the agent's "FEEDBACK FOR THE WORKER" lines to `/tmp/chargehand-notes/<run>.feedback.md`, then run `chargehand reject <run> --feedback-file <that file>`.
    - **`failed`:** Chargehand has already written feedback for the next attempt. Act on the reason:

@@ -40,7 +40,14 @@ These seams are agreed. Don't ask for confirmation.
 - Don't run code review or open pull requests. The lead reviews your work.
 
 ## Final answer
-Reply with JSON that matches the provided schema.
+Your final answer is collected as structured output, with exactly these fields:
+- status: "done" when the ticket is finished and the checks pass, "blocked" when something stops you, or "partial" when you stop part way
+- summary: what you did, in at most 1500 characters
+- files_changed: the paths you changed
+- tests_added: the tests you added
+- test_command: the command that runs the tests
+- test_result: "pass", "fail" or "not_run"
+- blocked_reason and open_questions: only when you stop
 """  # noqa: E501 (the template is SPEC §4.7's text, verbatim)
 
 SCHEMA = {

@@ -5,6 +5,7 @@ Everything here works under `tmp_path`, with the git config that the autouse
 """
 
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -26,6 +27,19 @@ TOYREPO = Path(__file__).resolve().parent / "fixtures" / "toyrepo"
 FAKE_AGY = Path(__file__).resolve().parent / "fake_agy.py"
 # The only way these reach the fake through the scrubbed worker environment (SPEC §9.2).
 FAKE_ENV = ("FAKE_AGY_SCENARIO", "FAKE_AGY_PLAN", "FAKE_AGY_SECONDS", "FAKE_AGY_LOG_DIR")
+
+
+@functools.cache
+def bwrap_works() -> bool:
+    """True when bubblewrap is installed and can make a sandbox here (marker `bwrap`)."""
+    if shutil.which("bwrap") is None:
+        return False
+    argv = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-pid"]
+    result = subprocess.run([*argv, "true"], capture_output=True, timeout=30, check=False)
+    return result.returncode == 0
+
+
+NO_BWRAP = "bubblewrap isn't installed, or can't make a sandbox here"
 
 
 def fake_worker() -> dict[str, dict[str, object]]:

@@ -1,6 +1,7 @@
 """dispatch: its run, its refusals, and the user's checkout (SPEC §6.2, AC2.1 to AC2.3)."""
 
 import json
+import os
 import re
 
 import pytest
@@ -59,7 +60,8 @@ def test_ac2_1_dispatch_creates_run(toy, capsys, parked):
     assert (run.base_sha, run.branch) == (main, "crew/calc-01-a1")
     assert run.integration_branch == "crew/integration/calc"
     assert run.run_ref == "refs/chargehand/runs/calc-01-a1"
-    assert (run.auth, run.model, run.sandbox, run.worker_pgid) == ("account", "", None, None)
+    # dispatch records the sandbox mode it chose (AC7.3); the toy repo sets scoped.
+    assert (run.auth, run.model, run.sandbox, run.worker_pgid) == ("account", "", "scoped", None)
     assert run.supervisor_pid == parked[0]  # started, and recorded before the lock was released
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", run.created_at)
 
@@ -259,11 +261,20 @@ def test_dispatch_reports_a_failed_write_in_one_line(toy, capsys, monkeypatch):
     assert dispatch(capsys, toy, "calc/01") == "calc-01-a1"
 
 
-def test_dispatch_refuses_bwrap_until_phase_4(toy, capsys):
+def test_dispatch_refuses_a_bwrap_whose_probe_fails(toy, capsys, tmp_path, monkeypatch):
+    # Phase 4 replaced Phase 2's blanket refusal: bwrap runs, but never without its sandbox.
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "bwrap").write_text("#!/bin/sh\necho 'no user namespaces' >&2\nexit 1\n")
+    (broken / "bwrap").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{broken}{os.pathsep}{os.environ['PATH']}")
     set_config(toy, sandbox={"mode": "bwrap"})
     code, out, err = run_cli(capsys, "--repo", toy, "dispatch", "calc/01")
     assert (code, out) == (1, "")
-    assert err.startswith('chargehand: [sandbox] mode = "bwrap" arrives in Phase 4')
+    assert err.startswith(
+        'chargehand: [sandbox] mode = "bwrap", but its probe failed: `true` exited 1'
+    )
+    assert "no user namespaces" in err
     assert not Repo.discover(toy).runs_dir.exists()
 
 

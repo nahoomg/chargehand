@@ -22,6 +22,8 @@ USAGE = {
     "cache_read_tokens": 0,
     "total_tokens": 1234,
 }
+VERSION = "1.5.17"
+DOCTOR_PROMPT = "Reply with the single word ok"  # `chargehand doctor --live` sends it
 QUOTA_ERROR = (
     "Individual quota reached. Please upgrade your subscription to increase your limits. "
     "Resets in 1h0m0s."
@@ -58,7 +60,11 @@ def main() -> int:
     parser.add_argument("--model")
     parser.add_argument("--effort")
     parser.add_argument("--dangerously-skip-permissions", action="store_true")
+    parser.add_argument("--version", action="store_true")
     args, _ = parser.parse_known_args()
+    if args.version:
+        print(VERSION)
+        return 0
     scenario = os.environ.get("FAKE_AGY_SCENARIO", "ok")
     if scenario not in SCENARIOS:
         print(f"fake agy: unknown scenario {scenario!r}", file=sys.stderr)
@@ -67,7 +73,11 @@ def main() -> int:
         brief, via = json.loads(sys.stdin.readline())["message"]["content"], "stream"
     else:
         brief, via = args.prompt or "", "argv"
-    return Fake(args, scenario, brief, via).run()
+    fake = Fake(args, scenario, brief, via)
+    if brief == DOCTOR_PROMPT and scenario == "ok":
+        fake.finish({**fake.result("SUCCESS"), "response": "ok\n"})
+        return 0
+    return fake.run()
 
 
 class Fake:
@@ -88,6 +98,8 @@ class Fake:
             "sid": os.getsid(0),
             "scenario": scenario,
             "ticket": self.ticket,
+            # Whether a session bus is where agy looks for one (SPEC §6.5).
+            "bus": Path(f"/run/user/{os.getuid()}/bus").is_socket(),
         }
         self.log()
 

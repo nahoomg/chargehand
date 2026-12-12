@@ -1,0 +1,340 @@
+"""`chargehand doctor`: check the setup before a feature runs (SPEC §4.1, AC8.4).
+
+Each check is `ok`, `warn` or `error`. The CLI prints them, with the sandbox mode chosen,
+and exits 1 when any is an error. `--live` adds one tiny real agy prompt, in the sandbox
+the workers would get.
+"""
+
+import collections
+import json
+import re
+import shutil
+import sys
+import tempfile
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from chargehand import adapter, config, confine, gates, gitx, proc, sandbox, tickets
+from chargehand.config import Config
+from chargehand.errors import ChargehandError, StoppedError
+from chargehand.paths import Repo
+
+GIT_MIN = (2, 38)
+PYTHON_MIN = (3, 12)
+AGY_MIN = (1, 5, 17)  # docs/SPIKE.md
+TOOL_TIMEOUT = 30  # seconds for each version command
+LIVE_TIMEOUT = 180  # seconds for the live prompt
+LIVE_PROMPT = "Reply with the single word ok"
+TDD_SKILL = Path(".agents/skills/tdd/SKILL.md")
+OUTPUT_LINES = 400  # lines of a command's output kept
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    level: str  # ok, warn or error
+    detail: str
+
+
+@dataclass(frozen=True)
+class Report:
+    checks: tuple[Check, ...]
+    sandbox: str | None  # the mode commands would run in; None when it can't be chosen
+
+    @property
+    def errors(self) -> int:
+        return sum(check.level == "error" for check in self.checks)
+
+
+def run(repo: Repo, live: bool = False) -> Report:
+    """Every check of SPEC §4.1, and with `live`, a real prompt.
+
+    A stop signal (SIGTERM, SIGHUP or SIGINT) kills the command running then, agy's group
+    included, and raises StoppedError (proc.stop_on_signals).
+    """
+    with proc.stop_on_signals() as stop:
+        return _run(repo, live, stop)
+
+
+def _run(repo: Repo, live: bool, stop: proc.Stop) -> Report:
+    checks = [_git(repo), _python()]
+    try:
+        cfg = config.load(repo.root)
+    except ChargehandError as e:
+        return Report((*checks, Check("config", "error", str(e))), None)
+    if cfg.verify.commands:
+        checks.append(
+            Check("config", "ok", f"{_count(len(cfg.verify.commands), 'verify command')}")
+        )
+    else:
+        checks.append(
+            Check("config", "warn", "[verify] commands is empty, so the verify gate skips")
+        )
+    checks.append(_agy(cfg, stop))
+    found, mode = _sandbox(cfg)
+    checks += found
+    checks += [_gitleaks(cfg, stop), _tickets(repo, cfg), _integration(repo, cfg)]
+    checks.append(_tdd_skill(repo))
+    if live and mode is not None:
+        checks.append(_live(cfg, mode, stop))
+    return Report(tuple(checks), mode)
+
+
+def _version(text: str) -> tuple[int, ...] | None:
+    match = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", text)
+    return tuple(int(part) for part in match.groups() if part is not None) if match else None
+
+
+def _shown(version: tuple[int, ...]) -> str:
+    return ".".join(map(str, version))
+
+
+def _count(n: int, thing: str) -> str:
+    return f"{n} {thing}" if n == 1 else f"{n} {thing}s"
+
+
+def _git(repo: Repo) -> Check:
+    try:
+        version = _version(gitx.version(repo.root))
+    except ChargehandError as e:
+        return Check("git", "error", str(e))
+    if version is None or version < GIT_MIN:
+        return Check("git", "error", f"git {_shown(version or (0,))} is older than 2.38")
+    return Check("git", "ok", f"git {_shown(version)}")
+
+
+def _python() -> Check:
+    version = sys.version_info[:3]
+    level = "ok" if version >= PYTHON_MIN else "error"
+    return Check(
+        "python",
+        level,
+        f"Python {_shown(version)}" + ("" if level == "ok" else ", older than 3.12"),
+    )
+
+
+@dataclass(frozen=True)
+class _Output:
+    finished: proc.Finished
+    stdout: list[str]
+    stderr: list[str]
+
+
+def _capture(
+    argv: Sequence[str], cwd: Path, env: Mapping[str, str], timeout: float, stop: proc.Stop
+) -> _Output:
+    """Run `argv` in its own process group with a timeout, keeping its output. A stop
+    signal kills the group, and then StoppedError is raised.
+    """
+    out: collections.deque[str] = collections.deque(maxlen=OUTPUT_LINES)
+    err: collections.deque[str] = collections.deque(maxlen=OUTPUT_LINES)
+    finished = proc.run_streaming(
+        argv,
+        cwd=cwd,
+        env=env,
+        on_stdout=out.append,
+        on_stderr=err.append,
+        hard_timeout=timeout,
+        canceled=stop,
+    )
+    stop.check()
+    return _Output(finished, list(out), list(err))
+
+
+def _agy(cfg: Config, stop: proc.Stop) -> Check:
+    """The worker binary is there and new enough. `--version` sends no prompt."""
+    try:
+        prefix, _ = adapter.resolve_binary(cfg.worker.binary)
+    except ChargehandError as e:
+        return Check("agy", "error", str(e))
+    with tempfile.TemporaryDirectory(prefix="chargehand-doctor-") as tmp:
+        try:
+            done = _capture(
+                [*prefix, "--version"],
+                Path(tmp),
+                adapter.worker_env(cfg, "doctor"),
+                TOOL_TIMEOUT,
+                stop,
+            )
+        except StoppedError:
+            raise
+        except ChargehandError as e:
+            return Check("agy", "error", str(e))
+    version = _version(" ".join(done.stdout + done.stderr))
+    if done.finished.killed or done.finished.returncode != 0 or version is None:
+        said = " ".join((done.stderr or done.stdout)[-1:])
+        return Check("agy", "error", f"`{prefix[0]} --version` failed: {said or 'no output'}")
+    if version < AGY_MIN:
+        return Check("agy", "error", f"agy {_shown(version)} is older than {_shown(AGY_MIN)}")
+    return Check("agy", "ok", f"agy {_shown(version)} at {prefix[0]}")
+
+
+def _sandbox(cfg: Config) -> tuple[list[Check], str | None]:
+    """The mode chosen (AC7.3), and what it leaves open (SPEC §6.5, ADR 0003)."""
+    try:
+        choice = sandbox.choose(cfg.sandbox)
+    except ChargehandError as e:
+        return [Check("sandbox", "error", str(e))], None
+    if choice.mode == "scoped":
+        detail = (
+            f"scoped ({choice.detail}): setup and verify commands run unsandboxed, and agy's "
+            "own permission rules apply to the worker. Its defaults let a run edit files and "
+            "commit (docs/SPIKE.md P4)"
+        )
+        return [Check("sandbox", "warn", detail)], choice.mode
+    found = [Check("sandbox", "ok", f"bwrap ({choice.detail})")]
+    if absent := sandbox.missing(cfg.sandbox):
+        found.append(
+            Check(
+                "sandbox paths",
+                "warn",
+                f"skipped, since they don't exist: {', '.join(map(str, absent))}",
+            )
+        )
+    if confine.available():
+        found.append(Check("landlock", "ok", "abstract unix sockets and signals are scoped"))
+    else:
+        found.append(
+            Check(
+                "landlock",
+                "warn",
+                "abstract unix sockets, such as the X server's, stay reachable from the "
+                "sandbox: Landlock scopes need Linux 6.12 (ADR 0003)",
+            )
+        )
+    if sandbox.session_bus() is not None:
+        found.append(
+            Check(
+                "session bus",
+                "ok",
+                "the worker reaches only the Secret Service, so it can read the unlocked "
+                "keyring's items (ADR 0003)",
+            )
+        )
+    return found, choice.mode
+
+
+def _gitleaks(cfg: Config, stop: proc.Stop) -> Check:
+    """gitleaks 8.16 or later when the secrets gate requires it (AC4.4)."""
+    setting = f'[gates] gitleaks = "{cfg.gates.gitleaks}"'
+    binary = shutil.which("gitleaks")
+    if binary is None:
+        level = "error" if cfg.gates.gitleaks == "required" else "warn"
+        return Check("gitleaks", level, f"not installed; {setting}")
+    with tempfile.TemporaryDirectory(prefix="chargehand-doctor-") as tmp:
+        try:
+            done = _capture([binary, "version"], Path(tmp), gitx.tool_env(), TOOL_TIMEOUT, stop)
+        except StoppedError:
+            raise
+        except ChargehandError as e:
+            return Check("gitleaks", "error", str(e))
+    version = _version(" ".join(done.stdout)) if done.finished.returncode == 0 else None
+    if version is None:
+        return Check(
+            "gitleaks", "warn", "installed, but its version doesn't say; the gate uses `detect`"
+        )
+    if version < gates.GITLEAKS_MIN:
+        level = "error" if cfg.gates.gitleaks == "required" else "warn"
+        return Check("gitleaks", level, f"gitleaks {_shown(version)} is older than 8.16; {setting}")
+    return Check("gitleaks", "ok", f"gitleaks {_shown(version)}")
+
+
+def _tickets(repo: Repo, cfg: Config) -> Check:
+    try:
+        board = tickets.load(repo.root / cfg.tickets.root)
+    except ChargehandError as e:
+        return Check("tickets", "error", str(e))
+    problems = [
+        *board.warnings,
+        *(f"dependency cycle: {' -> '.join((*c, c[0]))}" for c in board.cycles),
+    ]
+    if problems:
+        return Check("tickets", "warn", "; ".join(problems))
+    features = len({ticket.feature for ticket in board.tickets})
+    if not board.tickets:
+        return Check("tickets", "warn", f"no tickets under {cfg.tickets.root}/<feature>/issues/")
+    return Check(
+        "tickets", "ok", f"{_count(len(board.tickets), 'ticket')} in {_count(features, 'feature')}"
+    )
+
+
+def _integration(repo: Repo, cfg: Config) -> Check:
+    prefix = f"refs/heads/{cfg.integration.branch_prefix}/integration/"
+    checked = {
+        ref: where
+        for ref, where in gitx.checked_out_branches(repo.root).items()
+        if ref.startswith(prefix)
+    }
+    if checked:
+        listed = ", ".join(
+            f"{ref.removeprefix('refs/heads/')} in {where}" for ref, where in checked.items()
+        )
+        return Check(
+            "integration", "error", f"checked out, so dispatch and accept refuse: {listed}"
+        )
+    return Check("integration", "ok", "no integration branch is checked out")
+
+
+def _tdd_skill(repo: Repo) -> Check:
+    if (repo.root / TDD_SKILL).is_file():
+        return Check("tdd skill", "ok", str(TDD_SKILL))
+    return Check(
+        "tdd skill",
+        "warn",
+        f"{TDD_SKILL} is missing; the brief tells workers to follow it when it's there",
+    )
+
+
+def _live(cfg: Config, mode: str, stop: proc.Stop) -> Check:
+    """One real prompt in the worker's sandbox, with its bus. It spends a little quota."""
+    try:
+        prefix, binary_dirs = adapter.resolve_binary(cfg.worker.binary)
+    except ChargehandError as e:
+        return Check("live", "error", str(e))
+    argv = [*prefix, "-p", LIVE_PROMPT, "--output-format", "json", "--print-timeout", "2m"]
+    address = sandbox.session_bus() if mode == "bwrap" else None
+    with tempfile.TemporaryDirectory(prefix="chargehand-doctor-") as tmp:
+        workdir = Path(tmp)
+        try:
+            with sandbox.worker_bus(address) as bus:
+                worker = sandbox.Worker(binary_dirs=binary_dirs, bus=bus)
+                command = sandbox.wrap(mode, cfg.sandbox, argv, workdir, worker)
+                env = adapter.worker_env(cfg, "doctor")
+                done = _capture(command, workdir, env, LIVE_TIMEOUT, stop)
+        except StoppedError:
+            raise
+        except ChargehandError as e:
+            return Check("live", "error", str(e))
+    try:
+        envelope = json.loads("\n".join(done.stdout))
+    except ValueError:
+        envelope = None
+    if not isinstance(envelope, dict):
+        envelope = {}
+    response = str(envelope.get("response") or "")
+    if (
+        done.finished.returncode == 0
+        and envelope.get("status") == "SUCCESS"
+        and "ok" in response.lower()
+    ):
+        tokens = (envelope.get("usage") or {}).get("total_tokens")
+        return Check(
+            "live", "ok", f"agy answered {response.strip()!r} in {mode} mode ({tokens} tokens)"
+        )
+    said = f"{envelope.get('error') or ''}\n" + "\n".join(done.stderr)
+    for kind, patterns in (
+        ("auth", cfg.worker.auth_patterns),
+        ("quota", cfg.worker.quota_patterns),
+    ):
+        if any(re.search(pattern, said) for pattern in patterns):
+            return Check("live", "error", f"{kind}: {_last_line(said)}")
+    status = envelope.get("status") or f"exit {done.finished.returncode}"
+    return Check(
+        "live", "error", f"agy didn't answer ok ({status}): {_last_line(said) or 'no output'}"
+    )
+
+
+def _last_line(text: str) -> str:
+    lines = [line for line in text.splitlines() if line.strip()]
+    return lines[-1] if lines else ""
