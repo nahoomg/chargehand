@@ -73,7 +73,8 @@ bash scripts/demo.sh
   - the worker can read anything in your unlocked keyring, such as a GitHub token gh keeps there;
   - it can reach services on localhost;
   - sockets outside `/run`, `/tmp` and your home directory stay reachable;
-  - on kernels before 6.12, so do abstract sockets.
+  - on kernels before 6.12, so do abstract sockets;
+  - the worker can write the paths in `rw_paths` (the cargo and uv caches by default) and agy's state directory, which tools outside the sandbox use later. Set `rw_paths = []` to keep the caches out of its reach.
 - **Watchdog.** A run that prints nothing for `stall_timeout`, or reaches `hard_timeout`, loses its whole process group.
 - **Gates.** Chargehand runs the gates itself and trusts nothing the worker says about its own tests.
 - **Review.** Nothing merges without passing gates and an `approve` verdict from the reviewer agent, which reads the diff in a fresh context.

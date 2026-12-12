@@ -30,6 +30,9 @@ agy still has to sign in. It reads its login from the OS keyring through the Sec
   - The worker reaches services on localhost over TCP, since it shares the network.
   - Sockets outside `/run`, `/tmp` and `$HOME` stay reachable.
   - Without Landlock scopes (kernels before 6.12, including CI's), abstract sockets stay reachable too. `doctor` warns about it.
+  - **Paths the worker writes, which the host uses later.** These are `[sandbox] rw_paths` (by default the cargo registry and git checkouts, and uv's cache) and agy's state directory. The user's cargo builds compile those crate sources, `build.rs` included. uv installs the cached wheels. The user's interactive agy, and scoped-mode workers, read agy's settings and state. A poisoned entry can run code on the host later.
+    - Setting `rw_paths = []` closes the cache half, at the cost of downloads inside every sandbox.
+    - A follow-up tests agy with its state directory bound read-only, and whether the `rw_paths` defaults should be empty (decided 2026-12-12).
 - **Tools that live under /run disappear,** such as NixOS's `/run/current-system`. v0.1 doesn't support those systems.
 - **Cost of copying:** a dispatch on a large repository takes longer and uses more disk.
 - **New dependency:** bwrap mode on a desktop needs xdg-dbus-proxy, which Flatpak also uses. sd-bus clients such as `busctl` can't connect through version 0.1.5 ("Invalid message header read"), but GDBus and clients that wait for each authentication reply, as godbus does, can. The live checks confirm that agy signs in through it.
