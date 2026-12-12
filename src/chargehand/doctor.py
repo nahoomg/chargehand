@@ -17,7 +17,7 @@ from pathlib import Path
 
 from chargehand import adapter, config, confine, gates, gitx, proc, sandbox, tickets
 from chargehand.config import Config
-from chargehand.errors import ChargehandError
+from chargehand.errors import ChargehandError, StoppedError
 from chargehand.paths import Repo
 
 GIT_MIN = (2, 38)
@@ -48,7 +48,16 @@ class Report:
 
 
 def run(repo: Repo, live: bool = False) -> Report:
-    """Every check of SPEC §4.1, and with `live`, a real prompt."""
+    """Every check of SPEC §4.1, and with `live`, a real prompt.
+
+    A stop signal (SIGTERM, SIGHUP or SIGINT) kills the command running then, agy's group
+    included, and raises StoppedError (proc.stop_on_signals).
+    """
+    with proc.stop_on_signals() as stop:
+        return _run(repo, live, stop)
+
+
+def _run(repo: Repo, live: bool, stop: proc.Stop) -> Report:
     checks = [_git(repo), _python()]
     try:
         cfg = config.load(repo.root)
@@ -62,12 +71,13 @@ def run(repo: Repo, live: bool = False) -> Report:
         checks.append(
             Check("config", "warn", "[verify] commands is empty, so the verify gate skips")
         )
-    checks.append(_agy(cfg))
+    checks.append(_agy(cfg, stop))
     found, mode = _sandbox(cfg)
     checks += found
-    checks += [_gitleaks(cfg), _tickets(repo, cfg), _integration(repo, cfg), _tdd_skill(repo)]
+    checks += [_gitleaks(cfg, stop), _tickets(repo, cfg), _integration(repo, cfg)]
+    checks.append(_tdd_skill(repo))
     if live and mode is not None:
-        checks.append(_live(cfg, mode))
+        checks.append(_live(cfg, mode, stop))
     return Report(tuple(checks), mode)
 
 
@@ -111,17 +121,28 @@ class _Output:
     stderr: list[str]
 
 
-def _capture(argv: Sequence[str], cwd: Path, env: Mapping[str, str], timeout: float) -> _Output:
-    """Run `argv` in its own process group with a timeout, keeping its output."""
+def _capture(
+    argv: Sequence[str], cwd: Path, env: Mapping[str, str], timeout: float, stop: proc.Stop
+) -> _Output:
+    """Run `argv` in its own process group with a timeout, keeping its output. A stop
+    signal kills the group, and then StoppedError is raised.
+    """
     out: collections.deque[str] = collections.deque(maxlen=OUTPUT_LINES)
     err: collections.deque[str] = collections.deque(maxlen=OUTPUT_LINES)
     finished = proc.run_streaming(
-        argv, cwd=cwd, env=env, on_stdout=out.append, on_stderr=err.append, hard_timeout=timeout
+        argv,
+        cwd=cwd,
+        env=env,
+        on_stdout=out.append,
+        on_stderr=err.append,
+        hard_timeout=timeout,
+        canceled=stop,
     )
+    stop.check()
     return _Output(finished, list(out), list(err))
 
 
-def _agy(cfg: Config) -> Check:
+def _agy(cfg: Config, stop: proc.Stop) -> Check:
     """The worker binary is there and new enough. `--version` sends no prompt."""
     try:
         prefix, _ = adapter.resolve_binary(cfg.worker.binary)
@@ -130,8 +151,14 @@ def _agy(cfg: Config) -> Check:
     with tempfile.TemporaryDirectory(prefix="chargehand-doctor-") as tmp:
         try:
             done = _capture(
-                [*prefix, "--version"], Path(tmp), adapter.worker_env(cfg, "doctor"), TOOL_TIMEOUT
+                [*prefix, "--version"],
+                Path(tmp),
+                adapter.worker_env(cfg, "doctor"),
+                TOOL_TIMEOUT,
+                stop,
             )
+        except StoppedError:
+            raise
         except ChargehandError as e:
             return Check("agy", "error", str(e))
     version = _version(" ".join(done.stdout + done.stderr))
@@ -188,7 +215,7 @@ def _sandbox(cfg: Config) -> tuple[list[Check], str | None]:
     return found, choice.mode
 
 
-def _gitleaks(cfg: Config) -> Check:
+def _gitleaks(cfg: Config, stop: proc.Stop) -> Check:
     """gitleaks 8.16 or later when the secrets gate requires it (AC4.4)."""
     setting = f'[gates] gitleaks = "{cfg.gates.gitleaks}"'
     binary = shutil.which("gitleaks")
@@ -197,7 +224,9 @@ def _gitleaks(cfg: Config) -> Check:
         return Check("gitleaks", level, f"not installed; {setting}")
     with tempfile.TemporaryDirectory(prefix="chargehand-doctor-") as tmp:
         try:
-            done = _capture([binary, "version"], Path(tmp), gitx.tool_env(), TOOL_TIMEOUT)
+            done = _capture([binary, "version"], Path(tmp), gitx.tool_env(), TOOL_TIMEOUT, stop)
+        except StoppedError:
+            raise
         except ChargehandError as e:
             return Check("gitleaks", "error", str(e))
     version = _version(" ".join(done.stdout)) if done.finished.returncode == 0 else None
@@ -257,7 +286,7 @@ def _tdd_skill(repo: Repo) -> Check:
     )
 
 
-def _live(cfg: Config, mode: str) -> Check:
+def _live(cfg: Config, mode: str, stop: proc.Stop) -> Check:
     """One real prompt in the worker's sandbox, with its bus. It spends a little quota."""
     try:
         prefix, binary_dirs = adapter.resolve_binary(cfg.worker.binary)
@@ -271,7 +300,10 @@ def _live(cfg: Config, mode: str) -> Check:
             with sandbox.worker_bus(address) as bus:
                 worker = sandbox.Worker(binary_dirs=binary_dirs, bus=bus)
                 command = sandbox.wrap(mode, cfg.sandbox, argv, workdir, worker)
-                done = _capture(command, workdir, adapter.worker_env(cfg, "doctor"), LIVE_TIMEOUT)
+                env = adapter.worker_env(cfg, "doctor")
+                done = _capture(command, workdir, env, LIVE_TIMEOUT, stop)
+        except StoppedError:
+            raise
         except ChargehandError as e:
             return Check("live", "error", str(e))
     try:

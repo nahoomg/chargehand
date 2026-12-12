@@ -3,10 +3,23 @@
 import json
 import os
 import shutil
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
-from support import NO_BWRAP, bwrap_works, copy_toyrepo, fake_env, git, run_cli, set_config
+from support import (
+    NO_BWRAP,
+    bwrap_works,
+    copy_toyrepo,
+    fake_env,
+    git,
+    run_cli,
+    set_config,
+    wait_gone,
+)
 
 from chargehand import confine
 
@@ -157,3 +170,26 @@ def test_doctor_names_what_bwrap_leaves_open(toy, capsys, monkeypatch, tmp_path)
     assert str(Path.home() / ".cargo" / "bin") in checks["sandbox paths"][1]
     assert checks["session bus"][0] == "ok"
     assert "only the Secret Service" in checks["session bus"][1]
+
+
+def test_doctor_live_stops_on_sigterm_and_kills_agy(toy, tmp_path):
+    # doctor --live runs agy from the CLI, in agy's own session. A stop signal must kill that
+    # whole group, the hanging fake and its grandchild, not leave them behind.
+    log_dir = tmp_path / "log"
+    log_dir.mkdir()
+    env = {**os.environ, "FAKE_AGY_SCENARIO": "hang", "FAKE_AGY_LOG_DIR": str(log_dir)}
+    argv = [sys.executable, "-m", "chargehand", "--repo", str(toy), "doctor", "--live"]
+    running = subprocess.Popen(
+        argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+    deadline = time.monotonic() + 60
+    while not any("grandchild" in p.read_text() for p in log_dir.glob("*.json")):
+        assert running.poll() is None and time.monotonic() < deadline
+        time.sleep(0.05)
+    running.send_signal(signal.SIGTERM)
+    _, err = running.communicate(timeout=60)
+    assert running.returncode == 128 + signal.SIGTERM
+    assert err == "chargehand: stopped by SIGTERM\n"
+    (record,) = (json.loads(p.read_text()) for p in log_dir.glob("*.json"))
+    assert wait_gone(record["pid"])
+    assert wait_gone(record["grandchild"])
