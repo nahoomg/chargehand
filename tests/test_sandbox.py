@@ -616,3 +616,22 @@ def test_bwrap_starts_by_its_absolute_path(tmp_path, monkeypatch):
     assert not canary.exists()
     assert sandbox.probe(config.parse("").sandbox) is None
     assert not canary.exists()
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac7_3_dispatch_records_the_mode_auto_chose(tmp_path, capsys, monkeypatch, parked):
+    toy = copy_toyrepo(tmp_path / "toy", sandbox={"mode": "auto"})
+    run_id = start_run(capsys, toy, "calc/01")
+    assert state.read_run(Repo.discover(toy).run_dir(run_id)).sandbox == "bwrap"
+    # A bubblewrap that can't make a sandbox: auto falls back to scoped, and says so.
+    other = copy_toyrepo(tmp_path / "other", sandbox={"mode": "auto"})
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "bwrap").write_text("#!/bin/sh\nexit 1\n")
+    (broken / "bwrap").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{broken}{os.pathsep}{os.environ['PATH']}")
+    code, out, err = run_cli(capsys, "--repo", other, "dispatch", "calc/01")
+    assert code == 0, err
+    assert "warning: no sandbox: bubblewrap's probe failed: `true` exited 1" in err
+    assert state.read_run(Repo.discover(other).run_dir(out.strip())).sandbox == "scoped"
