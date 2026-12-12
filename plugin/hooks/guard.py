@@ -11,8 +11,11 @@ later) covers a guard that can't start or times out. Set CHARGEHAND_ALLOW_CONFIG
 when starting Claude Code to let the session edit chargehand.toml.
 
 It guards against mistakes, not against someone set on getting around it: a command
-built at run time, such as `$(echo agy)`, gets through.
+built at run time, such as `$(echo agy)`, gets through. It runs under whatever `python3` is
+on PATH, which may be older than Chargehand's own 3.12, so its annotations stay strings.
 """
+
+from __future__ import annotations
 
 import json
 import os
@@ -35,13 +38,18 @@ WRAPPERS = {
     "stdbuf", "timeout", "xargs", "sudo", "doas", "chrt", "taskset", "flock", "unbuffer",
 }  # fmt: skip
 SHELLS = {"sh", "bash", "dash", "zsh", "ksh"}
-SHELL_COMMAND = re.compile(r"-[A-Za-z]*c[A-Za-z]*")  # -c, and combined forms like -lc
+# Commands that run a string as a shell command: `-c` and combined forms like -lc, or
+# `script --command`. `script -qc "agy ..." /dev/null` is a common way to give a pty.
+COMMAND_STRING = SHELLS | {"script", "flock", "su", "runuser"}
+SHELL_COMMAND = re.compile(r"-[A-Za-z]*c[A-Za-z]*|--command")
+FIND_EXEC = {"-exec", "-execdir", "-ok", "-okdir"}  # find runs the words after them
 KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}"}
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 # git's options before the subcommand that take the next word as their value.
 GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
-# Command substitutions, which the shell runs even inside double quotes.
-SUBSTITUTION = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
+# Command and process substitution: the shell runs them even inside double quotes.
+SUBSTITUTION_START = re.compile(r"[$<>]\(")
+BACKQUOTED = re.compile(r"`([^`]*)`")
 MAX_DEPTH = 5  # nesting levels before the guard gives up and blocks
 # The fallback when the command doesn't split into words, as with a heredoc's apostrophe.
 AGY = re.compile(
@@ -72,8 +80,8 @@ def check(command: str, depth: int = 0) -> str | None:
     """What `command` would run that the lead mustn't: "agy", "push", or None."""
     if depth > MAX_DEPTH:
         return "agy"
-    for match in SUBSTITUTION.finditer(command):
-        if found := check(match[1] if match[1] is not None else match[2], depth + 1):
+    for inner in substitutions(command):
+        if found := check(inner, depth + 1):
             return found
     try:
         found_words = words(command)
@@ -113,9 +121,20 @@ def check_simple(simple: list[str], depth: int) -> str | None:
         return "agy"
     if head == "git":
         return "push" if git_subcommand(rest) == "push" else None
-    if head in SHELLS:
-        for j, word in enumerate(rest[:-1]):
-            if SHELL_COMMAND.fullmatch(word) and (found := check(rest[j + 1], depth + 1)):
+    if head in COMMAND_STRING:
+        for j, word in enumerate(rest):
+            if word.startswith("--command="):
+                given = word.partition("=")[2]
+            elif SHELL_COMMAND.fullmatch(word) and j + 1 < len(rest):
+                given = rest[j + 1]
+            else:
+                continue
+            if found := check(given, depth + 1):
+                return found
+        return None
+    if head == "find":
+        for j, word in enumerate(rest):
+            if word in FIND_EXEC and (found := check_simple(rest[j + 1 :], depth)):
                 return found
         return None
     if head == "eval":
@@ -127,6 +146,22 @@ def check_simple(simple: list[str], depth: int) -> str | None:
             if found := check_simple(rest[j:], depth):
                 return found
     return None
+
+
+def substitutions(command: str) -> list[str]:
+    """The text inside each `$(...)`, `<(...)`, `>(...)` and backquoted part of `command`.
+
+    Parentheses are counted, so `"$(agy -p "$(cat brief.md)")"` gives the outer command
+    whole. An unbalanced one runs to the end of the command.
+    """
+    found = [match[1] for match in BACKQUOTED.finditer(command)]
+    for match in SUBSTITUTION_START.finditer(command):
+        depth, i = 1, match.end()
+        while i < len(command) and depth:
+            depth += {"(": 1, ")": -1}.get(command[i], 0)
+            i += 1
+        found.append(command[match.end() : i - 1 if depth == 0 else i])
+    return found
 
 
 def git_subcommand(rest: list[str]) -> str | None:

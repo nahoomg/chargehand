@@ -4,6 +4,7 @@
 what runs in CI without Claude Code.
 """
 
+import ast
 import json
 import os
 import re
@@ -91,6 +92,16 @@ BLOCKED_COMMANDS = [
     # A shell's -c, combined with other options.
     "bash -lc 'agy -p hi'",
     "sh -ec 'agy -p hi'",
+    # Substitutions with parentheses inside, and process substitution.
+    'out="$(agy -p "$(cat brief.md)")"',
+    'echo "$(agy -p "fix (draft)")"',
+    "cat <(agy -p hi)",
+    "tee >(agy -p hi) < notes.txt",
+    # Commands that run a string as a shell command, or the words after an option.
+    'script -qc "agy -p hi" /dev/null',
+    "script --command='agy -p hi' /dev/null",
+    "flock /tmp/lock -c 'agy -p hi'",
+    "find . -name '*.md' -exec agy -p {} ;",
     # the skip-permissions flag, in either spelling
     "chargehand dispatch calc/01 --dangerously-skip-permissions",
     "tool -dangerously-skip-permissions=true",
@@ -166,6 +177,15 @@ def test_guard_lets_the_human_allow_config_edits():
     assert guard(bash("sed -i s/a/b/ chargehand.toml"), CHARGEHAND_ALLOW_CONFIG_EDIT="1") == (0, "")
     # The switch never lets agy or a push through.
     assert guard(bash("env agy -p hi"), CHARGEHAND_ALLOW_CONFIG_EDIT="1")[0] == 2
+
+
+def test_guard_annotations_stay_strings():
+    # hooks.json runs the guard under any python3 on PATH. Evaluated `str | None`
+    # annotations would crash it on Python 3.9 at import, and exit 1 means allow.
+    tree = ast.parse(GUARD.read_text())
+    first = next(node for node in tree.body if isinstance(node, ast.ImportFrom | ast.Import))
+    assert isinstance(first, ast.ImportFrom)
+    assert (first.module, [alias.name for alias in first.names]) == ("__future__", ["annotations"])
 
 
 def test_guard_blocks_when_it_crashes(tmp_path):
