@@ -101,6 +101,9 @@ BLOCKED_COMMANDS = [
     'script -qc "agy -p hi" /dev/null',
     "script --command='agy -p hi' /dev/null",
     "flock /tmp/lock -c 'agy -p hi'",
+    "flock /tmp/lock agy -p hi",
+    "flock -n /tmp/lock agy -p hi",
+    "flock -x /tmp/lock env agy -p hi",
     "find . -name '*.md' -exec agy -p {} ;",
     # the skip-permissions flag, in either spelling
     "chargehand dispatch calc/01 --dangerously-skip-permissions",

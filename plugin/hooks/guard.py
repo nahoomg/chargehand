@@ -131,7 +131,8 @@ def check_simple(simple: list[str], depth: int) -> str | None:
                 continue
             if found := check(given, depth + 1):
                 return found
-        return None
+        if head not in WRAPPERS:  # flock also runs the words after its lock file
+            return None
     if head == "find":
         for j, word in enumerate(rest):
             if word in FIND_EXEC and (found := check_simple(rest[j + 1 :], depth)):
