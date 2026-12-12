@@ -70,15 +70,14 @@ def _error(call: str) -> OSError:
 def environment(env: dict[str, str]) -> dict[str, str]:
     """`env` without the LC_CTYPE that Python's start-up may have added (PEP 538).
 
-    In the C locale, without LC_ALL and LANG, Python sets LC_CTYPE for itself and its
-    children. The command's environment is built from scratch (SPEC §6.4), so the launcher
-    takes the variable back out. An LC_CTYPE that Python didn't coerce stays.
+    When the character type resolves to the C locale, and LC_ALL isn't set, Python sets
+    LC_CTYPE for itself and its children. That happens when LANG is unset, C, or names a
+    locale that isn't installed. The command's environment is built from scratch (SPEC
+    §6.4), so the launcher takes a C.UTF-8-like LC_CTYPE back out whenever LC_ALL isn't
+    set. A user who passes LC_CTYPE through `[sandbox] env_allow` with that exact value
+    loses it, and falls back on LANG.
     """
-    coerced = (
-        not env.get("LC_ALL")
-        and env.get("LANG", "") in ("", "C", "POSIX")
-        and env.get("LC_CTYPE") in _COERCED_CTYPE
-    )
+    coerced = not env.get("LC_ALL") and env.get("LC_CTYPE") in _COERCED_CTYPE
     return {k: v for k, v in env.items() if not (coerced and k == "LC_CTYPE")}
 
 

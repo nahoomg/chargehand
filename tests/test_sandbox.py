@@ -344,6 +344,7 @@ def test_bwrap_cuts_off_abstract_sockets_only_with_landlock(tmp_path, monkeypatc
     [
         ({}, {}),  # Python coerces the C locale, and the launcher takes it back out
         ({"LANG": "C.UTF-8"}, {"LANG": "C.UTF-8"}),
+        ({"LANG": "xx_XX.UTF-8"}, {"LANG": "xx_XX.UTF-8"}),  # not installed: coerced too
         ({"LC_CTYPE": "en_US.UTF-8"}, {"LC_CTYPE": "en_US.UTF-8"}),
     ],
 )
