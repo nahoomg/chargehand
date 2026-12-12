@@ -193,3 +193,29 @@ def test_doctor_live_stops_on_sigterm_and_kills_agy(toy, tmp_path):
     (record,) = (json.loads(p.read_text()) for p in log_dir.glob("*.json"))
     assert wait_gone(record["pid"])
     assert wait_gone(record["grandchild"])
+
+
+def test_doctor_stops_on_a_signal_during_the_probe(toy, tmp_path):
+    # A signal noted while bubblewrap's probe runs, or between commands, still stops doctor:
+    # the probe's command is killed, and nothing prints a report.
+    started = tmp_path / "probe-started"
+    slow = tmp_path / "slow"
+    slow.mkdir()
+    (slow / "bwrap").write_text(f"#!/bin/sh\ntouch {started}\nsleep 30\nexit 1\n")
+    (slow / "bwrap").chmod(0o755)
+    set_config(toy, sandbox={"mode": "auto"})
+    env = {**os.environ, "PATH": f"{slow}{os.pathsep}{os.environ['PATH']}"}
+    argv = [sys.executable, "-m", "chargehand", "--repo", str(toy), "doctor"]
+    running = subprocess.Popen(
+        argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+    deadline = time.monotonic() + 60
+    while not started.exists():
+        assert running.poll() is None and time.monotonic() < deadline
+        time.sleep(0.05)
+    sent = time.monotonic()
+    running.send_signal(signal.SIGTERM)
+    out, err = running.communicate(timeout=60)
+    assert running.returncode == 128 + signal.SIGTERM
+    assert (out, err) == ("", "chargehand: stopped by SIGTERM\n")
+    assert time.monotonic() - sent < 15  # stopped, not waited out

@@ -19,7 +19,7 @@ import shlex
 import sys
 import tempfile
 import urllib.parse
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -176,12 +176,13 @@ def worker_bus(address: str | None, log_path: Path | None = None) -> Iterator[Pa
             yield socket
 
 
-def probe(cfg: Sandbox) -> str | None:
+def probe(cfg: Sandbox, canceled: Callable[[], bool] | None = None) -> str | None:
     """Why bwrap mode can't run here, or None when its probe passes (SPEC §6.5).
 
     bwrap must be installed, and so must xdg-dbus-proxy when there's a session bus. Then
     `true`, and a check that the home is hidden and the working directory writable, run in
-    a sandbox shaped like the worker's, with its bus.
+    a sandbox shaped like the worker's, with its bus. Once `canceled` says so, the probe
+    command running then is killed, and the probe fails.
     """
     if proc.which("bwrap") is None:
         return "bubblewrap (bwrap) isn't installed"
@@ -199,7 +200,7 @@ def probe(cfg: Sandbox) -> str | None:
             with worker_bus(address) as bus:
                 for argv in (["true"], ["sh", "-c", check]):
                     command = wrap("bwrap", cfg, argv, workdir, Worker(bus=bus))
-                    if failure := _failure(command, workdir, env, argv):
+                    if failure := _failure(command, workdir, env, argv, canceled):
                         return failure
         except ChargehandError as e:  # the proxy didn't start
             return str(e)
@@ -209,7 +210,11 @@ def probe(cfg: Sandbox) -> str | None:
 
 
 def _failure(
-    command: Sequence[str], cwd: Path, env: Mapping[str, str], shown: Sequence[str]
+    command: Sequence[str],
+    cwd: Path,
+    env: Mapping[str, str],
+    shown: Sequence[str],
+    canceled: Callable[[], bool] | None,
 ) -> str | None:
     """Run one probe command. Why it failed, or None when it exited 0."""
     lines: collections.deque[str] = collections.deque(maxlen=3)
@@ -220,8 +225,11 @@ def _failure(
         on_stdout=lines.append,
         on_stderr=lines.append,
         hard_timeout=PROBE_TIMEOUT,
+        canceled=canceled,
     )
     name = shlex.join(shown)
+    if finished.killed == "cancel":
+        return f"`{name}` was stopped"
     if finished.killed:
         return f"`{name}` didn't finish in the sandbox within {PROBE_TIMEOUT}s"
     if finished.returncode != 0:
@@ -230,16 +238,16 @@ def _failure(
     return None
 
 
-def choose(cfg: Sandbox) -> Choice:
+def choose(cfg: Sandbox, canceled: Callable[[], bool] | None = None) -> Choice:
     """The mode commands run in (AC7.3).
 
     `scoped` is used as configured. `auto` is bwrap when bwrap's probe passes and scoped
     otherwise. `bwrap` whose probe fails is an error, so nothing runs without the sandbox
-    the config asks for.
+    the config asks for. `canceled` can stop the probe.
     """
     if cfg.mode == "scoped":
         return Choice("scoped", '[sandbox] mode = "scoped"')
-    failure = probe(cfg)
+    failure = probe(cfg, canceled)
     if failure is None:
         return Choice("bwrap", "bubblewrap's probe passed")
     if cfg.mode == "bwrap":

@@ -54,7 +54,9 @@ def run(repo: Repo, live: bool = False) -> Report:
     included, and raises StoppedError (proc.stop_on_signals).
     """
     with proc.stop_on_signals() as stop:
-        return _run(repo, live, stop)
+        report = _run(repo, live, stop)
+        stop.check()  # a signal that came between commands, which nothing else looks at
+        return report
 
 
 def _run(repo: Repo, live: bool, stop: proc.Stop) -> Report:
@@ -72,7 +74,8 @@ def _run(repo: Repo, live: bool, stop: proc.Stop) -> Report:
             Check("config", "warn", "[verify] commands is empty, so the verify gate skips")
         )
     checks.append(_agy(cfg, stop))
-    found, mode = _sandbox(cfg)
+    found, mode = _sandbox(cfg, stop)
+    stop.check()  # a signal during the probe, which stopped it
     checks += found
     checks += [_gitleaks(cfg, stop), _tickets(repo, cfg), _integration(repo, cfg)]
     checks.append(_tdd_skill(repo))
@@ -170,10 +173,10 @@ def _agy(cfg: Config, stop: proc.Stop) -> Check:
     return Check("agy", "ok", f"agy {_shown(version)} at {prefix[0]}")
 
 
-def _sandbox(cfg: Config) -> tuple[list[Check], str | None]:
+def _sandbox(cfg: Config, stop: proc.Stop) -> tuple[list[Check], str | None]:
     """The mode chosen (AC7.3), and what it leaves open (SPEC §6.5, ADR 0003)."""
     try:
-        choice = sandbox.choose(cfg.sandbox)
+        choice = sandbox.choose(cfg.sandbox, canceled=stop)
     except ChargehandError as e:
         return [Check("sandbox", "error", str(e))], None
     if choice.mode == "scoped":
