@@ -818,6 +818,7 @@ The plugin lives in `plugin/`, and the repo root has a marketplace file pointing
 - `calc.py` with `add`;
 - `tests/test_calc.py`;
 - `chargehand.toml` with `verify.commands = ["python -m pytest -q"]`, `sandbox.mode = "scoped"` and `gitleaks = "optional"`;
+- `.gitignore` with `__pycache__/` and `.pytest_cache/`, as a real Python project has. A real worker runs the tests, and their caches would otherwise fail the commits gate as uncommitted files (§12.2);
 - tickets in `.scratch/calc/issues/`: `01-add-sub.md`; `02-add-mul.md`, blocked by 01; `03-add-div.md`, blocked by 01, which must raise `ZeroDivisionError` on zero.
 
 The test copies the toy repo, then points `[worker] binary` at the fake and adds the `FAKE_AGY_*` names to `env_allow` (§9.2). The fake plan appends one function and one test per ticket. Tickets 02 and 03 both append to the end of `calc.py`.
