@@ -1,0 +1,144 @@
+"""Loading chargehand.toml: strict keys, durations, `~` expansion and defaults (SPEC §4.2)."""
+
+import re
+from pathlib import Path
+
+import pytest
+from support import spec_block
+
+from chargehand import config
+from chargehand.errors import ConfigError
+
+
+def test_template_matches_spec():
+    assert spec_block("### 4.2", "toml") == config.TEMPLATE
+
+
+def test_defaults_applied_without_a_file(tmp_path):
+    cfg = config.load(tmp_path)
+    assert cfg.tickets.root == ".scratch"
+    assert cfg.integration == config.Integration("main", "crew", verify_merged=True)
+    assert cfg.worker.binary == "agy"
+    assert cfg.worker.max_parallel == 2
+    assert cfg.worker.hard_timeout == 45 * 60
+    assert cfg.worker.stall_timeout == 15 * 60
+    assert cfg.worker.quota_patterns[0] == r"(?i)\b429\b"
+    assert cfg.verify == config.Verify(commands=(), timeout=20 * 60)
+    assert cfg.limits.max_attempts == 2
+    assert cfg.limits.forbidden_paths[-1] == ".scratch/**"
+    assert cfg.gates == config.Gates("required", extra=())
+    assert cfg.pricing == config.Pricing(0.0, 0.0)
+
+
+def test_defaults_applied_to_keys_a_file_leaves_out(tmp_path):
+    (tmp_path / "chargehand.toml").write_text(
+        '[verify]\ncommands = ["python -m pytest -q"]\n\n[sandbox]\nmode = "scoped"\n'
+    )
+    cfg = config.load(tmp_path)
+    assert cfg.verify == config.Verify(("python -m pytest -q",), timeout=20 * 60)
+    assert cfg.sandbox.mode == "scoped"
+    assert cfg.sandbox.env_allow == config.parse("").sandbox.env_allow
+    assert cfg.worker == config.parse("").worker
+
+
+def test_tilde_expands_to_the_home_directory(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    cfg = config.parse('[sandbox]\nro_paths = ["~/bin", "/opt/tools"]\n')
+    assert cfg.sandbox.agy_state_dir == tmp_path / "home" / ".gemini" / "antigravity-cli"
+    assert cfg.sandbox.ro_paths == (tmp_path / "home" / "bin", Path("/opt/tools"))
+    assert cfg.sandbox.rw_paths[0] == tmp_path / "home" / ".cargo" / "registry"
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("[worker]\nmax_paralel = 3\n", "unknown key 'max_paralel' in [worker]"),
+        ("[workers]\nmax_parallel = 3\n", "unknown section [workers]"),
+        ("max_parallel = 3\n", "unknown section [max_parallel]"),
+        ("verify = 1\n", "[verify] must be a table"),
+    ],
+)
+def test_unknown_keys_rejected(text, message):
+    with pytest.raises(ConfigError, match=re.escape(message)):
+        config.parse(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ('[worker]\nmax_parallel = "2"\n', "max_parallel must be a whole number of at least 1"),
+        ("[worker]\nmax_parallel = true\n", "max_parallel must be a whole number of at least 1"),
+        ("[limits]\nmax_attempts = 0\n", "max_attempts must be a whole number of at least 1"),
+        ('[integration]\nverify_merged = "yes"\n', "verify_merged must be true or false"),
+        ('[worker]\nextra_args = "--x"\n', "extra_args must be a list of strings"),
+        ("[verify]\ncommands = [1]\n", "commands must be a list of strings"),
+        ("[verify]\ntimeout = 20\n", "timeout must be a string"),
+        ('[sandbox]\nmode = "docker"\n', "mode must be one of: auto, bwrap, scoped"),
+        ('[gates]\ngitleaks = "maybe"\n', "gitleaks must be one of: required, optional"),
+        ('[sandbox]\nagy_state_dir = "rel/dir"\n', "must be absolute or start with ~"),
+        ("[worker]\nquota_patterns = ['(']\n", "'(' is not a valid regex"),
+        ('[sandbox]\nenv_allow = ["NOT-A-NAME"]\n', "is not an environment variable name"),
+        ('[sandbox]\nenv_allow = [""]\n', "env_allow must not be empty"),
+        ('[integration]\nbranch_prefix = "a..b"\n', "is not a branch name prefix"),
+        ('[integration]\nbranch_prefix = "crew/"\n', "is not a branch name prefix"),
+        ('[integration]\nbranch_prefix = "x.lock"\n', "is not a branch name prefix"),
+        ("[pricing]\ninput_per_mtok = -1\n", "input_per_mtok must be a number of at least 0"),
+        ('[tickets]\nroot = ""\n', "root must not be empty"),
+        ('[worker]\nauth = "api_key"\n', 'auth = "api_key" needs api_key_env'),
+    ],
+)
+def test_bad_values_rejected(text, message):
+    with pytest.raises(ConfigError, match=re.escape(message)):
+        config.parse(text)
+
+
+def test_nested_paths_and_good_values_accepted():
+    cfg = config.parse(
+        '[integration]\nbranch_prefix = "team/crew"\n'
+        '[worker]\nauth = "api_key"\napi_key_env = "GEMINI_API_KEY"\n'
+        "[pricing]\ninput_per_mtok = 1\n"
+    )
+    assert cfg.integration.branch_prefix == "team/crew"
+    assert cfg.worker.api_key_env == "GEMINI_API_KEY"
+    assert cfg.pricing.input_per_mtok == 1.0
+
+
+@pytest.mark.parametrize(("text", "seconds"), [("90s", 90), ("15m", 900), ("1h", 3600)])
+def test_durations_parsed(text, seconds):
+    assert config.parse_duration(text) == seconds
+    assert config.parse(f'[verify]\ntimeout = "{text}"\n').verify.timeout == seconds
+
+
+@pytest.mark.parametrize("text", ["15", "1d", "-5m", "0s", "1h30m", "", " 15m", "15 m", "1.5h"])
+def test_bad_durations_rejected(text):
+    with pytest.raises(ValueError, match="not a duration"):
+        config.parse_duration(text)
+    with pytest.raises(ConfigError, match="not a duration"):
+        config.parse(f'[verify]\ntimeout = "{text}"\n')
+
+
+def test_invalid_toml_names_the_file(tmp_path):
+    (tmp_path / "chargehand.toml").write_text("[worker\n")
+    with pytest.raises(ConfigError, match=re.escape(str(tmp_path / "chargehand.toml"))):
+        config.load(tmp_path)
+
+
+def test_undecodable_file_is_a_config_error(tmp_path):
+    (tmp_path / "chargehand.toml").write_bytes(b"[tickets]\nroot = '\xff'\n")
+    with pytest.raises(ConfigError, match="can't read"):
+        config.load(tmp_path)
+
+
+def test_write_template_never_overwrites(tmp_path):
+    target = tmp_path / "chargehand.toml"
+    assert config.write_template(tmp_path) is True
+    assert target.read_text() == config.TEMPLATE
+    target.write_text("[verify]\n")
+    assert config.write_template(tmp_path) is False
+    assert target.read_text() == "[verify]\n"
+
+
+def test_write_template_leaves_a_dangling_link_alone(tmp_path):
+    (tmp_path / "chargehand.toml").symlink_to(tmp_path / "elsewhere.toml")
+    assert config.write_template(tmp_path) is False
+    assert not (tmp_path / "elsewhere.toml").exists()

@@ -77,3 +77,63 @@ Append one entry per session, newest at the bottom. Keep each entry short and fa
   - Prompt-free agy commands: 4 (P1 ×3 and P5b).
   - Claude plan limits didn't end the session.
 - **Exact next step:** the human merges PR #1 with a merge commit and makes the real `/to-tickets` sample (PLAN Phase 1, first task). Then a fresh session runs `/ship-phase` for Phase 1.
+
+### 2026-12-06 — Phase 1: tickets, run state and run clones — session 2
+- **Done:**
+  - Branch `phase-1-tickets-state-clones`, cut from `phase-0-scaffold` at the user's request: PR #1 was still open, so PR #2 is stacked on it, with base `phase-0-scaffold`.
+  - Planned commits:
+    - `0d474de` SPEC: the `/to-tickets` label form;
+    - `15c5d99` errors, paths and config;
+    - `51a2039` gitx;
+    - `140e486` tickets;
+    - `0bdf7e7` state;
+    - `c28c4d6` workspace and brief;
+    - `19d3e8a` the CLI and `runs.py`.
+  - Review fixes: `ea4c4d4`, `d2a3da8`, `2ff11fc`, `6183f5d`, `2416667`, `cac2dd4`, `9a168f9` and `9f373b1`.
+- **Verification:**
+  - `make check`: 293 passed on uv's Python 3.14.10, and 293 on Python 3.12.3 in a separate uv environment.
+  - In a fresh copy of `tests/fixtures/toyrepo`:
+    - `chargehand frontier`: `calc/01`;
+    - `dispatch calc/01`: `calc-01-a1`;
+    - `status`: one run, `preparing`;
+    - `git status --porcelain=v2`: unchanged. The only new ref is `refs/heads/crew/integration/calc`.
+  - Reviewer subagent:
+    - pass 1: six gaps, plus two AC1.4 items no test proved; all fixed;
+    - pass 2: one gap the purge fix caused (it deleted `feedback.md`); fixed;
+    - pass 3: "No correctness gaps found."
+  - CI on PR #2: green on `9f373b1`. The `ci` job ran on Python 3.12.3: 65 files formatted, ruff clean, 293 passed. GitGuardian also passed.
+- **Decisions and why:**
+  - **Ticket format:** the published `/to-tickets` local template writes `**Blocked by:** 01, 02` and `# 01: Title`. So SPEC §6.1, AC1.1 and AC1.2 were updated before any code, and the parser accepts both the label form and the heading form. Ticket numbers match by value, so `calc/1` is `calc/01`. Files that share a number are skipped with a warning.
+  - **New module `runs.py`:** `dispatch` and `clean` run under the state-root lock (SPEC §5 and CLAUDE.md updated).
+  - **gitx:**
+    - it drops inherited repository-locating variables (`git rev-parse --local-env-vars`, plus `GIT_NAMESPACE`);
+    - it passes `core.hooksPath=/dev/null`, `gc.auto=0` and `maintenance.auto=false` on every command, which also stops the reference-transaction hook;
+    - it never recurses into submodules;
+    - it writes refs only under `refs/chargehand/*` and to integration branches.
+  - **Dispatch:**
+    - a dispatch that fails after creating the run directory discards it, so no attempt is spent;
+    - run directories are written in a staging directory and renamed into place.
+  - **`clean`:**
+    - with no option it means `--finished`;
+    - `--purge` keeps the marker, `run.json` and `feedback.md`, because ticket states, attempt counts and the next brief come from them.
+  - **Cycles:** every ticket that can reach itself appears in a reported cycle. The DFS of §6.1 step 4 is followed by the shortest cycle through any member the DFS missed.
+  - **Errors:** an `OSError` prints one line and exits 1.
+  - **Test guard:** a session-wide fixture fails the test run if any test writes to the developer's real state root.
+- **Deviations from the spec:**
+  - SPEC updated: AC1.1, AC1.2, §6.1 (label form, title prefix, cycle reports), §5 (`runs.py`), §6.2 and AC8.3 (`--no-recurse-submodules`, what purge keeps), and §4.1's `clean` row.
+  - `tests/fixtures/toyrepo/` came in Phase 1, not Phase 3, because Phase 1's verification needs it.
+  - There's one extra docs commit (0) and eight review-fix commits.
+  - CI was watched through the desktop app's PR monitor, not `gh pr checks --watch`.
+- **Open issues:**
+  - **Real sample:** the real `/to-tickets` sample is still missing; the human doesn't have it yet. `tests/fixtures/tickets/real/` and `test_real_sample_parses` come with it. Real output may name a blocker by title or by a one-digit number, which §6.1 doesn't match. If it does, update §6.1 first.
+  - **Phase 2, stuck runs:** dispatch leaves runs `preparing` with no supervisor PID. AC3.7's lost-supervisor check must treat them as lost. Until then they hold a slot and can't be canceled.
+  - **Phase 2, other:**
+    - AC2.2's cooldown refusal and `status`'s `cooldown_until`;
+    - fetch-back isn't run by any Phase 1 command, so give its supervisor tests the `checkout_snapshot` fixture.
+  - **Leaked state roots:** an early version of `test_dispatch_failure_leaves_no_run` wrote seven state roots into `~/.local/state/chargehand`. They're removed, and the new guard catches this.
+- **Quota:**
+  - agy prompts: 0.
+  - Claude plan limits paused the session once (2026-12-03 to 12-05), but didn't end it.
+- **Exact next step:**
+  1. The human merges PR #1, then PR #2, both with a merge commit. Merging #1 deletes `phase-0-scaffold`, and GitHub retargets #2 to `main`.
+  2. A fresh session runs `/ship-phase 2`. If the real `/to-tickets` sample exists by then, add it first, on its own branch from `main`.

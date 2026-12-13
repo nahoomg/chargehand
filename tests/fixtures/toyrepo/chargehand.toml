@@ -1,0 +1,8 @@
+[sandbox]
+mode = "scoped"
+
+[verify]
+commands = ["python -m pytest -q"]
+
+[gates]
+gitleaks = "optional"

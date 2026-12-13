@@ -29,8 +29,8 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 ### 3.2 MVP features and acceptance criteria
 
 **F1. Tickets and frontier** (§6.1)
-- **AC1.1** Parses every `<root>/<feature>/issues/<NN>-<slug>.md`. Id: `<feature>/<NN>`. Title: the first `# ` heading, or the slug with dashes turned into spaces. Body: the file verbatim. Files that don't match the name pattern are ignored, with a warning.
-- **AC1.2** Reads blocking edges from a section whose heading contains "blocked by" (any level, any case). Each `NN`, `#NN`, `NN-slug` or markdown link to a sibling file in that section is an edge. A reference to a ticket that doesn't exist gives a warning and counts as an unmet blocker.
+- **AC1.1** Parses every `<root>/<feature>/issues/<NN>-<slug>.md`. Id: `<feature>/<NN>`. Title: the first `# ` heading, without a leading number that repeats the file's number (the `/to-tickets` template writes `# 01: Title`), or the slug with dashes turned into spaces. Body: the file verbatim. Files that don't match the name pattern are ignored, with a warning.
+- **AC1.2** Reads blocking edges from a section whose heading contains "blocked by" (any level, any case), and from a `Blocked by:` label line (`**Blocked by:** 01, 02`, the `/to-tickets` local template's form). Each `NN`, `#NN`, `NN-slug` or markdown link to a sibling file in that section is an edge. A reference to a ticket that doesn't exist gives a warning and counts as an unmet blocker.
 - **AC1.3** A ticket is **ready** when all of these hold: every blocker is done; it has no active run and no run waiting in `review`; it isn't done; and it has attempts left (§6.7). "Done" means the ticket has an integrated run or a `mark-done` record.
 - **AC1.4** Dependency cycles are reported, with the ticket ids in each cycle, and tickets in a cycle are never ready.
 - **AC1.5** `chargehand mark-done <ticket>` records a ticket finished outside Chargehand, so tickets it blocks can become ready.
@@ -79,7 +79,7 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 **F8. Lead-facing commands** (§4.1)
 - **AC8.1** `wait --any --timeout T` returns as soon as any watched run leaves the active states, printing the JSON of §4.6. It exits 3 when the time runs out with none finished. `wait --all` returns when every watched run has left the active states; if the time runs out first, it exits 3 and still lists the runs that finished.
 - **AC8.2** Every `show` view truncates to `--max-lines` (default 200), ending with `[... N more lines]`.
-- **AC8.3** `clean` removes only directories under the state root that contain the run marker. It never touches active runs. Without `--purge` it keeps the metadata files. `--purge` applies only to runs in a final state, and also deletes the run ref (`refs/chargehand/runs/<run-id>`) with a compare-and-swap `update-ref -d`.
+- **AC8.3** `clean` removes only directories under the state root that contain the run marker. It never touches active runs. Without `--purge` it keeps the metadata files. `--purge` applies only to runs in a final state: it deletes everything in the run directory except the marker, `run.json` and `feedback.md`, which ticket states, attempt counts and the next brief come from, and deletes the run ref (`refs/chargehand/runs/<run-id>`) with a compare-and-swap `update-ref -d`.
 - **AC8.4** `doctor` runs the checks of §4.1. It exits 0 when there are no errors, warnings allowed, and 1 otherwise. `--live` adds one tiny real `agy` prompt.
 
 **F9. Claude Code plugin** (§10)
@@ -118,7 +118,7 @@ Cut in this order: `usage` (F6.2), `verify_merged` (AC5.5, default it to false),
 | `accept <run>` | Merges into the integration branch (§6.7). |
 | `reject <run> --feedback-file P` | Sends the run back with feedback. |
 | `cancel <run>` | Stops an active run. |
-| `clean [--run R \| --finished] [--purge]` | Removes run clones (AC8.3). |
+| `clean [--run R \| --finished] [--purge]` | Removes run clones (AC8.3). Without `--run` it takes every run in a final state. |
 | `usage [--since YYYY-MM-DD]` | Token totals per day, plus cost if `[pricing]` is set. |
 | `doctor [--live]` | Checks the setup: git 2.38 or later; Python 3.12 or later; `agy` found, with its version (1.5.17 or later, from docs/SPIKE.md); `chargehand.toml` valid and verify commands set (warn if empty); sandbox mode and probe; gitleaks 8.16 or later if `required`; tickets parse; the integration branch isn't checked out; `.agents/skills/tdd/SKILL.md` present (warn). `--live` adds a real "reply ok" prompt and checks the envelope. |
 
@@ -371,6 +371,7 @@ src/chargehand/
   tickets.py    ticket parsing, edges, cycles, derived states, frontier
   state.py      run.json model, atomic I/O, transition table, flock
   workspace.py  run clones: create, identity, push disable, fetch back, remove
+  runs.py       under the state-root lock: dispatch (§6.2) and clean (AC8.3); ticket overview
   brief.py      render brief.md and schema.json
   adapter.py    agy command line (argv, stdin, env) from config and run
   classify.py   outcome classification (§6.3), minimal schema validation
@@ -389,11 +390,13 @@ The supervisor is the same package, started as `python -m chargehand _supervise 
 
 ### 6.1 Tickets and frontier
 1. List `<root>/*/issues/*.md`. A name must match `^(\d{2,3})-([a-z0-9][a-z0-9-]*)\.md$`.
-2. Split each file into sections on markdown headings. The "blocked by" section runs to the next heading of the same or a higher level.
-3. Edges: in that section, match `\[[^\]]*\]\((\./)?(\d{2,3})-[^)]*\.md\)`, `(?<![\w-])#?(\d{2,3})(?:-[a-z0-9-]+)?\b`, and slugs that equal a sibling's `<NN>-<slug>`. The lookbehind keeps dates and longer numbers from becoming edges. Ignore the word "none". Count each edge once.
-4. Cycles: depth-first search with colours. Report each cycle once, as its ticket ids in order.
+2. Find the "blocked by" sections. Headings inside fenced code blocks or YAML front matter don't count.
+   - **Heading form:** split the file into sections on markdown headings. A section whose heading contains "blocked by" runs to the next heading of the same or a higher level.
+   - **Label form:** a line that starts with the label `Blocked by:` (any case; it may be bold or a list item) opens a section. The section is the rest of that line plus the lines after it, up to a blank line, a heading or the next bold label such as `**Status:**`. When nothing follows the label, the section is the next paragraph or list instead.
+3. Edges: in those sections, match `\[[^\]]*\]\((\./)?(\d{2,3})-[^)]*\.md\)`, `(?<![\w-])#?(\d{2,3})(?:-[a-z0-9-]+)?\b`, and slugs that equal a sibling's `<NN>-<slug>`. The lookbehind keeps dates and longer numbers from becoming edges. Ignore the word "none". Count each edge once.
+4. Cycles: depth-first search with colours. Report each cycle once, as its ticket ids in order. A ticket that can reach itself through its blockers but sits on none of the cycles the search found gets one more report, the shortest cycle through it, so every ticket in a cycle appears in a reported one.
 5. Derived states as in §4.4. The frontier is the `ready` tickets, sorted by feature, then number.
-6. Phase 1 starts by capturing one real `/to-tickets` output into `tests/fixtures/tickets/real/`. If it differs from steps 1–3, update this section and say so in PROGRESS.
+6. The `/to-tickets` local template (mattpocock/skills, checked 2026-12-05) writes the label form and `# <NN>: <title>` headings; its issue template uses the heading form. Phase 1 captures one real `/to-tickets` output into `tests/fixtures/tickets/real/`. If it differs from steps 1–3, update this section and say so in PROGRESS.
 
 ### 6.2 Git environment and run clones
 
@@ -409,8 +412,8 @@ Dispatch, under the state-root lock:
 1. Check AC2.2's refusals. Then compute `k` (one more than the highest attempt recorded for the ticket) and the run id.
 2. Create the run directory and the marker, and write `run.json` in state `preparing`.
 3. If the integration branch doesn't exist, run `update-ref <int> <base-sha> ""`. The empty old value makes git create the ref only if it's missing, so this fails if something else created it first.
-4. `git clone --local --no-checkout <repo> <run>/ws`. Then, in the clone:
-   - `git checkout -q -b <prefix>/<run-id> <int-head-sha>`
+4. `git clone --local --no-checkout --no-recurse-submodules <repo> <run>/ws`. Then, in the clone:
+   - `git checkout -q --no-recurse-submodules -b <prefix>/<run-id> <int-head-sha>`
    - `git remote set-url --push origin DISABLED`
    - set `user.name` and `user.email` to the main repo's effective values, or to `Chargehand Worker` and `chargehand@localhost` if those are unset
 5. Write `brief.md`, `schema.json`, and `note.md` if given. The brief already contains the newest feedback (§6.7), so `feedback.md` isn't copied. Release the lock, start the supervisor, record its PID, and print the run id.
@@ -418,10 +421,12 @@ Dispatch, under the state-root lock:
 Fetch back, in the supervisor after the worker exits. If `rev-list --count <base>..<branch>` in the clone is above 0, run this in the main repo:
 
 ```bash
-git fetch --no-tags --no-write-fetch-head <ws> +refs/heads/<branch>:refs/chargehand/runs/<run-id>
+git fetch --no-tags --no-write-fetch-head --no-recurse-submodules <ws> +refs/heads/<branch>:refs/chargehand/runs/<run-id>
 ```
 
-`clean` removes `ws/` and `merged/` (and with `--purge`, for final runs only, the whole run directory and the run ref) only when the path is under the state root and the marker's content matches the run id. The run ref is deleted with `update-ref -d <ref> <old>`. It never runs `git worktree prune` or `git gc`.
+No command recurses into submodules, even when the user's config says `submodule.recurse = true`. A recursing fetch would contact each submodule's remote and write refs in the user's `.git/modules/`.
+
+`clean` removes `ws/` and `merged/` (and with `--purge`, for final runs only, everything but the marker, `run.json` and `feedback.md`, plus the run ref) only when the path is under the state root and the marker's content matches the run id. `run.json` and `feedback.md` stay because derived ticket states, attempt counts and the next brief come from them (§4.4, §6.7). The run ref is deleted with `update-ref -d <ref> <old>`. It never runs `git worktree prune` or `git gc`.
 
 ### 6.3 Supervision and classification
 
