@@ -140,20 +140,39 @@ def fetch_back(repo: Repo, run_id: str, branch: str, base_sha: str) -> bool:
     return True
 
 
+def create_merged(repo: Repo, run_id: str, commit: str) -> Path:
+    """Clone the repository into `<run>/merged`, detached at `commit` (SPEC §6.7 step 5).
+
+    `commit` must be reachable from a ref of the repository. A `merged/` that an interrupted
+    accept left is removed first. The clone gets push URL DISABLED, like a run clone.
+    """
+    merged = _checked(repo, run_id) / paths.MERGED
+    _remove(merged)
+    gitx.clone_local(repo.common_dir, merged)
+    gitx.checkout_detached(merged, commit)
+    gitx.set_push_url(merged, "origin", PUSH_DISABLED)
+    return merged
+
+
+def remove_merged(repo: Repo, run_id: str) -> None:
+    _remove(_checked(repo, run_id) / paths.MERGED)
+
+
 def remove_clones(repo: Repo, run_id: str) -> list[Path]:
     """Delete the run's `ws/` and `merged/`, keeping its metadata (AC8.3). Returns what went."""
     run_dir = _checked(repo, run_id)
-    removed = []
-    for name in (paths.WS, paths.MERGED):
-        target = run_dir / name
-        if target.is_symlink():
-            target.unlink()
-        elif target.exists():
-            shutil.rmtree(target)
-        else:
-            continue
-        removed.append(target)
-    return removed
+    return [run_dir / name for name in (paths.WS, paths.MERGED) if _remove(run_dir / name)]
+
+
+def _remove(target: Path) -> bool:
+    """Delete `target`, a directory or a symlink to anything. False when it didn't exist."""
+    if target.is_symlink():
+        target.unlink()
+    elif target.exists():
+        shutil.rmtree(target)
+    else:
+        return False
+    return True
 
 
 # What a purge keeps: ticket states and attempt counts come from run.json, and the

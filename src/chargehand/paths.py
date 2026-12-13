@@ -26,6 +26,7 @@ SUPERVISOR_LOG = "supervisor.log"
 CANCEL = "cancel.request"
 GATES = "gates.json"
 GATES_DIR = "gates"
+VIEW = "view.git"  # in GATES_DIR: the bare view the diff gates use (SPEC §6.6)
 REVIEW = "review.json"
 REVIEW_NOTES = "review-notes.md"
 WS = "ws"

@@ -41,7 +41,28 @@ class UsageError(ChargehandError):
     exit_code = 2
 
 
+class StoppedError(ChargehandError):
+    """A signal stopped the command. The exit code is 128 plus the signal's number."""
+
+    def __init__(self, signal_name: str, signum: int) -> None:
+        self.exit_code = 128 + signum
+        super().__init__(f"stopped by {signal_name}")
+
+
 class RefusedError(ChargehandError):
     """A policy refused the command: not ready, no free slot, no attempts, branch checked out."""
 
     exit_code = 4
+
+
+class ConflictError(ChargehandError):
+    """`accept` found that the run doesn't merge cleanly into the integration branch (AC5.4).
+
+    The CLI prints `paths`, the conflicting paths, on stdout.
+    """
+
+    exit_code = 5
+
+    def __init__(self, message: str, paths: tuple[str, ...]) -> None:
+        self.paths = paths
+        super().__init__(message)

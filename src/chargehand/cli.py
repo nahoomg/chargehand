@@ -17,14 +17,16 @@ from chargehand import (
     classify,
     config,
     cooldown,
+    integrate,
     paths,
+    review,
     runs,
     state,
     supervise,
     tickets,
     usage,
 )
-from chargehand.errors import ChargehandError, UsageError
+from chargehand.errors import ChargehandError, ConflictError, UsageError
 from chargehand.paths import Repo
 
 EXIT_USAGE = 2
@@ -132,6 +134,21 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help=f"print at most N lines (default {runs.SHOW_LINES})",
     )
+    sub = command("review", cmd_review, "record the lead's verdict on a run in review")
+    sub.add_argument("run")
+    sub.add_argument("--verdict", required=True, choices=review.VERDICTS)
+    sub.add_argument("--notes-file", required=True, type=Path, metavar="P")
+    sub.add_argument(
+        "--reviewer",
+        default=review.DEFAULT_REVIEWER,
+        metavar="NAME",
+        help=f"who reviewed it (default {review.DEFAULT_REVIEWER})",
+    )
+    sub = command("accept", cmd_accept, "merge an approved run into its integration branch")
+    sub.add_argument("run")
+    sub = command("reject", cmd_reject, "send a run in review back with feedback")
+    sub.add_argument("run")
+    sub.add_argument("--feedback-file", required=True, type=Path, metavar="P")
     sub = command("cancel", cmd_cancel, "stop an active run")
     sub.add_argument("run")
     sub = command("usage", cmd_usage, "token totals per day, and the cost if [pricing] is set")
@@ -289,15 +306,17 @@ def cmd_mark_done(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_text(path: Path, what: str) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise ChargehandError(f"can't read the {what} file {path}: {e}") from None
+
+
 def cmd_dispatch(args: argparse.Namespace) -> int:
     repo = _repo(args)
     cfg = config.load(repo.root)
-    note = None
-    if args.note_file is not None:
-        try:
-            note = args.note_file.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as e:
-            raise ChargehandError(f"can't read the note file {args.note_file}: {e}") from None
+    note = None if args.note_file is None else _read_text(args.note_file, "note")
     run_id, warnings = runs.dispatch(repo, cfg, args.ticket, args.feature, note)
     _warn(warnings)
     print(run_id)
@@ -374,6 +393,41 @@ def cmd_wait(args: argparse.Namespace) -> int:
 
 def cmd_show(args: argparse.Namespace) -> int:
     print(runs.show(_repo(args), args.run, args.view, args.max_lines), end="")
+    return 0
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    repo = _repo(args)
+    run = runs.find_run(repo, args.run)
+    notes = _read_text(args.notes_file, "notes")
+    updated = review.record(repo, run.run_id, args.verdict, notes, args.reviewer)
+    print(f"{updated.run_id}: {args.verdict}, by {updated.review['reviewer']}")
+    return 0
+
+
+def cmd_accept(args: argparse.Namespace) -> int:
+    repo = _repo(args)
+    cfg = config.load(repo.root)
+    run = runs.find_run(repo, args.run)
+    try:
+        accepted = integrate.accept(repo, cfg, run.run_id)
+    except ConflictError as e:
+        for path in e.paths:  # the result: the conflicting paths, one per line (SPEC §4.1)
+            print(path)
+        raise
+    done = accepted.run
+    print(f"{done.run_id}: integrated into {done.integration_branch} at {done.integrated_sha}")
+    for line in accepted.log:
+        print(line)
+    return 0
+
+
+def cmd_reject(args: argparse.Namespace) -> int:
+    repo = _repo(args)
+    run = runs.find_run(repo, args.run)
+    feedback = _read_text(args.feedback_file, "feedback")
+    rejected = integrate.reject(repo, run.run_id, feedback)
+    print(f"{rejected.run_id}: {rejected.state}")
     return 0
 
 

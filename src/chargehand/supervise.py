@@ -285,11 +285,20 @@ class Supervisor:
             )
             return
         current = self.move("gating", **changes)
-        self.gate(current, git_changes)
+        self.gate(cfg, current, git_changes, outcome.output)
 
-    def gate(self, current: state.Run, git_changes: list[str]) -> None:
+    def gate(
+        self, cfg: Config, current: state.Run, git_changes: list[str], output: dict | None
+    ) -> None:
         """Run the gates; the run goes to review only when none failed (AC4.6)."""
-        report = gates.run_all(self.run_dir, self.ws, current.base_sha, current.branch, git_changes)
+        report = gates.run_all(
+            self.repo,
+            current,
+            cfg,
+            git_changes,
+            test_result=output.get("test_result") if output else None,
+            canceled=self.canceled,
+        )
         log(f"gates: {report.overall}")
         if self.canceled():
             self.end("canceled", detail="canceled during the gates", gates=report.overall)

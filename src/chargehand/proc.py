@@ -16,11 +16,11 @@ import selectors
 import signal
 import subprocess
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from chargehand.errors import ProcError
+from chargehand.errors import ProcError, StoppedError
 
 KILL_GRACE = 5.0  # seconds from SIGTERM to SIGKILL (AC3.3)
 CANCEL_POLL = 1.0  # seconds between cancel checks (SPEC §6.3)
@@ -274,6 +274,50 @@ def _signal_group(pgid: int, sig: int) -> None:
 # Detached children of this process, kept so they're reaped once they end rather than
 # dropped while they run.
 _detached: list[subprocess.Popen[bytes]] = []
+
+
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+
+
+class Stop:
+    """The first stop signal that came inside `stop_on_signals`, if any. Calling it says
+    whether one came, so it can be run_streaming's `canceled`.
+    """
+
+    def __init__(self) -> None:
+        self.signum: int | None = None
+
+    def __call__(self) -> bool:
+        return self.signum is not None
+
+    def check(self) -> None:
+        """Raise StoppedError if a stop signal came."""
+        if self.signum is not None:
+            raise StoppedError(signal.Signals(self.signum).name, self.signum)
+
+
+@contextlib.contextmanager
+def stop_on_signals() -> Iterator[Stop]:
+    """Inside the block, SIGTERM, SIGHUP and SIGINT only note themselves in the Stop it
+    yields, and the code stops where nothing is half done: no exception lands in a cleanup
+    or between a git command and its effect. A signal the process inherited as ignored,
+    like nohup's SIGHUP, stays ignored. Only the main thread may use it.
+    """
+    stop = Stop()
+
+    def note(signum: int, _frame: object) -> None:
+        if stop.signum is None:
+            stop.signum = signum
+
+    saved = {}
+    for signum in STOP_SIGNALS:
+        if signal.getsignal(signum) != signal.SIG_IGN:
+            saved[signum] = signal.signal(signum, note)
+    try:
+        yield stop
+    finally:
+        for signum, handler in saved.items():
+            signal.signal(signum, handler)
 
 
 def spawn_detached(argv: Sequence[str], *, cwd: Path, log_path: Path) -> int:
