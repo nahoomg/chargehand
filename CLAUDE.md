@@ -23,7 +23,7 @@ Docs, read by path (don't @-import them): spec `docs/SPEC.md`, phases `docs/PLAN
 - `cli` parses arguments, prints, and maps errors to exit codes. It's the only module that writes to stdout or calls `sys.exit`.
 - `gitx` runs every git process, with the safe environment of SPEC §6.2. No other module calls git.
 - `proc` spawns every child process (workers, verify commands, probes) in its own process group, with timeouts and kill-on-cancel. No other module uses `subprocess` directly, except `gitx`.
-- `sandbox` builds the command prefix and environment for an isolation mode. It never starts processes itself.
+- `sandbox` builds the command prefix for an isolation mode and chooses the mode. It starts no process itself: its probe and the worker's D-Bus proxy run through `proc`. `confine` runs as its own program before bwrap; it imports only the standard library.
 - `workspace` creates, fetches from and removes run clones. It imports `gitx`, `paths` and `proc`, and it never writes to the user's checkout.
 - `tickets` parses the tickets directory and derives ticket states from data it is handed (run summaries, done marks). It reads no other files, and imports nothing from Chargehand except `paths` and `errors`.
 - `runs` performs `dispatch` (SPEC §6.2) and `clean` (AC8.3) under the state-root lock, from the refusal checks to starting the supervisor. It also handles `cancel`, `wait`, `show` and lost supervisors (AC3.7).
@@ -57,11 +57,14 @@ Docs, read by path (don't @-import them): spec `docs/SPEC.md`, phases `docs/PLAN
 
 ## Known gotchas
 - `agy -p` has hung in non-TTY subprocesses (antigravity-cli issue #318, closed but reported again up to 1.4.x). Phase 0 saw no hang on 1.5.17 (docs/SPIKE.md P2, P3), but agy updates often, so the adapter's `stdin_mode` setting and the watchdog stay.
-- agy signs in through the OS keyring over the session D-Bus, which it finds at `/run/user/<uid>/bus` even in a scrubbed environment. The sandbox can't simply hide that directory (docs/SPIKE.md P5b, SPEC §6.5).
+- agy signs in through the OS keyring over the session D-Bus, which it finds at `/run/user/<uid>/bus` even in a scrubbed environment. The worker gets that bus only through `xdg-dbus-proxy`, filtered to the Secret Service (SPEC §6.5, ADR 0003).
+- A read-only bind doesn't stop `connect()` on a socket, so bwrap mode hides all of `/run`. Abstract sockets, such as the X server's, need Landlock scopes (Linux 6.12).
+- Programs that start on the host in a run clone, such as git, bwrap and xdg-dbus-proxy, are found only in PATH's absolute entries (`proc.which`). An empty or relative entry would run a copy the worker left in the clone.
+- xdg-dbus-proxy 0.1.5 drops sd-bus clients such as `busctl` ("Invalid message header read"). Tests use `tests/fake_dbus.py` as the client.
 - agy's self-updater starts a detached `agy --bg-updater` that leaves the worker's process group. Workers run with `AGY_CLI_DISABLE_AUTO_UPDATE=true` (SPEC §6.4).
 - ruff 0.17's formatter also checks Python code blocks inside Markdown, so `make check` covers the docs too.
 - In headless mode, `agy` soft-denies an action it can't get approval for: the run continues, exits 0, and prints a notice on stderr. Exit 0 doesn't mean the work happened. That's why the classifier reads stderr (SPEC §6.3).
-- `git clone --local` hardlinks object files, so a run clone is cheap and stays valid even if the main repo later runs `git gc`. If the state root is on another filesystem, git copies the objects instead: slower, still correct. Never use `--shared`, which would make clones depend on the main repo's objects.
+- Run clones use `git clone --local --no-hardlinks`. A hardlinked object file shares its inode with the main repo's, so code that writes the clone, even in the sandbox, could rewrite the main repo's objects (ADR 0003). Copies cost disk and time on a large repository, but a clone stays valid even if the main repo later runs `git gc`. Never use `--shared`, which would make clones depend on the main repo's objects.
 - `git merge-tree --write-tree` exits 1 on conflicts and prints the tree OID followed by the conflicted paths (with `--name-only`). Any other non-zero exit is an error.
 - bubblewrap: later mounts cover earlier ones. Bind `--tmpfs $HOME` before re-binding the paths workers may see. Run with `--die-with-parent --unshare-pid --new-session`.
 - The supervisor must outlive the Claude Code Bash call that started it, so spawn it with `start_new_session=True`. Phase 2 verifies this from a real Claude Code session.

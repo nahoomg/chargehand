@@ -17,7 +17,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from chargehand import adapter, gitx, paths, proc, state
+from chargehand import adapter, gitx, paths, proc, sandbox, state
 from chargehand.config import Config, Limits, format_duration
 from chargehand.errors import ProcError
 from chargehand.paths import Repo
@@ -73,7 +73,9 @@ def run_all(
         found.append(scope(view, run.base_sha, head, cfg.limits))
         found.append(tests_not_weakened(view, run.base_sha, head, cfg.limits))
     found.append(secrets(repo, run, cfg, canceled))
-    shell = Shell(ws, adapter.base_env(cfg, run.run_id), cfg.verify.timeout, canceled)
+    # In the sandbox the worker ran in, which dispatch chose (SPEC §6.5).
+    wrap = functools.partial(sandbox.wrap, run.sandbox or "scoped", cfg.sandbox, workdir=ws)
+    shell = Shell(ws, adapter.base_env(cfg, run.run_id), cfg.verify.timeout, canceled, wrap)
     found.append(verify(shell, cfg.verify.commands, test_result))
     values = {"base": run.base_sha, "head": head or "HEAD", "ws": str(ws)}
     found.append(extra(shell, cfg.gates.extra, values))
@@ -277,13 +279,15 @@ def _leaks(report: Path) -> list[str]:
 @dataclass(frozen=True)
 class Shell:
     """Where and how the verify and extra commands run: in the clone, with repository
-    code's environment (SPEC §6.4), each with `[verify] timeout`.
+    code's environment (SPEC §6.4), each with `[verify] timeout`, and in bwrap mode inside
+    the sandbox, which `wrap` adds (SPEC §6.5).
     """
 
     ws: Path
     env: dict[str, str]
     timeout: int  # seconds
     canceled: Callable[[], bool] | None = None
+    wrap: Callable[[list[str]], list[str]] = list
 
 
 def verify(shell: Shell, commands: Sequence[str], test_result: str | None) -> Gate:
@@ -329,7 +333,12 @@ def run_commands(shell: Shell, commands: Sequence[str]) -> tuple[list[str], tupl
         tail.append(f"$ {command}")
         try:
             done = _capture(
-                ["sh", "-c", command], shell.ws, shell.env, shell.timeout, shell.canceled, tail
+                shell.wrap(["sh", "-c", command]),
+                shell.ws,
+                shell.env,
+                shell.timeout,
+                shell.canceled,
+                tail,
             )
         except ProcError as e:
             failures.append(f"`{command}` couldn't run: {e}")

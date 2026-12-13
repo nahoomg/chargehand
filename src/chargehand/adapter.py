@@ -1,7 +1,8 @@
 """The agy command line for one worker: argv, stdin and environment (SPEC §6.4).
 
 The environment is built from scratch, so nothing from the lead's shell reaches the
-worker except what §6.4 names (AC3.1). The sandbox prefix arrives in Phase 4.
+worker except what §6.4 names (AC3.1). In bwrap mode the command runs inside the
+worker's sandbox (§6.5).
 """
 
 import json
@@ -12,7 +13,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from chargehand import paths
+from chargehand import paths, sandbox
 from chargehand.config import Config, format_duration
 from chargehand.errors import ChargehandError
 
@@ -22,28 +23,21 @@ PRINT_TIMEOUT_MIN = 60
 
 @dataclass(frozen=True)
 class WorkerCommand:
-    argv: tuple[str, ...]
+    argv: tuple[str, ...]  # with the sandbox's prefix in bwrap mode
     env: dict[str, str]
     stdin: str  # "devnull" or "pty"
     input_text: str | None  # the stream-json event for stdin, when prompt_via = "stream"
-    binary_dirs: tuple[Path, ...]  # where the binary lives, for the sandbox to ro-bind
+    binary_dirs: tuple[Path, ...]  # where the binary lives, which the sandbox ro-binds
 
 
-def sandbox_mode(config: Config) -> str:
-    """The isolation mode a worker runs in, as run.json records it (never "auto").
+def build(
+    config: Config, run_id: str, run_dir: Path, mode: str, bus: Path | None = None
+) -> WorkerCommand:
+    """The worker's command for one run in `mode`, with the brief from `run_dir` (SPEC §6.4).
 
-    Until Phase 4 brings bwrap, `auto` means `scoped`, and `bwrap` is refused rather than
-    quietly running the worker without a sandbox.
+    In bwrap mode it runs in the worker's sandbox, with `bus`, the filtered session bus
+    (§6.5), and gets `--dangerously-skip-permissions`; in scoped mode it never does (AC7.2).
     """
-    if config.sandbox.mode == "bwrap":
-        raise ChargehandError(
-            '[sandbox] mode = "bwrap" arrives in Phase 4; use "auto" or "scoped" until then'
-        )
-    return "scoped"
-
-
-def build(config: Config, run_id: str, run_dir: Path, sandbox: str) -> WorkerCommand:
-    """The worker's command for one run, with the brief from `run_dir` (SPEC §6.4)."""
     worker = config.worker
     prefix, binary_dirs = resolve_binary(worker.binary)
     brief_text = (run_dir / paths.BRIEF).read_text(encoding="utf-8")
@@ -62,9 +56,11 @@ def build(config: Config, run_id: str, run_dir: Path, sandbox: str) -> WorkerCom
         argv += ["--model", worker.model]
     if worker.effort:
         argv += ["--effort", worker.effort]
-    if sandbox == "bwrap":  # never in scoped mode, where agy's own permission rules apply
+    if mode == "bwrap":  # never in scoped mode, where agy's own permission rules apply
         argv.append("--dangerously-skip-permissions")
     argv += worker.extra_args
+    binds = sandbox.Worker(binary_dirs, run_dir / paths.SCHEMA, bus)
+    argv = sandbox.wrap(mode, config.sandbox, argv, run_dir / paths.WS, binds)
     env = worker_env(config, run_id)
     return WorkerCommand(tuple(argv), env, worker.stdin_mode, input_text, binary_dirs)
 

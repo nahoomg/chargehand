@@ -75,7 +75,7 @@ class Run:
     branch: str
     integration_branch: str
     run_ref: str
-    sandbox: str | None = None  # the mode chosen when the worker starts; never "auto"
+    sandbox: str | None = None  # the mode dispatch chose (scoped or bwrap); never "auto"
     auth: str
     model: str
     supervisor_pid: int | None = None

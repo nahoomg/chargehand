@@ -12,12 +12,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from chargehand import (
-    adapter,
     brief,
     cooldown,
     gitx,
     paths,
     proc,
+    sandbox,
     state,
     supervise,
     tickets,
@@ -71,7 +71,8 @@ def dispatch(
     so no attempt is spent.
     """
     feature_name, number = tickets.parse_ticket_arg(ticket_arg, feature)
-    adapter.sandbox_mode(config)  # refuses bwrap until Phase 4, before anything is made
+    # Before anything is made: a bwrap setting whose probe fails refuses (AC7.3).
+    choice = sandbox.choose(config.sandbox)
     with state.locked(repo):
         lost = reap_lost(repo)
         view = overview(repo, config, feature_name)
@@ -113,6 +114,7 @@ def dispatch(
             run_ref=workspace.run_ref(run_id),
             auth=config.worker.auth,
             model=config.worker.model,
+            sandbox=choice.mode,
             created_at=state.now(),
         )
         run_dir = state.create_run(repo, run)
@@ -148,7 +150,12 @@ def dispatch(
             with contextlib.suppress(ChargehandError, OSError):
                 workspace.discard_run(repo, run_id)
             raise
-    return run_id, [*lost, *view.warnings]
+    unsandboxed = (
+        [f"no sandbox: {choice.detail}"]
+        if config.sandbox.mode == "auto" and choice.mode == "scoped"
+        else []
+    )
+    return run_id, [*lost, *unsandboxed, *view.warnings]
 
 
 def reap_lost(repo: Repo) -> list[str]:

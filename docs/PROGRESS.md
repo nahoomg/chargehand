@@ -287,3 +287,85 @@ Append one entry per session, newest at the bottom. Keep each entry short and fa
   1. Read PR #4's CI. Check that it's green and that `test_ac4_4_secrets_gate` ran, not skipped, in the `pytest -q -rs` summary. If gitleaks 8.16.0 breaks the test, fix the gate or the test in a `fix:` or `test:` commit.
   2. The human merges #1, #2, #3, then #4, each with a merge commit, clicking **Update branch** on each PR after the one below it merges.
   3. Phase 4 is already running in its own worktree session. It merges this branch.
+
+### 2026-12-11/12 — Phase 4: sandbox, real worker, doctor and plugin — session 5
+- **Done:**
+  - Branch `phase-4-sandbox-worker-doctor-plugin`, started in its own worktree at the user's request while Phase 3 was in review. It was cut from `phase-3-gates-review-integration` at `519b29f`, and Phase 3's head `4f1ea4e` was merged in (`464c66f`) once PR #4 was open. PR #5 is stacked on #4, with base `phase-3-gates-review-integration`.
+  - Planned work:
+    - `7bab553` the SPEC decisions and ADR 0003;
+    - `74b3dae` the sandbox, the `confine` launcher and `proc.helper`;
+    - `0c20cf5` doctor;
+    - `e29396f` the sandbox wired into dispatch, the supervisor, the gates and accept;
+    - `6634781` the plugin;
+    - `6abe316` the live smoke test;
+    - `febec38` the README;
+    - `c037507` the hook, aligned with the current docs;
+    - `c8af76e` the brief's result fields (SPIKE P6b);
+    - `2135efd` the spike reruns.
+  - Review fixes:
+    - first pass: `ce66015`, `aaf942a`, `4fd1f05`, `a66e457`, `43ccf42`;
+    - second pass: `2941abc`, `0a10470`, `cab7e12`, `c6f0b80`, `6d9a178`, `b24cfaa`;
+    - third pass: `883559c` and `49394d5`.
+  - CI and other fixes: `b7452fa`, `4333d77`, `73e4ffb` (doctor under `stop_on_signals`, from Phase 3's hand-over note) and `2dca9de` (the toy repo's `.gitignore`, from the first live run).
+- **Verification:**
+  - `make check` at `49394d5`: 725 passed, 1 skipped, 1 deselected, on uv's Python 3.14.10.
+    - The skip is `test_ac4_4_secrets_gate` (marker `gitleaks`): gitleaks isn't installed here, and CI installs it.
+    - The deselected one is the live test.
+    - Every `bwrap`, Landlock (ABI 8 here) and private-bus test ran. CI skips the Landlock ones if its kernel lacks ABI 6.
+  - `claude plugin validate ./plugin --strict` and `claude plugin validate .claude-plugin/marketplace.json --strict`, with the desktop app's bundled Claude Code 2.1.309: `✔ Validation passed`. The only warning is a missing listing icon.
+  - The user's plugin install check (2026-12-11): after `/plugin marketplace add <worktree>` and `/plugin install chargehand@chargehand`, `/chargehand` and the reviewer agent both appear.
+  - `uv run chargehand doctor --live`, in a toy copy set to the real agy with `mode = "auto"`:
+    - exit 0, and `sandbox: bwrap`;
+    - `live: agy answered 'ok' in bwrap mode (10669 tokens)`;
+    - warnings only for the missing `~/.cargo` paths, gitleaks being optional, and no TDD skill.
+  - **Live smoke test** (`CHARGEHAND_LIVE=1 uv run pytest -q -m live -rs`, SPEC §12.2):
+    - First run: the real worker did `calc/01` test-first, committed `feat(calc): add sub function`, reported `done`, and passed verify. The commits gate failed on the `__pycache__/` its own pytest left untracked: 33 s, 32,707 tokens. Fixed in the toy repo (`2dca9de`).
+    - Rerun: **passed**. `calc-01-a1`, sandbox `bwrap`, state `review`, gates `pass`, 35 s, 32,677 tokens (31,098 input, 1,579 output, 84,904 read from cache).
+  - The escape canary: `test_ac7_2_skip_permissions_only_in_bwrap` shows the `escape` scenario's file reaching the real home in scoped mode only.
+  - Spike reruns, each approved by the user (docs/SPIKE.md, "Phase 4 reruns"):
+    - P1b: the updater switch held;
+    - P5c: sign-in works through the filtered proxy;
+    - P6b: `structured_output` is valid, but the model never sees the schema;
+    - P7: workspace skills are found.
+  - Reviewer subagent:
+    - pass 1: 1 blocker (hardlinked run clones let sandboxed code rewrite the main repo's objects) and 5 majors, all fixed with tests;
+    - pass 2: 4 majors, all fixed: bwrap and git started from relative PATH entries, an old python3 crashing the guard, more guard forms, LC_CTYPE;
+    - pass 3: two regressions from those fixes, both fixed with tests: `flock … agy` was allowed again, and a stop signal during doctor's probe was dropped;
+    - pass 4: "No correctness gaps found." It also reran its repro scripts: doctor now exits 143 on a SIGTERM during the probe, 59 ms after the signal.
+  - CI on PR #5: green on `49394d5` (`ci` and GitGuardian).
+- **Decisions and why:**
+  - **The user's choices** (ADR 0003): the worker reaches the session bus only through `xdg-dbus-proxy --filter --talk=org.freedesktop.secrets`; Landlock scopes close the X11 escape where the kernel allows; and the write-paths risk is recorded, with a follow-up.
+  - **My calls, within the approved approach** (recorded in ADR 0003 and SPEC):
+    - bwrap mode hides all of `/run`, because `/run/docker.sock` meant root for this `docker`-group user;
+    - run clones copy their objects (`--no-hardlinks`);
+    - git, bwrap and the proxy start only from PATH's absolute entries;
+    - `--unshare-ipc`.
+  - **Mode and probe.** dispatch chooses the sandbox mode before it makes anything, refuses a bwrap whose probe fails, and records the mode in `run.json`. The merged verify keeps bwrap for a run gated in it. The probe needs xdg-dbus-proxy when there's a session bus.
+  - **The brief names the result's fields:** agy enforces `structured_output`'s shape, but the model never sees the schema (P6b).
+  - **Guard.** hooks.json uses exec form (`python3` with the script as its argument) and `onFailure: block` (Claude Code 2.1.295 or later). The guard splits commands with shlex, keeps `#` literal, and counts parentheses in substitutions.
+  - **Tests.**
+    - `tests/fake_dbus.py` stands in for D-Bus services and clients, since xdg-dbus-proxy 0.1.5 drops sd-bus clients such as busctl.
+    - `isolated_env` hides the real session bus and points `TMPDIR` under the test's own temporary directory, so `no_orphans` sees helper processes.
+- **Deviations from the spec:**
+  - SPEC changed:
+    - §3.1, §4.1, §4.7, §5, §6.2, §6.3, §6.4, §6.5, §6.7, §7;
+    - §8.1, §8.5, §10 and §12.1;
+    - AC7.1.
+  - ADR 0002's hardlink consequence now points to ADR 0003.
+  - The planned `feat(adapter): apply spike findings for stdin and prompt modes` became `c8af76e`, a brief change. Phase 2's adapter already had pty and stream input.
+  - Commits beyond PLAN's six: docs, the wiring, the merge, the hook docs fixes, the spike docs, and the review and CI fixes.
+  - The Phase 2 and 3 "bwrap arrives in Phase 4" refusal tests now test the refusal of a bwrap whose probe fails. `test_ac4_4_missing_gitleaks` hides only gitleaks (`2941abc`).
+  - The PR opened before the first review pass finished, so CI could run in parallel.
+- **Open issues:**
+  - **Follow-up the user chose:** test agy with its state directory bound read-only, and decide whether the `rw_paths` defaults should be empty (ADR 0003's write-paths risk).
+  - **Accepted risks** (ADR 0003): unlocked keyring items, localhost TCP, sockets outside `/run`, `/tmp` and `$HOME`, and abstract sockets without Landlock. gh's token, with `repo` and `workflow` scopes, is in this machine's keyring.
+  - **Not yet seen in a real Claude Code session:** the guard blocking a call through exec form. One blocked `agy --version` in the human's scratch-repo session would settle it.
+  - **Soft-deny patterns:** still guesses (no soft-deny observed).
+- **Quota:**
+  - agy:
+    - 2026-12-11: 2 prompts (P6b, P7), 44,364 tokens, plus prompt-free `agy models` ×2 and `agy --version`;
+    - 2026-12-12: `doctor --live` (10,669 tokens) and two live smoke runs (32,707 and 32,677).
+  - Claude: the 5-hour limit stopped the session twice (2026-12-11 around 12:50, and 18:45 to 2026-12-12).
+- **Exact next step:**
+  1. The human merges #1, #2, #3, #4, then #5, each with a merge commit, clicking **Update branch** on each PR after the one below it merges.
+  2. Then Phase 5 (dogfood and decide), after a week of real use. The read-only agy state directory follow-up can go first.

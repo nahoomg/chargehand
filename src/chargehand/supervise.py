@@ -7,6 +7,7 @@ the outcome and runs the gates.
 """
 
 import collections
+import contextlib
 import os
 import signal
 import sys
@@ -22,6 +23,7 @@ from chargehand import (
     gates,
     paths,
     proc,
+    sandbox,
     state,
     workspace,
 )
@@ -149,18 +151,21 @@ class Supervisor:
             return
         try:
             cfg = config.load(self.repo.root)
-            sandbox = adapter.sandbox_mode(cfg)
+            # dispatch chose the mode and recorded it (AC7.3).
+            mode = current.sandbox or sandbox.choose(cfg.sandbox).mode
         except ChargehandError as e:
             self.end("failed", reason="setup_failed", detail=str(e))
             return
-        current = self.move("running", started_at=state.now(), sandbox=sandbox)
-        if self.setup(cfg):
+        current = self.move("running", started_at=state.now(), sandbox=mode)
+        if self.setup(cfg, mode):
             # What the setup commands left, so only the worker is blamed for later changes.
             setup_config = workspace.git_config(self.repo, self.run_id)
-            self.work(cfg, current, sandbox, setup_config)
+            self.work(cfg, current, mode, setup_config)
 
-    def setup(self, cfg: Config) -> bool:
-        """Run the `[setup] commands` in the clone (SPEC §6.3 step 2). False if the run ended."""
+    def setup(self, cfg: Config, mode: str) -> bool:
+        """Run the `[setup] commands` in the clone, in the run's sandbox (SPEC §6.3 step 2).
+        False if the run ended.
+        """
         env = adapter.base_env(cfg, self.run_id)
         for command in cfg.setup.commands:
             log(f"setup: {command}")
@@ -171,7 +176,7 @@ class Supervisor:
                 log(f"  {line}")
 
             finished = proc.run_streaming(
-                ["sh", "-c", command],
+                sandbox.wrap(mode, cfg.sandbox, ["sh", "-c", command], self.ws),
                 cwd=self.ws,
                 env=env,
                 on_stdout=keep,
@@ -195,21 +200,25 @@ class Supervisor:
                 return False
         return True
 
-    def work(
-        self, cfg: Config, current: state.Run, sandbox: str, setup_config: bytes | None
-    ) -> None:
-        """Run the worker, fetch its branch back, classify the outcome, then gate it."""
-        try:
-            command = adapter.build(cfg, self.run_id, self.run_dir, sandbox)
-        except (ChargehandError, OSError) as e:
-            self.end("failed", reason="worker_error", detail=f"can't start the worker: {e}")
-            return
+    def work(self, cfg: Config, current: state.Run, mode: str, setup_config: bytes | None) -> None:
+        """Run the worker, fetch its branch back, classify the outcome, then gate it.
+
+        In bwrap mode the worker's filtered session bus runs only while the worker does.
+        """
         results: list[dict] = []
         events_path, stderr_path = self.run_dir / paths.EVENTS, self.run_dir / paths.STDERR
-        with (
-            events_path.open("a", encoding="utf-8") as events,
-            stderr_path.open("a", encoding="utf-8") as errors,
-        ):
+        address = sandbox.session_bus() if mode == "bwrap" else None
+        with contextlib.ExitStack() as stack:
+            try:
+                bus = stack.enter_context(
+                    sandbox.worker_bus(address, log_path=self.run_dir / paths.SUPERVISOR_LOG)
+                )
+                command = adapter.build(cfg, self.run_id, self.run_dir, mode, bus)
+            except (ChargehandError, OSError) as e:
+                self.end("failed", reason="worker_error", detail=f"can't start the worker: {e}")
+                return
+            events = stack.enter_context(events_path.open("a", encoding="utf-8"))
+            errors = stack.enter_context(stderr_path.open("a", encoding="utf-8"))
 
             def on_stdout(line: str) -> None:
                 events.write(line + "\n")
@@ -221,7 +230,7 @@ class Supervisor:
                 errors.write(line + "\n")
                 errors.flush()
 
-            log(f"worker: {command.argv[0]}")
+            log(f"worker in {mode} mode: {command.argv[0]}")
             try:
                 finished = proc.run_streaming(
                     command.argv,

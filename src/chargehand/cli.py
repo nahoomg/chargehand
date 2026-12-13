@@ -17,6 +17,7 @@ from chargehand import (
     classify,
     config,
     cooldown,
+    doctor,
     integrate,
     paths,
     review,
@@ -162,6 +163,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="keep only run.json and feedback.md, and delete the run ref",
     )
+    sub = command("doctor", cmd_doctor, "check tools, config, sandbox and agy")
+    sub.add_argument("--live", action="store_true", help="also send agy one tiny real prompt")
     # The supervisor's entry point (SPEC §5). Without help= it stays out of the listing.
     sub = commands.add_parser("_supervise")
     _add_global_options(sub)
@@ -468,6 +471,18 @@ def cmd_usage(args: argparse.Namespace) -> int:
         rows.append(row)
     _print_table([*header, "COST"] if priced else header, rows)
     return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    report = doctor.run(_repo(args), live=args.live)
+    if args.json:
+        checks = [{"name": c.name, "level": c.level, "detail": c.detail} for c in report.checks]
+        _print_json({"sandbox": report.sandbox, "errors": report.errors, "checks": checks})
+    else:
+        for check in report.checks:
+            print(f"{check.level:<5}  {check.name}: {check.detail}")
+        print(f"sandbox: {report.sandbox or 'none'}")
+    return 1 if report.errors else 0
 
 
 def cmd_supervise(args: argparse.Namespace) -> int:

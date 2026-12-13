@@ -12,7 +12,9 @@ import contextlib
 import math
 import os
 import pty
+import select
 import selectors
+import shutil
 import signal
 import subprocess
 import time
@@ -26,9 +28,25 @@ KILL_GRACE = 5.0  # seconds from SIGTERM to SIGKILL (AC3.3)
 CANCEL_POLL = 1.0  # seconds between cancel checks (SPEC §6.3)
 DRAIN_TIMEOUT = 2.0  # seconds to read what a process outside the group still writes
 STOP_TIMEOUT = 10.0  # seconds a SIGKILLed group gets to go away
+READY_TIMEOUT = 10.0  # seconds a helper gets to say it's ready
 MAX_LINE = 1 << 23  # characters; a longer line is passed on in pieces
 _TICK = 0.1  # seconds; the leader's exit wakes nothing while another process holds the pipes
 _CHUNK = 1 << 16
+
+
+def absolute_path(path: str | None = None) -> str:
+    """PATH (the given one, or this process's) without its empty and relative entries.
+
+    Those resolve against the working directory, and a program Chargehand starts on the
+    host, such as git or bwrap, may start in a run clone that the worker wrote (SPEC §6.5).
+    """
+    given = os.environ.get("PATH", os.defpath) if path is None else path
+    return os.pathsep.join(entry for entry in given.split(os.pathsep) if Path(entry).is_absolute())
+
+
+def which(name: str) -> str | None:
+    """`name`'s path in PATH's absolute directories, or None."""
+    return shutil.which(name, path=absolute_path())
 
 
 @dataclass(frozen=True)
@@ -350,6 +368,74 @@ def kill_detached(pid: int) -> None:
             _signal_group(pid, signal.SIGKILL)
             with contextlib.suppress(subprocess.TimeoutExpired):
                 child.wait(timeout=STOP_TIMEOUT)
+
+
+@contextlib.contextmanager
+def helper(
+    make_argv: Callable[[int], Sequence[str]],
+    *,
+    cwd: Path,
+    env: Mapping[str, str],
+    log_path: Path | None = None,
+    ready_timeout: float = READY_TIMEOUT,
+    kill_grace: float = KILL_GRACE,
+) -> Iterator[int]:
+    """Run a helper process, such as the D-Bus proxy, for the length of the block.
+
+    `make_argv` gets the number of a file descriptor, the write end of a pipe, that the
+    helper inherits. The helper writes one byte there once it's ready, and should exit when
+    the pipe's other end closes. The block starts only then. The helper runs in a new
+    session, with stdin from /dev/null and its output going to the end of `log_path` (or
+    nowhere). However the block ends, the pipe is closed and the helper's whole group gets
+    SIGTERM, then SIGKILL after `kill_grace` seconds, and is reaped. Yields its PID.
+    """
+    ready, write_end = os.pipe()
+    try:
+        with (log_path or Path(os.devnull)).open("ab") as log:
+            child = subprocess.Popen(
+                list(make_argv(write_end)),
+                cwd=cwd,
+                env=dict(env),
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=log,
+                pass_fds=(write_end,),
+                start_new_session=True,
+            )
+    except OSError as e:
+        os.close(ready)
+        raise ProcError(f"can't start {e.filename or 'the helper'}: {e.strerror or e}") from None
+    finally:
+        os.close(write_end)
+    try:
+        readable, _, _ = select.select([ready], [], [], ready_timeout)
+        if not readable:
+            raise ProcError(f"{child.args[0]} wasn't ready after {ready_timeout:g}s")
+        if not os.read(ready, 1):
+            raise ProcError(f"{child.args[0]} exited before it was ready")
+        yield child.pid
+    finally:
+        os.close(ready)
+        _end_group(child, kill_grace)
+
+
+def _end_group(child: subprocess.Popen[bytes], kill_grace: float) -> None:
+    """SIGTERM `child`'s group, SIGKILL it after `kill_grace` seconds, then reap `child`.
+
+    `child` leads the group and is reaped last, so its group id can't be reused while the
+    group is signalled.
+    """
+    _signal_group(child.pid, signal.SIGTERM)
+    deadline = time.monotonic() + kill_grace
+    killed = False
+    while group_members(child.pid):
+        if not killed and time.monotonic() >= deadline:
+            _signal_group(child.pid, signal.SIGKILL)
+            killed, deadline = True, time.monotonic() + STOP_TIMEOUT
+        elif killed and time.monotonic() >= deadline:
+            raise ProcError(f"process group {child.pid} is still there after SIGKILL")
+        time.sleep(0.02)
+    child.wait()
 
 
 @dataclass(frozen=True)

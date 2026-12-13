@@ -322,7 +322,14 @@ def secrets_gate(fetched, setting="required"):
     ids=["required", "optional"],
 )
 def test_ac4_4_missing_gitleaks(fetched, monkeypatch, setting, result):
-    monkeypatch.setattr(gates.shutil, "which", lambda name: None)
+    real_which = gates.shutil.which
+    monkeypatch.setattr(
+        gates.shutil,
+        "which",
+        lambda name, *args, **kwargs: (
+            None if name == "gitleaks" else real_which(name, *args, **kwargs)
+        ),
+    )
     gate = secrets_gate(fetched, setting)
     sep = ", and" if setting == "required" else ";"
     detail = f'gitleaks isn\'t installed{sep} [gates] gitleaks = "{setting}"'

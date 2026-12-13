@@ -1,6 +1,8 @@
 """The safe git runner and its plumbing helpers (SPEC §6.2, ADR 0002)."""
 
+import os
 import re
+from pathlib import Path
 
 import pytest
 from support import commit, git, install_hook, make_repo
@@ -68,6 +70,41 @@ def test_clone_and_checkout_skip_template_hooks(repo, tmp_path):
     assert not marker.exists()
     git(ws, "checkout", "-q", "-b", "control")  # the hook does work
     assert marker.exists()
+
+
+def test_a_clone_shares_no_object_file_with_its_source(repo, tmp_path):
+    # Code that writes the clone could otherwise rewrite the main repo's objects through
+    # a shared inode, from inside the sandbox too (ADR 0003).
+    git(repo, "gc", "-q")  # a pack as well as loose objects
+    commit(repo, {"calc.py": "# loose\n"})
+    ws = tmp_path / "run" / "ws"
+    ws.parent.mkdir()
+    gitx.clone_local(repo, ws)
+    source = {
+        (p.stat().st_dev, p.stat().st_ino)
+        for p in (repo / ".git" / "objects").rglob("*")
+        if p.is_file()
+    }
+    copies = [p for p in (ws / ".git" / "objects").rglob("*") if p.is_file()]
+    assert copies
+    assert all(p.stat().st_nlink == 1 for p in copies)
+    assert not {(p.stat().st_dev, p.stat().st_ino) for p in copies} & source
+
+
+def test_git_starts_by_its_absolute_path(repo, tmp_path, monkeypatch):
+    # git runs in run clones. An empty PATH entry means the working directory, where the
+    # worker could have left a `git` of its own (SPEC §6.5).
+    ws = tmp_path / "run" / "ws"
+    ws.parent.mkdir()
+    gitx.clone_local(repo, ws)
+    gitx.checkout_new_branch(ws, "crew/calc-01-a1", gitx.rev_parse(repo, "HEAD"))
+    canary = tmp_path / "escaped"
+    (ws / "git").write_text(f"#!/bin/sh\ntouch {canary}\n")
+    (ws / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f":.:{os.environ['PATH']}")
+    assert gitx.status_porcelain(gitx.Clone(ws)) == ["?? git"]
+    assert not canary.exists()
+    assert all(Path(entry).is_absolute() for entry in gitx.env()["PATH"].split(os.pathsep))
 
 
 def test_update_ref_compare_and_swap(repo):

@@ -247,21 +247,23 @@ Each `feat` commit includes the tests for what it adds.
 **Goal:** workers and repository code run in the sandbox, the adapter matches the real `agy` (from SPIKE), `doctor` checks the setup, the Claude Code plugin is valid and installed, and one live run passes.
 
 **Tasks**
-- [ ] `sandbox.py`: `scoped`, `bwrap` and `auto` with the probe (SPEC §6.5). Apply it to the worker, setup, verify, extra and `verify_merged`. Remove Phase 2's `bwrap` refusal in `dispatch`, and Phase 3's in `accept` (`test_ac5_5_merged_verify_refuses_bwrap_until_phase_4`).
-- [ ] Close the session-bus gap in SPEC §6.5 (docs/SPIKE.md P5b). Either expose only what agy's sign-in needs, for example the bus socket alone or a D-Bus proxy limited to the Secret Service, and test that `systemd --user` and the SSH and gpg agent sockets are unreachable from the sandbox; or record the accepted risk in an ADR.
-- [ ] Rerun SPIKE P6 (`structured_output`) and P7 (workspace skills) once the agy quota allows. Confirm that `AGY_CLI_DISABLE_AUTO_UPDATE=true` works: at least 15 minutes after the last agy run (agy's update debounce), run `agy models` with it set and check that no `agy --bg-updater` starts. Update SPEC where the results disagree with agy's docs.
-- [ ] `adapter.py`: apply the SPIKE findings (pty stdin and stream input if needed, agy install paths).
-- [ ] `doctor.py` and `chargehand doctor [--live]` (AC8.4).
-- [ ] Plugin:
+- [x] `sandbox.py`: `scoped`, `bwrap` and `auto` with the probe (SPEC §6.5). Apply it to the worker, setup, verify, extra and `verify_merged`. Remove Phase 2's `bwrap` refusal in `dispatch`, and Phase 3's in `accept` (`test_ac5_5_merged_verify_refuses_bwrap_until_phase_4`).
+- [x] Close the session-bus gap in SPEC §6.5 (docs/SPIKE.md P5b). Either expose only what agy's sign-in needs, for example the bus socket alone or a D-Bus proxy limited to the Secret Service, and test that `systemd --user` and the SSH and gpg agent sockets are unreachable from the sandbox; or record the accepted risk in an ADR.
+- [x] Rerun SPIKE P6 (`structured_output`) and P7 (workspace skills) once the agy quota allows. Confirm that `AGY_CLI_DISABLE_AUTO_UPDATE=true` works: at least 15 minutes after the last agy run (agy's update debounce), run `agy models` with it set and check that no `agy --bg-updater` starts. Update SPEC where the results disagree with agy's docs.
+- [x] `adapter.py`: apply the SPIKE findings (pty stdin and stream input if needed, agy install paths).
+
+  Phase 2's adapter already had pty stdin and stream input, and the sandbox binds agy's directories. The one finding that needed code, SPIKE P6b (the model never sees `--json-schema`'s schema), changed the brief instead (SPEC §4.7).
+- [x] `doctor.py` and `chargehand doctor [--live]` (AC8.4).
+- [x] Plugin:
   - check `plugin/.claude-plugin/plugin.json`, `plugin/hooks/hooks.json` and `.claude-plugin/marketplace.json` against the current Claude Code docs (plugins reference and marketplace reference), and fix any drift;
   - run `claude plugin validate ./plugin` and `claude plugin validate .`;
   - make the guard fail closed on any input that isn't a JSON object with the expected fields (exit 2; a crash exits 1, which Claude Code treats as allow), and block `agy` started through `env`, `nohup`, `command` or `exec`. AC9.1's test covers each case.
-- [ ] Tests for the guard and the manifest. The live smoke test in `tests/live/`.
-- [ ] Ask the human to:
+- [x] Tests for the guard and the manifest. The live smoke test in `tests/live/`.
+- [x] Ask the human to:
   - install the plugin in a scratch repo with `/plugin marketplace add <abs path>` and `/plugin install chargehand@chargehand`;
   - confirm `/chargehand` and the `chargehand-reviewer` agent appear.
   Record the result in PROGRESS.
-- [ ] README: what it is, install, a quick start with `scripts/demo.sh`, configuration, the safety model (sandbox, gates, review, no push), compliance (one account, official binary, link to `docs/RESEARCH.md`), limitations, and credits (Matt Pocock's skills, gitleaks, bubblewrap).
+- [x] README: what it is, install, a quick start with `scripts/demo.sh`, configuration, the safety model (sandbox, gates, review, no push), compliance (one account, official binary, link to `docs/RESEARCH.md`), limitations, and credits (Matt Pocock's skills, gitleaks, bubblewrap).
 
 **Acceptance criteria:** AC7.1–AC7.3, AC8.4, AC9.1, AC9.2, and SPEC §12.2.
 

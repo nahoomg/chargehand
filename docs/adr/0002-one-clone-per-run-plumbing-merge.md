@@ -13,6 +13,6 @@ Worktrees share refs, stash, hooks and config with the main repository. A worker
 
 ## Consequences
 - This needs git 2.38 or later.
-- Each clone has its own build cache, so a run's first build is slow. Hardlinks keep disk use small.
+- Each clone has its own build cache, so a run's first build is slow. Hardlinks kept disk use small until ADR 0003. A hardlinked object file let code that writes the clone rewrite the main repo's objects, so clones now copy them.
 - Workers can't change the main repository's refs, stash, hooks or config, even without the sandbox.
 - Integration never touches a working tree or index, so it's safe while the human keeps working.
