@@ -68,7 +68,7 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC5.7** A ticket gets at most `max_attempts` runs. Runs that end `quota`, `auth`, `canceled` or `supervisor_lost` don't count.
 
 **F6. Quota and usage** (§6.8)
-- **AC6.1** A `quota` outcome starts a cooldown of 5, 10, 20, 40, then 60 minutes on each further quota outcome. During it, `dispatch` refuses and shows the end time. A run that reaches `review` resets it.
+- **AC6.1** A `quota` outcome starts a cooldown of 5, 10, 20, 40, then 60 minutes on each further quota outcome, or until the reset time agy reports, when it reports one. During it, `dispatch` refuses and shows the end time. A run that reaches `review` resets it.
 - **AC6.2** `usage` sums each run's token usage per UTC day. It shows a cost only when `[pricing]` is set.
 
 **F7. Sandbox** (§6.5)
@@ -120,7 +120,7 @@ Cut in this order: `usage` (F6.2), `verify_merged` (AC5.5, default it to false),
 | `cancel <run>` | Stops an active run. |
 | `clean [--run R \| --finished] [--purge]` | Removes run clones (AC8.3). |
 | `usage [--since YYYY-MM-DD]` | Token totals per day, plus cost if `[pricing]` is set. |
-| `doctor [--live]` | Checks the setup: git 2.38 or later; Python 3.12 or later; `agy` found, with its version (minimum from docs/SPIKE.md); `chargehand.toml` valid and verify commands set (warn if empty); sandbox mode and probe; gitleaks 8.16 or later if `required`; tickets parse; the integration branch isn't checked out; `.agents/skills/tdd/SKILL.md` present (warn). `--live` adds a real "reply ok" prompt and checks the envelope. |
+| `doctor [--live]` | Checks the setup: git 2.38 or later; Python 3.12 or later; `agy` found, with its version (1.5.17 or later, from docs/SPIKE.md); `chargehand.toml` valid and verify commands set (warn if empty); sandbox mode and probe; gitleaks 8.16 or later if `required`; tickets parse; the integration branch isn't checked out; `.agents/skills/tdd/SKILL.md` present (warn). `--live` adds a real "reply ok" prompt and checks the envelope. |
 
 Durations are written `90s`, `15m` or `1h`. Ticket arguments accept `feature/NN`, or `NN` together with `--feature`.
 
@@ -149,7 +149,7 @@ prompt_via = "argv"
 extra_args = []
 soft_deny_patterns = ['(?i)soft[- ]?denied', '(?i)requires approval']
 quota_patterns = ['(?i)\b429\b', '(?i)resource_exhausted', '(?i)quota', '(?i)rate limit']
-auth_patterns = ['(?i)authentication required']
+auth_patterns = ['(?i)authentication required', '(?i)please sign in']
 
 [sandbox]
 mode = "auto"
@@ -185,8 +185,9 @@ output_per_mtok = 0.0
 
 Notes:
 - `model = ""` and `effort = ""` mean the account default; the flags are left out. `agy models` lists the slugs.
-- `auth = "api_key"` passes through the one variable named by `api_key_env`. Phase 0 records which name `agy` reads and how it selects key mode.
-- `stdin_mode` is `devnull` or `pty` (a pseudo-terminal on stdin only). `prompt_via` is `argv` (`-p <brief>`) or `stream` (the brief as one stream-json input event). Phase 0 sets both defaults.
+- `auth = "api_key"` passes through the one variable named by `api_key_env`. agy reads `GEMINI_API_KEY`, and uses it only when its settings say `"modelProvider": "gemini"` (agy's docs; docs/SPIKE.md P9). Chargehand never edits agy's settings. Passing `--settings '{"modelProvider": "gemini"}'` for the run instead is untested and left to Phase 4.
+- `stdin_mode` is `devnull` or `pty` (a pseudo-terminal on stdin only). `prompt_via` is `argv` (`-p <brief>`) or `stream` (the brief as one stream-json input event). Phase 0 kept both defaults: with `devnull` and `argv`, agy 1.5.17 answered in 7 s, and a pty also worked (docs/SPIKE.md P2, P3).
+- `soft_deny_patterns` are still guesses: Phase 0 saw no soft-deny (docs/SPIKE.md P4). Replace them once a real notice is recorded. The second `auth_patterns` entry is agy's text when it has no usable login (docs/SPIKE.md P5b).
 - `extra` gate commands may use `{base}`, `{head}` and `{ws}`. Chargehand shell-quotes them before substituting.
 - Unknown keys are errors. A missing file means the defaults above, except that `verify.commands` empty is a `doctor` warning.
 - `~` expands to the real home directory.
@@ -446,6 +447,12 @@ Classification takes the first rule that matches:
 
 Rules 3 and 4 skip successful runs, so a run whose stderr merely mentions a quota or a 429 isn't misread.
 
+agy's output (docs/SPIKE.md P2, P4, P6):
+- With `--output-format stream-json`, each stdout line is an event keyed by `event`: `{"event": "init", "init": {...}}`, `{"event": "step_update", "step_update": {...}}`, and last `{"event": "result", "result": {...}}`.
+- The `result` object, like the `json` envelope, has `conversation_id`, `status`, `response`, `duration_seconds`, `num_turns` and `usage`, plus `structured_output` and `json_schema` with `--json-schema`, and `error` and `finished_reason` on failures.
+- Statuses, according to agy's headless docs, are `SUCCESS`, `ERROR`, `CANCELED`, `INTERRUPTED`, `INVALID`, `WAITING` and `RUNNING`. Phase 0 saw `SUCCESS` and `ERROR`.
+- A quota failure exits 3 and also prints `AGY_ERROR: {...}` on stderr, with `"status": "RESOURCE_EXHAUSTED"` and `"error_code": 429`.
+
 Usage comes from the result's `usage` object when present. The outcome, reason and a one-line detail go into `run.json`.
 
 Generated feedback: when a run ends `blocked`, `stall`, `timeout`, `worker_error`, `permission_denied`, `gate_failed` or `setup_failed`, the supervisor writes `feedback.md`. It holds the reason, the worker's `blocked_reason` and `open_questions` if any, the tail of each failing gate's evidence, and for `setup_failed` the tail of the failing setup command's output, at most 60 lines in total. The ticket's next brief picks it up (AC5.6), so the lead only adds a note when it knows something the worker doesn't.
@@ -461,13 +468,14 @@ argv (with `prompt_via = "argv"`):
   <extra_args...>
 ```
 
-`prompt_via = "stream"` uses whatever input form Phase 0 records in docs/SPIKE.md: `--input-format stream-json`, one input event, then stdin closed.
+`prompt_via = "stream"` drops `-p` and adds `--input-format stream-json`, which needs `--output-format stream-json`. It writes one line, `{"event": "user", "message": {"content": "<brief text>"}}`, then closes stdin, and agy ends the session after that turn (docs/SPIKE.md P8).
 
 stdin is `/dev/null` (`devnull`), or the slave end of a fresh pseudo-terminal (`pty`). In `pty` mode stdout and stderr stay pipes, and the master end is closed after the process exits.
 
 The worker's environment is built from scratch:
 - `HOME` (the real path; in bwrap it's a tmpfs with binds) and `USER` and `LOGNAME`
 - `TERM=dumb`, `NO_COLOR=1`, `GIT_TERMINAL_PROMPT=0`, `CHARGEHAND_RUN_ID=<run-id>`
+- `AGY_CLI_DISABLE_AUTO_UPDATE=true`: otherwise agy starts a self-updater that leaves the worker's process group and outlives the run (docs/SPIKE.md P1). The variable comes from agy's troubleshooting docs, and Phase 4 confirms it outside agy's 15-minute update debounce. The human updates agy with `agy update`.
 - each variable named in `[sandbox] env_allow` that's set
 - in `api_key` mode only, the variable named by `api_key_env`
 
@@ -497,6 +505,11 @@ bwrap --die-with-parent --unshare-pid --new-session
 `schema.json` sits outside the clone, so it gets its own read-only bind. Without it, `--json-schema` would point into the hidden home.
 
 Paths that don't exist are skipped, and `doctor` lists them. When the main repo or the state root sits outside `$HOME`, the read-only bind of `/` exposes it read-only. That's acceptable: nothing there is secret, and nothing can write to it.
+
+**Known gap (docs/SPIKE.md P5b), closed in Phase 4.** `--ro-bind / /` also exposes `/run/user/<uid>`, and agy needs part of it.
+- agy signs in through the OS keyring over the session D-Bus. It finds the bus at `/run/user/<uid>/bus` even without `DBUS_SESSION_BUS_ADDRESS`, so hiding the directory breaks sign-in.
+- As written, a sandboxed worker can also reach `systemd --user` over that bus, which can start processes outside the sandbox. It can reach the SSH and gpg agent sockets and every other socket there too.
+- Phase 4 either exposes only what agy's sign-in needs and proves the rest unreachable, or records the accepted risk in an ADR.
 
 Probe: run `true` and then `sh -c 'test ! -e "$HOME/.ssh" && touch <ws-or-tmp>/probe'` under the prefix. Both must succeed.
 
@@ -538,7 +551,7 @@ All gates compare `<base_sha>..HEAD` in the clone.
 Attempt counting: the ticket's runs in any final state except `quota`, `auth`, `canceled` and `supervisor_lost`. `dispatch` refuses when the count reaches `max_attempts`. The next brief includes the newest `feedback.md` among the ticket's runs.
 
 ### 6.8 Cooldown and usage
-- Cooldown: on a `quota` outcome, `step` is 0 if `cooldown.json` doesn't exist and its stored step plus 1 otherwise, and `until = now + min(5 * 2**step, 60)` minutes. The file stays after `until` passes, so the next quota outcome escalates; a cooldown runs only while `until` is in the future. A run reaching `review` deletes `cooldown.json`.
+- Cooldown: on a `quota` outcome, `step` is 0 if `cooldown.json` doesn't exist and its stored step plus 1 otherwise, and `until = now + min(5 * 2**step, 60)` minutes. When agy's error says when the quota resets (`Resets in 166h54m51s`, in the result's `error` or on stderr), `until` is that time instead (docs/SPIKE.md P6). The file stays after `until` passes, so the next quota outcome escalates; a cooldown runs only while `until` is in the future. A run reaching `review` deletes `cooldown.json`.
 - Usage: sum `usage` fields grouped by the UTC date of `ended_at`. Cost is `input_tokens / 1e6 * input_per_mtok + output_tokens / 1e6 * output_per_mtok`, and it's shown only if either price is above 0.
 
 ## 7. Security and compliance rules
@@ -684,7 +697,7 @@ Tests marked `bwrap` or `gitleaks` skip, with a reason, when the tool is missing
 - Accepts the agy flags Chargehand passes. It reads the brief from `-p`, or from stdin in stream mode.
 - It finds the ticket id in the brief's `## Ticket <id>:` line.
 - `FAKE_AGY_PLAN` points to a JSON file mapping ticket id to a list of actions: `{"write": path, "text": ...}`, `{"append": path, "text": ...}`, `{"delete": path}`, `{"commit": message}`. Paths are relative to the cwd.
-- It emits `init`, two `step_update` events and a `result` envelope with usage.
+- It emits agy's shapes (§6.3): `{"event": "init", ...}`, two `{"event": "step_update", ...}` lines and `{"event": "result", "result": {...}}` with usage, or the envelope alone with `--output-format json`.
 - If `FAKE_AGY_LOG_DIR` is set, it writes its argv and environment to `<dir>/<pid>.json`, never into the clone.
 - The worker's environment is scrubbed (AC3.1), so test configs list `FAKE_AGY_SCENARIO`, `FAKE_AGY_PLAN`, `FAKE_AGY_SECONDS` and `FAKE_AGY_LOG_DIR` in `[sandbox] env_allow`. That's the only way those variables reach the fake.
 
@@ -695,9 +708,9 @@ Tests marked `bwrap` or `gitleaks` skip, with a reason, when the tool is missing
 | `ok` (default) | Apply the plan, commit, `status: done` |
 | `hang` | Start a grandchild `sleep 300`, then sleep |
 | `slow` | Emit an event every 0.2 s for `FAKE_AGY_SECONDS`, then `ok` |
-| `quota` | Result `ERROR` with error `429 RESOURCE_EXHAUSTED: quota exceeded`, exit 1 |
+| `quota` | Result `ERROR` with error `Individual quota reached. ... Resets in 1h0m0s.` and `finished_reason: "error"`; stderr `AGY_ERROR: {"status": "RESOURCE_EXHAUSTED", "error_code": 429, ...}`; exit 3 (agy's shape, docs/SPIKE.md P6) |
 | `auth` | stderr `authentication required`, exit 1, no result |
-| `softdeny` | stderr soft-deny notice (the text recorded in SPIKE), `SUCCESS`, exit 0 |
+| `softdeny` | stderr notice `soft-denied: <tool> requires approval` (agy's real text isn't recorded yet, docs/SPIKE.md P4), `SUCCESS`, exit 0 |
 | `waiting` | Result status `WAITING` |
 | `blocked` | `structured_output.status = "blocked"` |
 | `bad_result` | `structured_output` missing `test_result` |

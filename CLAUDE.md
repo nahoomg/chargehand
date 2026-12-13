@@ -55,7 +55,10 @@ Docs, read by path (don't @-import them): spec `docs/SPEC.md`, phases `docs/PLAN
 - One PR per phase, opened with `gh pr create`. The human merges it with a merge commit.
 
 ## Known gotchas
-- `agy -p` has hung in non-TTY subprocesses on Linux (antigravity-cli issue #318, closed but reported again on 1.2.x). Phase 0 measures this on the installed version. The adapter's `stdin_mode` setting and the watchdog exist because of it.
+- `agy -p` has hung in non-TTY subprocesses (antigravity-cli issue #318, closed but reported again up to 1.4.x). Phase 0 saw no hang on 1.5.17 (docs/SPIKE.md P2, P3), but agy updates often, so the adapter's `stdin_mode` setting and the watchdog stay.
+- agy signs in through the OS keyring over the session D-Bus, which it finds at `/run/user/<uid>/bus` even in a scrubbed environment. The sandbox can't simply hide that directory (docs/SPIKE.md P5b, SPEC §6.5).
+- agy's self-updater starts a detached `agy --bg-updater` that leaves the worker's process group. Workers run with `AGY_CLI_DISABLE_AUTO_UPDATE=true` (SPEC §6.4).
+- ruff 0.17's formatter also checks Python code blocks inside Markdown, so `make check` covers the docs too.
 - In headless mode, `agy` soft-denies an action it can't get approval for: the run continues, exits 0, and prints a notice on stderr. Exit 0 doesn't mean the work happened. That's why the classifier reads stderr (SPEC §6.3).
 - `git clone --local` hardlinks object files, so a run clone is cheap and stays valid even if the main repo later runs `git gc`. If the state root is on another filesystem, git copies the objects instead: slower, still correct. Never use `--shared`, which would make clones depend on the main repo's objects.
 - `git merge-tree --write-tree` exits 1 on conflicts and prints the tree OID followed by the conflicted paths (with `--name-only`). Any other non-zero exit is an error.

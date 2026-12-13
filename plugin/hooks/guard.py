@@ -12,12 +12,15 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 
 PUSH = re.compile(r"\bgit(\s+(-C\s+\S+|-c\s+\S+|--[\w-]+(=\S+)?))*\s+push\b")
 AGY = re.compile(r"(^|[;&|(`]\s*)(\S*/)?agy(\s|$)")
 SKIP = re.compile(r"--dangerously-skip-permissions")
 CONFIG = re.compile(r"chargehand\.toml")
-WRITES = re.compile(r"(>|\btee\b|\bsed\b[^;&|]*\s-i|\bperl\b[^;&|]*\s-i|\bmv\b|\bcp\b|\brm\b|\btruncate\b)")
+WRITES = re.compile(
+    r"(>|\btee\b|\bsed\b[^;&|]*\s-i|\bperl\b[^;&|]*\s-i|\bmv\b|\bcp\b|\brm\b|\btruncate\b)"
+)
 
 
 def block(message: str) -> None:
@@ -46,7 +49,7 @@ def main() -> None:
             block("only the human edits chargehand.toml.")
     elif tool in ("Edit", "Write"):
         path = str(tool_input.get("file_path", ""))
-        if not allow_config and os.path.basename(path) == "chargehand.toml":
+        if not allow_config and Path(path).name == "chargehand.toml":
             block("only the human edits chargehand.toml.")
     sys.exit(0)
 

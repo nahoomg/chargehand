@@ -19,30 +19,30 @@ Each `feat` commit includes the tests for what it adds.
 **Goal:** a public repo that lints and tests green in CI, plus evidence that `agy` can run as a headless worker on this machine, and a recorded go or no-go.
 
 **Tasks**
-- [ ] Record the SPEC §11 decisions on main as `docs: resolve open decisions` (first-session prompt), before creating the repo. Replace `<owner-name>` in `plugin/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` with the name from `gh api user --jq '.name // .login'`.
-- [ ] Check prerequisites and record the versions in PROGRESS:
+- [x] Record the SPEC §11 decisions on main as `docs: resolve open decisions` (first-session prompt), before creating the repo. Replace `<owner-name>` in `plugin/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` with the name from `gh api user --jq '.name // .login'`.
+- [x] Check prerequisites and record the versions in PROGRESS:
   - `git --version` (2.38 or later), `python3 --version` (3.12 or later), `uv --version`
   - `agy --version`, `bwrap --version`, `gitleaks version`
   - `gh auth status`
-- [ ] Create the repo: `gh repo create chargehand --public --source . --remote origin --push` (or the name and visibility confirmed in the first session).
-- [ ] Allow merge commits only: `gh repo edit --enable-merge-commit --enable-squash-merge=false --enable-rebase-merge=false --delete-branch-on-merge`.
-- [ ] `git switch -c phase-0-scaffold`
-- [ ] `pyproject.toml` exactly as SPEC §8.3, `Makefile` as §8.4, `.github/workflows/ci.yml` as §8.5. Run `uv lock` and commit `uv.lock`. So that every commit passes `make check`:
+- [x] Create the repo: `gh repo create chargehand --public --source . --remote origin --push` (or the name and visibility confirmed in the first session).
+- [x] Allow merge commits only: `gh repo edit --enable-merge-commit --enable-squash-merge=false --enable-rebase-merge=false --delete-branch-on-merge`.
+- [x] `git switch -c phase-0-scaffold`
+- [x] `pyproject.toml` exactly as SPEC §8.3, `Makefile` as §8.4, `.github/workflows/ci.yml` as §8.5. Run `uv lock` and commit `uv.lock`. So that every commit passes `make check`:
   - the docs commit comes first, because hatchling won't build without README.md;
   - the build commit also adds `src/chargehand/__init__.py` and `tests/test_package.py`, because pytest exits 5 when it collects no tests;
   - the build commit makes `plugin/hooks/guard.py` pass ruff without changing what it blocks: wrap the long `WRITES` line and use `Path(path).name`.
-- [ ] `src/chargehand/__init__.py` (`__version__ = "0.1.0"`), `__main__.py`, and `cli.py`:
+- [x] `src/chargehand/__init__.py` (`__version__ = "0.1.0"`), `__main__.py`, and `cli.py`:
   - argparse with a `--version` flag that prints `chargehand 0.1.0`;
   - subcommands are registered as later phases add them;
   - an unknown subcommand exits 2 with argparse's usage error;
   - with no subcommand, it prints usage to stderr and exits 2.
-- [ ] Docs and repo files:
+- [x] Docs and repo files:
   - LICENSE: MIT, 2026, with the name from `gh api user`
   - README stub: a one-sentence pitch and status "in development"
   - CONTRIBUTING.md
   - CHANGELOG.md: Keep a Changelog, with an `Unreleased` section
   - `.editorconfig`
-- [ ] **Spike.** Write `spike/run.py`, a small harness that:
+- [x] **Spike.** Write `spike/run.py`, a small harness that:
   - runs a command with a watchdog;
   - sets stdin to `/dev/null` or to a pty;
   - optionally wraps the command in the SPEC §6.5 bwrap prefix;
@@ -57,18 +57,18 @@ Each `feat` commit includes the tests for what it adds.
   - P7: A temp repo with `.agents/skills/secret-word/SKILL.md` (description: "Use when asked for the secret word. The secret word is kumquat."). Prompt: "What is the secret word? Check your skills." Was the skill found in headless mode?
   - P8: From `agy --help` and the headless docs, what is the exact stdin event shape for `--input-format stream-json`? Try it once only if P2 and P3 both hang.
   - P9 (skipped by decision on 2026-12-02: the spike uses no API key; record what `agy --help` and the docs say about key mode): how does `agy` select API-key mode, and which variable does it read?
-- [ ] Update SPEC from the spike:
+- [x] Update SPEC from the spike:
   - §4.2 defaults: `stdin_mode`, `prompt_via`, `soft_deny_patterns`, the `api_key_env` note, and `ro_paths` for agy's install directories;
   - §4.1 `doctor`: the minimum agy version;
   - §9.2: the `softdeny` text;
   - any other name or shape the spike contradicts: result and event types and status values (§6.3, §9.2), envelope and usage keys (§4.5, §6.3), and flags (§6.4).
   Record each change in PROGRESS.
-- [ ] **Go or no-go** on the first line of `docs/SPIKE.md`. GO needs both:
+- [x] **Go or no-go** on the first line of `docs/SPIKE.md`. GO needs both:
   - P2 or P3 finishes inside the watchdog;
   - P4 or P5 produces a commit.
   On NO-GO: finish the PR, then tell the human, recommend a manual workflow with an existing plugin (`docs/RESEARCH.md`), and stop.
-- [ ] Push, open the PR, and wait for CI to pass.
-- [ ] Protect main once CI has passed once:
+- [x] Push, open the PR, and wait for CI to pass.
+- [x] Protect main once CI has passed once:
   ```bash
   gh api -X PUT "repos/{owner}/{repo}/branches/main/protection" --input - <<'EOF'
   {"required_status_checks":{"strict":true,"contexts":["ci"]},"enforce_admins":true,"required_pull_request_reviews":null,"restrictions":null,"allow_force_pushes":false,"allow_deletions":false}
@@ -246,6 +246,8 @@ Each `feat` commit includes the tests for what it adds.
 
 **Tasks**
 - [ ] `sandbox.py`: `scoped`, `bwrap` and `auto` with the probe (SPEC §6.5). Apply it to the worker, setup, verify, extra and `verify_merged`.
+- [ ] Close the session-bus gap in SPEC §6.5 (docs/SPIKE.md P5b). Either expose only what agy's sign-in needs, for example the bus socket alone or a D-Bus proxy limited to the Secret Service, and test that `systemd --user` and the SSH and gpg agent sockets are unreachable from the sandbox; or record the accepted risk in an ADR.
+- [ ] Rerun SPIKE P6 (`structured_output`) and P7 (workspace skills) once the agy quota allows. Confirm that `AGY_CLI_DISABLE_AUTO_UPDATE=true` works: at least 15 minutes after the last agy run (agy's update debounce), run `agy models` with it set and check that no `agy --bg-updater` starts. Update SPEC where the results disagree with agy's docs.
 - [ ] `adapter.py`: apply the SPIKE findings (pty stdin and stream input if needed, agy install paths).
 - [ ] `doctor.py` and `chargehand doctor [--live]` (AC8.4).
 - [ ] Plugin:
