@@ -321,6 +321,8 @@ Each `feat` commit includes the tests for what it adds.
   - the exact quota, auth and soft-deny messages;
   - whether it runs inside bwrap, since Codex and Claude Code have sandboxes of their own;
   - which state directories it needs.
+
+  Still open: on 2026-12-13 none of the three CLIs was installed, so docs/SPIKE.md records what their docs say instead ("Phase 6: the codex, claude and gemini CLIs").
 - [ ] SPEC: new feature F10 with its acceptance criteria. It covers:
   - `[agents.<name>]` tables: `kind` (`agy`, `codex`, `claude`, `gemini` or `command`), `binary`, `model`, `auth`, `api_key_env`, `max_parallel`, `skills` and extra arguments;
   - today's `[worker]` becomes the default `agy` agent, so existing configs keep working;

@@ -214,3 +214,125 @@ Exit 0, `SUCCESS` in 7.7 s, 1 turn, 13,272 tokens. The response:
     - §6.3: `response` is prose. The result comes from `structured_output`, as the classifier already reads it (P6b).
     - §6.4: `AGY_CLI_DISABLE_AUTO_UPDATE=true` kept agy's updater from starting (P1b).
     - §6.5: agy signs in through the filtered proxy (P5c).
+
+# Phase 6: the codex, claude and gemini CLIs (from their docs, 2026-12-13)
+
+**No spike ran.** On 2026-12-13 none of `codex`, `claude` or `gemini` was on PATH; only `agy` 1.5.30 was. Installing and signing in are the human's to do, so Phase 6 builds each adapter from its CLI's docs and a fake. Everything below is what the docs said on 2026-12-13 (pages listed at the end). Nothing here was observed. Points marked **check** are for the spikes to confirm.
+
+## Codex (`codex exec`)
+- **Prompt:** a positional argument, or `-` to read stdin. Piped stdin given alongside an argument becomes extra context.
+- **Flags:**
+  - `--json`: JSONL events on stdout.
+  - `--output-schema <file>`; `-o`/`--output-last-message <file>`.
+  - `-m`/`--model`, `-C`/`--cd`, `-c key=value`.
+  - `-s`/`--sandbox read-only|workspace-write|danger-full-access`.
+  - `--dangerously-bypass-approvals-and-sandbox` (alias `--yolo`), for isolated runners only.
+  - `--ephemeral`: no session rollout files. Also `--ignore-user-config` and `--skip-git-repo-check`.
+  - `--full-auto` is gone. Without `--trust`, a project's own config and MCP servers don't load.
+- **Events:**
+  - `thread.started` (`thread_id`), then `turn.started`.
+  - `turn.completed`, whose `usage` has `input_tokens`, `cached_input_tokens`, `output_tokens` and `reasoning_output_tokens`.
+  - `turn.failed` and `error`. Their fields aren't documented. **check**
+  - `item.started` and `item.completed`, with `item.type`. An `agent_message` item carries `text`, and the final answer is the last completed one.
+- **Exit codes:** not documented. **check**
+- **Auth:** `codex login` saves a ChatGPT sign-in, and refreshes it in place.
+  - It goes in `$CODEX_HOME/auth.json` (`~/.codex`) or the OS keyring, per `cli_auth_credentials_store = file|keyring|auto|ephemeral`. The default isn't documented.
+  - `CODEX_API_KEY` gives `codex exec` an API key. `OPENAI_API_KEY` isn't read directly.
+  - State: `~/.codex` holds the config, auth, logs and sessions.
+- **Its own sandbox:** `exec` defaults to read-only. `workspace-write` keeps `<root>/.git` read-only, and its rules apply to git commands the agent runs. So **a worker inside Codex's own sandbox can't commit.** Network is off by default there.
+- **Updates:** the config key `check_for_update_on_startup`, which `-c check_for_update_on_startup=false` should set per run. **check**
+- **Errors:** no quota or auth error text on the pages read. **check**
+- **Schema:** OpenAI's strict structured outputs want every property in `required`. `schema.json` leaves `open_questions` and `blocked_reason` optional, so `--output-schema` may refuse it. That's a known OpenAI rule, not stated on the pages read. **check**
+
+## Claude Code (`claude -p`)
+- **Flags:**
+  - `-p`, with the prompt as an argument or on stdin.
+  - `--output-format text|json|stream-json`. Every stream-json example adds `--verbose`.
+  - `--json-schema '<inline JSON>'`. There's no file form.
+  - `--model` and `--max-turns`.
+  - `--permission-mode default|acceptEdits|plan|auto|dontAsk|bypassPermissions|manual`. `--dangerously-skip-permissions` means `bypassPermissions`.
+  - `--allowedTools "Bash(git commit *)"`.
+  - `--no-session-persistence` and `--bare`.
+- **`--bare`:**
+  - It skips hooks, skills, subagents, MCP servers (except `--mcp-config`), auto memory and CLAUDE.md.
+  - It ignores `/login`, Console sign-in and `CLAUDE_CODE_OAUTH_TOKEN`, so it needs `ANTHROPIC_API_KEY`.
+  - Without it, `-p` runs the hooks in the checkout's `.claude/settings.json` and connects its `.mcp.json` servers, with no trust dialog.
+- **Approvals:** since 2.1.302, `-p` with no mode set denies calls that need approval. The run goes on, and the result lists them in `permission_denials`. `acceptEdits` approves file edits; other shell commands need `--allowedTools`. Read-only commands such as `git diff` need no rule.
+- **Events:** one JSON object per line, keyed `type`.
+  - `system`: `init`, and `api_retry`, whose `error` is a code such as `rate_limit` or `authentication_failed`.
+  - `assistant`, `user`, then `result`. Select `result` by `type`, since a notification can follow it.
+- **The `result` object:**
+  - `subtype`: `success`, `error_max_turns`, `error_during_execution`, `error_max_budget_usd` or `error_max_structured_output_retries`; and `is_error`.
+  - `result` (the text) on success, or `errors` on the error subtypes.
+  - `structured_output`, present only when it was valid.
+  - `usage`: `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`. `total_cost_usd` is an estimate.
+  - `num_turns`, `session_id`, `permission_denials` and `terminal_reason`.
+- **Exit codes:** 0 on success, non-zero on failure. A failure inside the run, such as a bad key, also comes back as the result on stdout.
+- **Auth precedence:**
+  1. the cloud-provider switches;
+  2. `ANTHROPIC_AUTH_TOKEN`;
+  3. `ANTHROPIC_API_KEY`, always used in `-p` when set;
+  4. `apiKeyHelper`, `CLAUDE_CODE_OAUTH_TOKEN` and profiles;
+  5. `/login`, last.
+
+  On Linux the sign-in lives in `~/.claude/.credentials.json`.
+- **Updates:** `DISABLE_AUTOUPDATER=1`. Any non-empty `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` also stops telemetry and error reports.
+- **Error text:**
+  - Limits: `API Error: Request rejected (429)`, `Credit balance is too low`, and the `spend limit` and `usage limit` messages.
+  - Auth: `Invalid API key`, `Not logged in`, `Could not resolve authentication method`, `401`.
+  - A blocked subscription sign-in: `oauth_org_not_allowed`.
+- **Background work:** after the last turn, `-p` may wait up to 10 minutes for it (`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`).
+
+## Gemini CLI (`gemini`)
+- **Its docs now open with a banner: Gemini CLI was replaced by Antigravity CLI on 2026-06-18 for unpaid-tier and Google One users.** They don't say what changes for API-key or paid users. Phase 7's image skill (the Nano Banana extension, which needs an API key) is the main reason to keep the kind. **check**, and ask the human.
+- **Flags:**
+  - `-p`/`--prompt` runs non-interactively, appended to any piped stdin.
+  - `-o`/`--output-format text|json|stream-json`.
+  - `-m`/`--model`, with the aliases `auto`, `pro`, `flash` and `flash-lite`.
+  - `--approval-mode default|auto_edit|plan|yolo` (`--yolo` is deprecated).
+  - `--sandbox` (Gemini's own Docker or Podman sandbox) and `--skip-trust`.
+  - `--allowed-tools` is deprecated in favour of a policy engine.
+  - There's no schema flag: the JSON answer has to be asked for in the prompt and parsed from the text.
+- **Output:**
+  - `json` is one object with `response`, `stats` and, on failure, `error`.
+  - `stream-json` lines are keyed `type`: `init`, `message`, `tool_use`, `tool_result`, `error`, and `result`, which carries the outcome and per-model token counts.
+  - The field names inside them aren't documented, and no sample is given. **check**
+- **Exit codes:** 0, 1 (an error or API failure), 41 (auth), 42 (bad input), 44 (sandbox), 52 (bad settings), 53 (turn limit). Which code a 429 gives isn't documented. **check**
+- **Auth:** a cached Google sign-in, or `GEMINI_API_KEY`; `GOOGLE_API_KEY` is for Vertex AI.
+  - Where the sign-in is cached isn't documented, and the telemetry page mentions a keychain check.
+  - Settings: `~/.gemini/settings.json`, the project's `.gemini/settings.json`, and `/etc/gemini-cli/settings.json`, overridable with `GEMINI_CLI_SYSTEM_SETTINGS_PATH`.
+  - A `.env` file found from the working directory upwards is loaded unless `advanced.ignoreLocalEnv` is set, so a checkout's `.env` can set the worker's variables.
+- **Folder trust:** on by default. What headless mode does in an untrusted folder isn't documented. **check**
+- **Updates:** `general.enableAutoUpdate`, default true. No flag or variable turns it off.
+- **Errors:** no quota or auth text beyond each plan's daily request limits. **check**
+
+## Decisions for SPEC (Phase 6)
+1. **One result shape.** Each kind's adapter turns its CLI's output into one shape: `status`, `error`, `structured_output`, `usage` and the response text. §6.3's rules then apply unchanged.
+   - agy and claude use their schema flags.
+   - codex uses `--output-schema`, with a strict copy of the schema if the plain one is refused.
+   - gemini and `command` workers are told to give the JSON as their final answer, and Chargehand parses it.
+2. **Codex and Gemini workers need bwrap mode.** Inside their own sandboxes or approval modes, a headless worker can't commit: Codex keeps `.git` read-only, and Gemini needs `yolo` for shell commands. `dispatch` refuses them in scoped mode. In bwrap mode they get `--dangerously-bypass-approvals-and-sandbox` and `--approval-mode yolo`, as agy gets `--dangerously-skip-permissions` (AC7.2).
+3. **Claude workers run with `--bare`.**
+   - So no subscription sign-in can be used, and the checkout's hooks and MCP servers don't run.
+   - Scoped mode uses `--permission-mode acceptEdits`, with `--allowedTools` for `git add`, `git commit` and the verify commands. bwrap mode uses `--dangerously-skip-permissions`.
+   - A non-empty `permission_denials` counts as a soft deny.
+4. **Credentials.** A worker gets no other provider's credential variables. It never gets `ANTHROPIC_AUTH_TOKEN`, which outranks the API key.
+5. **State directories bound in bwrap mode:** agy's `~/.gemini/antigravity-cli`, codex's `~/.codex` and gemini's `~/.gemini`; claude gets none. Only agents that sign in with an account, never claude, get the filtered session bus.
+6. **Updaters and session files:**
+   - Codex runs get `--ephemeral` and `-c check_for_update_on_startup=false`.
+   - Claude runs get `--no-session-persistence`, `DISABLE_AUTOUPDATER=1` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
+   - Gemini's updater has no switch. bwrap's read-only install directory and `--die-with-parent` contain it, and the spike looks for a leftover process.
+
+## Spikes still to run
+Once the human has installed each CLI and signed in to codex and gemini, and has put an API key for claude in the environment. Ask before each call.
+- `--version`, `--help`, and the install paths (`readlink -f`).
+- One "Reply with the single word ok" prompt in each CLI's output format, scoped and in bwrap.
+- A commit task in bwrap with the skip flag.
+- The schema flags: codex's `--output-schema` with `schema.json`, and claude's inline `--json-schema`.
+- A quota or auth failure, if one can be had cheaply.
+- Whether an updater outlives the run.
+
+## Pages read (2026-12-13)
+- **Codex:** developers.openai.com/codex/noninteractive, which redirects to learn.chatgpt.com/docs/non-interactive-mode. Also its CLI reference, auth, sandboxing, approvals, environment-variable and config-reference pages.
+- **Claude Code:** code.claude.com/docs/en/headless, cli-reference, settings, authentication and env-vars. Partly: errors, and the agent-sdk cost-tracking and typescript pages.
+- **Gemini CLI:** geminicli.com/docs/cli/headless, cli-reference, authentication, configuration, automation, troubleshooting, quota-and-pricing and telemetry.
