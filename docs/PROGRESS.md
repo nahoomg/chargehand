@@ -391,3 +391,69 @@ Append one entry per session, newest at the bottom. Keep each entry short and fa
   1. The human merges this PR and PR #6.
   2. The vetkit trial runs `bundles` to the end on the paid agy account.
   3. Then write Phase 5's PROGRESS entry and decision, and start Phase 6 with `/ship-phase 6`.
+
+### 2026-12-13 — Phase 6: several worker agents — session 8 (stopped for the 5-hour limit)
+- **Done:**
+  - Branch `phase-6-several-agents`, cut from `phase-5-multi-agent-plan` at `debb265`. The user asked to start Phase 6 before Phase 5's trial ends; that overrides "never start the phase after it", for Phase 6 only. PR #7 isn't merged, so the PR will target `phase-5-multi-agent-plan`.
+  - The user approved the plan below.
+  - `978a750`: docs/SPIKE.md records the codex, claude and gemini CLIs from their docs, and PLAN notes that the spike task is still open.
+  - No code yet, and no PR.
+- **Verification:**
+  - `make check` passed on this tree.
+  - No spike could run: `codex`, `claude` and `gemini` aren't installed. `agy` is 1.5.30.
+  - `agy --version` ran once while I checked versions, before I asked. It sends no prompt, and it left no updater; the one agy process running was the user's own.
+- **Decisions and why:** the approved plan, so the next session doesn't work it out again. SPIKE's "Decisions for SPEC (Phase 6)" has the adapter details.
+  - **Config:**
+    - `[agents.<name>]` tables have `kind`, `binary` (default: the kind's name), `model`, `effort` (agy and codex only) and `auth`.
+    - `api_key_env` has a default per kind: `CODEX_API_KEY`, `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`.
+    - Also `max_parallel`, `skills` (default `["code"]`), `extra_args`, the two timeouts and `stdin_mode`.
+    - The three pattern lists and `state_dirs` have defaults per kind.
+    - `command` adds `args`, an argv template with `{prompt_file}`, `{result_file}` and `{schema_file}`.
+    - Names match `[a-z][a-z0-9-]*`.
+  - **`[worker]`** is the agent named `agy`. A file without `[agents.*]` tables means what it means today. Once it has some, `[worker]` counts only if the file has it.
+  - **Default agent:** `[agents] default` names it. Otherwise it's the first agent: agy, then `[agents.*]` in file order.
+  - **Overall cap:** `[agents] max_parallel`. The default, 0, means no cap beyond each agent's own, so existing configs keep their slots.
+  - **claude:**
+    - `auth` must be `api_key`; otherwise it's a config error.
+    - Workers run with `--bare`, so only the API key can work.
+    - `dispatch` refuses (exit 4), and `doctor` reports an error, when the key's variable isn't set.
+  - **codex and gemini need bwrap.** `dispatch` refuses them in scoped mode, and `doctor` reports it. In their own sandboxes a worker can't commit (SPIKE).
+  - **Environment (AC3.1):** `[sandbox] env_allow` may not name a provider credential variable. The list: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`, `CODEX_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, and every agent's `api_key_env`. A worker gets its own agent's variable only in `api_key` mode.
+  - **Tickets:**
+    - A ticket names its agent with an `Agent: <name>` label line, in the same label form as `Blocked by:`. `dispatch --agent` overrides it.
+    - An unknown agent named by a ticket is refused (exit 4); one named with `--agent` is a usage error (exit 2).
+    - `run.json` gets `agent`; when it's missing, the run is agy's.
+  - **Cooldowns:**
+    - `cooldown.json` becomes `{"<agent>": {"until", "step"}}`. The old shape reads as agy's.
+    - A run that reaches review clears its own agent's cooldown.
+    - `status` and `wait` keep `slots_free` (overall) and `cooldown_until` (the default agent's). Showing each agent's slots and cooldown is Phase 7's task.
+  - **Usage:** `usage` groups by day and by agent.
+  - **Results:** each adapter turns its CLI's output into one result shape (SPIKE decision 1), so `classify` stays as it is. Its `permission_denials` count as a soft deny.
+  - **doctor:**
+    - For each agent: the binary, `--version`, and the auth mode. `--live` prompts each agent once through its adapter.
+    - `_tdd_skill` stays untouched (PR #6).
+  - **Guard:**
+    - It reads `chargehand.toml` from `CLAUDE_PROJECT_DIR`, or the hook's `cwd`, walking upwards.
+    - It blocks each agent's `binary` words at the start of a simple command, matching the first word by basename, and blocks `agy` always.
+    - Without tomllib, it falls back to a regex.
+  - **Fakes:** `tests/fake_agent.py <kind>` covers each kind's output, quota and auth shapes. `tests/fake_agy.py` stays as its agy version. Scenario variables keep their `FAKE_AGY_*` names.
+- **Deviations from the spec:** planned commit 1 is `docs: record the codex, claude and gemini CLIs from their docs`, since no spike could run. The other planned commits stand. Two are added:
+  - `feat(runs): choose each run's agent and cap slots per agent`, after the adapter commit;
+  - `docs: update CLAUDE.md for several agents`, at the end.
+- **Open issues:**
+  - **Gemini CLI:** its docs say it was replaced by Antigravity CLI for unpaid-tier and Google One users on 2026-06-18. Ask the human whether to keep the `gemini` kind. It costs little to keep, and Phase 7's Nano Banana image skill needs it, with an API key.
+  - **Spikes and live runs** need the human to:
+    - install codex, gemini and claude;
+    - sign in to codex and gemini;
+    - export an API key for claude, in the environment only.
+  - **Budget:** the three docs reads cost about 20% of the 5-hour window. Read only what's needed next time.
+- **Quota:**
+  - agy prompts: 0.
+  - Claude: the 5-hour window went from about 58% to about 90%. The session stopped at a green commit, per CLAUDE.md.
+- **Exact next step:** resume on `phase-6-several-agents`. Write SPEC F10 from the decisions above and SPIKE's "Decisions for SPEC (Phase 6)". It covers:
+  - §3.2: the F10 criteria, and the updated AC3.1, AC6.1, AC7.2, AC8.4 and AC9.1;
+  - §4.1, §4.2, §4.3, §4.5 and §4.6;
+  - §6.1's `Agent:` label;
+  - §6.3, §6.4, §6.5, §6.8, §9.2 and §10.
+
+  Commit it as `docs(spec): add agent tables and per-agent rules`. Then do planned commits 3 to 9 in order.
