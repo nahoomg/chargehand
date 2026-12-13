@@ -12,12 +12,45 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import NoReturn
 
-from chargehand import __version__, config, runs, state, tickets
-from chargehand.errors import ChargehandError
+from chargehand import (
+    __version__,
+    classify,
+    config,
+    cooldown,
+    paths,
+    runs,
+    state,
+    supervise,
+    tickets,
+    usage,
+)
+from chargehand.errors import ChargehandError, UsageError
 from chargehand.paths import Repo
 
 EXIT_USAGE = 2
+EXIT_TIMEOUT = 3  # wait ran out of time (SPEC §4.8)
 STATUS_LIMIT = 50  # runs shown by `status` (SPEC §4.6)
+WAIT_TIMEOUT = "9m"
+
+
+def _duration(text: str) -> int:
+    try:
+        return config.parse_duration(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+
+
+def _positive(text: str) -> int:
+    if not text.isdigit() or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number of at least 1")
+    return int(text)
+
+
+def _day(text: str) -> str:
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").strftime("%Y-%m-%d")
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a date like 2027-01-20") from None
 
 
 def _add_global_options(parser: argparse.ArgumentParser, *, top: bool = False) -> None:
@@ -69,6 +102,40 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--feature", metavar="F")
     sub.add_argument("--note-file", type=Path, metavar="P", help="a note for the worker's brief")
     command("status", cmd_status, "list runs, free slots and the cooldown")
+    sub = command("wait", cmd_wait, "block until watched runs leave the active states")
+    sub.add_argument(
+        "runs", nargs="*", metavar="RUN", help="the runs to watch (default: all active)"
+    )
+    which = sub.add_mutually_exclusive_group()
+    which.add_argument(
+        "--any", dest="every", action="store_false", help="return when one finishes (default)"
+    )
+    which.add_argument("--all", dest="every", action="store_true", help="return when all have")
+    sub.set_defaults(every=False)  # store_false alone would make --all the default
+    sub.add_argument(
+        "--timeout",
+        type=_duration,
+        default=config.parse_duration(WAIT_TIMEOUT),
+        metavar="D",
+        help=f"give up after D, like 90s or 9m (default {WAIT_TIMEOUT})",
+    )
+    sub = command("show", cmd_show, "print one view of a run")
+    sub.add_argument("run")
+    views = sub.add_mutually_exclusive_group()
+    for view in runs.VIEWS:
+        views.add_argument(f"--{view}", dest="view", action="store_const", const=view)
+    sub.set_defaults(view="result")
+    sub.add_argument(
+        "--max-lines",
+        type=_positive,
+        default=runs.SHOW_LINES,
+        metavar="N",
+        help=f"print at most N lines (default {runs.SHOW_LINES})",
+    )
+    sub = command("cancel", cmd_cancel, "stop an active run")
+    sub.add_argument("run")
+    sub = command("usage", cmd_usage, "token totals per day, and the cost if [pricing] is set")
+    sub.add_argument("--since", type=_day, metavar="YYYY-MM-DD", help="leave out earlier days")
     sub = command("clean", cmd_clean, "remove run clones (with --purge, all but the record)")
     which = sub.add_mutually_exclusive_group()
     which.add_argument("--run", metavar="R", help="one run instead of every finished one")
@@ -78,6 +145,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="keep only run.json and feedback.md, and delete the run ref",
     )
+    # The supervisor's entry point (SPEC §5). Without help= it stays out of the listing.
+    sub = commands.add_parser("_supervise")
+    _add_global_options(sub)
+    sub.add_argument("run_id")
+    sub.set_defaults(handler=cmd_supervise)
     return parser
 
 
@@ -244,34 +316,40 @@ def _age(created_at: str, now: datetime) -> str:
     return f"{seconds}s"
 
 
+def _board(
+    cfg: config.Config, repo: Repo, finished: Sequence[state.Run], active: Sequence[str]
+) -> dict[str, object]:
+    """The JSON that `status` and `wait` print (SPEC §4.6)."""
+    return {
+        "finished": [
+            {
+                "run": r.run_id,
+                "ticket": r.ticket,
+                "state": r.state,
+                "reason": r.reason,
+                "gates": r.gates,
+                "summary": r.worker_summary,
+            }
+            for r in finished
+        ],
+        "active": list(active),
+        "slots_free": max(0, cfg.worker.max_parallel - len(active)),
+        "cooldown_until": cooldown.until(repo),
+    }
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     repo = _repo(args)
     cfg = config.load(repo.root)
+    _warn(runs.reap_lost(repo))
     all_runs, warnings = state.load_runs(repo)
     _warn(warnings)
     shown = all_runs[:STATUS_LIMIT]
     active = [r.run_id for r in all_runs if r.state in state.ACTIVE_STATES]
-    slots_free = max(0, cfg.worker.max_parallel - len(active))
-    cooldown_until = None  # the quota cooldown arrives in Phase 2
+    board = _board(cfg, repo, shown, active)
+    slots_free, cooldown_until = board["slots_free"], board["cooldown_until"]
     if args.json:
-        _print_json(
-            {
-                "finished": [
-                    {
-                        "run": r.run_id,
-                        "ticket": r.ticket,
-                        "state": r.state,
-                        "reason": r.reason,
-                        "gates": r.gates,
-                        "summary": r.worker_summary,
-                    }
-                    for r in shown
-                ],
-                "active": active,
-                "slots_free": slots_free,
-                "cooldown_until": cooldown_until,
-            }
-        )
+        _print_json(board)
         return 0
     now = datetime.now(UTC)
     if shown:
@@ -283,6 +361,65 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"slots_free: {slots_free}")
     print(f"cooldown_until: {cooldown_until or '-'}")
     return 0
+
+
+def cmd_wait(args: argparse.Namespace) -> int:
+    repo = _repo(args)
+    cfg = config.load(repo.root)
+    waited = runs.wait(repo, args.runs, every=args.every, timeout=args.timeout)
+    _warn(waited.warnings)
+    _print_json(_board(cfg, repo, waited.finished, waited.active))
+    return EXIT_TIMEOUT if waited.timed_out else 0
+
+
+def cmd_show(args: argparse.Namespace) -> int:
+    print(runs.show(_repo(args), args.run, args.view, args.max_lines), end="")
+    return 0
+
+
+def cmd_cancel(args: argparse.Namespace) -> int:
+    run = runs.cancel(_repo(args), args.run)
+    if run.state == "canceled":
+        print(f"{run.run_id}: canceled")
+    else:
+        print(f"{run.run_id}: {run.state}, before the cancel took effect")
+    return 0
+
+
+def cmd_usage(args: argparse.Namespace) -> int:
+    repo = _repo(args)
+    cfg = config.load(repo.root)
+    all_runs, warnings = state.load_runs(repo)
+    _warn(warnings)
+    days, total = usage.by_day(all_runs, args.since)
+    priced = usage.cost(total.tokens, cfg.pricing) is not None
+
+    def entry(day: usage.Total) -> dict[str, object]:
+        values: dict[str, object] = {"runs": day.runs, **day.tokens}
+        if priced:
+            values["cost"] = round(usage.cost(day.tokens, cfg.pricing) or 0.0, 6)
+        return values
+
+    if args.json:
+        _print_json(
+            {"days": [{"date": day.label, **entry(day)} for day in days], "total": entry(total)}
+        )
+        return 0
+    header = ["DATE", "RUNS", "INPUT", "OUTPUT", "THINKING", "CACHE_READ", "TOTAL"]
+    rows = []
+    for day in [*days, total]:
+        row = [day.label, str(day.runs), *(str(day.tokens[key]) for key in classify.USAGE_KEYS)]
+        if priced:
+            row.append(f"{usage.cost(day.tokens, cfg.pricing):.4f}")
+        rows.append(row)
+    _print_table([*header, "COST"] if priced else header, rows)
+    return 0
+
+
+def cmd_supervise(args: argparse.Namespace) -> int:
+    if not paths.RUN_ID.fullmatch(args.run_id):
+        raise UsageError(f"not a run id: {args.run_id!r}")
+    return supervise.main(_repo(args), args.run_id)
 
 
 def cmd_clean(args: argparse.Namespace) -> int:

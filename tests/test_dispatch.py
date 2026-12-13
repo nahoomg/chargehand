@@ -4,9 +4,20 @@ import json
 import re
 
 import pytest
-from support import commit, copy_toyrepo, git, install_hook, run_cli, snapshot, write
+from support import (
+    commit,
+    copy_toyrepo,
+    git,
+    install_hook,
+    run_cli,
+    set_config,
+    snapshot,
+    start_run,
+    wait_for,
+    write,
+)
 
-from chargehand import brief, config, gitx, paths, state, workspace
+from chargehand import brief, config, cooldown, gitx, paths, proc, state, workspace
 from chargehand.errors import ChargehandError
 from chargehand.paths import Repo
 
@@ -14,7 +25,8 @@ TICKET_01 = ".scratch/calc/issues/01-add-sub.md"
 
 
 @pytest.fixture
-def toy(tmp_path):
+def toy(tmp_path, parked):
+    """The toy repo, where dispatch starts a stand-in supervisor so runs stay preparing."""
     return copy_toyrepo(tmp_path / "toy repo")
 
 
@@ -29,7 +41,7 @@ def to_review(repo: Repo, run_id: str) -> None:
         state.transition(repo, run_id, step)
 
 
-def test_ac2_1_dispatch_creates_run(toy, capsys):
+def test_ac2_1_dispatch_creates_run(toy, capsys, parked):
     main = git(toy, "rev-parse", "main").strip()
     assert run_cli(capsys, "--repo", toy, "dispatch", "calc/01") == (0, "calc-01-a1\n", "")
 
@@ -47,7 +59,8 @@ def test_ac2_1_dispatch_creates_run(toy, capsys):
     assert (run.base_sha, run.branch) == (main, "crew/calc-01-a1")
     assert run.integration_branch == "crew/integration/calc"
     assert run.run_ref == "refs/chargehand/runs/calc-01-a1"
-    assert (run.auth, run.model, run.sandbox, run.supervisor_pid) == ("account", "", None, None)
+    assert (run.auth, run.model, run.sandbox, run.worker_pgid) == ("account", "", None, None)
+    assert run.supervisor_pid == parked[0]  # started, and recorded before the lock was released
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", run.created_at)
 
     assert gitx.rev_parse(toy, "refs/heads/crew/integration/calc") == main
@@ -158,6 +171,11 @@ def make_slots_full(toy, tmp_path, capsys):
     return ["calc/02"], "no free slot: max_parallel is 1 and these runs are active: calc-01-a1"
 
 
+def make_cooldown(toy, tmp_path, capsys):
+    ends = cooldown.start(Repo.discover(toy), "Resets in 1h0m0s")
+    return ["calc/01"], f"a quota cooldown runs until {ends}"
+
+
 def make_checked_out(toy, tmp_path, capsys):
     main = git(toy, "rev-parse", "main").strip()
     gitx.update_ref(toy, "refs/heads/crew/integration/calc", main, "")
@@ -175,6 +193,7 @@ REFUSALS = {
     "review": make_review,
     "exhausted": make_exhausted,
     "slots_full": make_slots_full,
+    "cooldown": make_cooldown,
     "checked_out": make_checked_out,
 }
 
@@ -240,7 +259,33 @@ def test_dispatch_reports_a_failed_write_in_one_line(toy, capsys, monkeypatch):
     assert dispatch(capsys, toy, "calc/01") == "calc-01-a1"
 
 
-def test_ac2_3_user_checkout_untouched(toy, tmp_path, capsys, checkout_snapshot):
+def test_dispatch_refuses_bwrap_until_phase_4(toy, capsys):
+    set_config(toy, sandbox={"mode": "bwrap"})
+    code, out, err = run_cli(capsys, "--repo", toy, "dispatch", "calc/01")
+    assert (code, out) == (1, "")
+    assert err.startswith('chargehand: [sandbox] mode = "bwrap" arrives in Phase 4')
+    assert not Repo.discover(toy).runs_dir.exists()
+
+
+def test_dispatch_kills_the_supervisor_when_its_pid_cant_be_recorded(toy, capsys, parked):
+    def broken_record(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(state, "record", broken_record)
+        assert run_cli(capsys, "--repo", toy, "dispatch", "calc/01") == (
+            1,
+            "",
+            "chargehand: No space left on device\n",
+        )
+    assert len(parked) == 1
+    assert not proc.alive(parked[0])
+    assert list(Repo.discover(toy).runs_dir.iterdir()) == []
+
+
+def test_ac2_3_user_checkout_untouched(tmp_path, capsys, checkout_snapshot):
+    # Real supervisors here: their fetch back writes a run ref in this repository.
+    toy = copy_toyrepo(tmp_path / "toy repo")
     # A busy checkout: a stash, a hook, local config, more refs, and staged, unstaged
     # and untracked changes.
     git(toy, "config", "--local", "chargehand.test", "kept")
@@ -257,23 +302,32 @@ def test_ac2_3_user_checkout_untouched(toy, tmp_path, capsys, checkout_snapshot)
     note.write_text("A note.\n")
     before = checkout_snapshot(toy)
 
-    commands = [
-        ["tickets"],
-        ["tickets", "--json"],
-        ["frontier"],
-        ["status"],
-        ["dispatch", "calc/01"],
-        ["mark-done", "calc/01"],
-        ["dispatch", "calc/02", "--note-file", note],
+    for args in (["tickets"], ["tickets", "--json"], ["frontier"], ["status"]):
+        code, _, err = run_cli(capsys, "--repo", toy, *args)
+        assert code == 0, (args, err)
+    # calc-01-a1 ends failed with nothing to fetch; calc-02-a1 reaches review with a commit.
+    assert start_run(capsys, toy, "calc/01", scenario="crash") == "calc-01-a1"
+    wait_for(toy, "calc-01-a1", "failed")
+    for args in (["mark-done", "calc/01"], ["status", "--json"]):
+        code, _, err = run_cli(capsys, "--repo", toy, *args)
+        assert code == 0, (args, err)
+    assert start_run(capsys, toy, "calc/02", "--note-file", note) == "calc-02-a1"
+    wait_for(toy, "calc-02-a1", "review")
+    assert gitx.rev_parse(toy, "refs/chargehand/runs/calc-02-a1")
+    for args in (
         ["status", "--json"],
-    ]
-    for args in commands:
+        ["wait", "--all", "calc-01-a1", "calc-02-a1"],
+        ["show", "calc-02-a1", "--diff"],
+        ["show", "calc-02-a1", "--gates"],
+        ["usage"],
+        ["clean"],
+        ["clean", "--run", "calc-01-a1", "--purge"],
+    ):
         code, _, err = run_cli(capsys, "--repo", toy, *args)
         assert code == 0, (args, err)
-    state.transition(Repo.discover(toy), "calc-01-a1", "failed", reason="worker_error")
-    for args in (["clean"], ["clean", "--run", "calc-01-a1", "--purge"]):
-        code, _, err = run_cli(capsys, "--repo", toy, *args)
-        assert code == 0, (args, err)
+    assert start_run(capsys, toy, "calc/03", scenario="hang") == "calc-03-a1"
+    wait_for(toy, "calc-03-a1", "running", worker_pgid=...)
+    assert run_cli(capsys, "--repo", toy, "cancel", "calc-03-a1")[0] == 0
 
     assert snapshot(toy) == before
     assert not (tmp_path / "hook-ran").exists()

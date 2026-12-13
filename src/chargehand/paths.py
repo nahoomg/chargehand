@@ -18,6 +18,16 @@ BRIEF = "brief.md"
 SCHEMA = "schema.json"
 NOTE = "note.md"
 FEEDBACK = "feedback.md"
+CLONE_CONFIG = "clone-config"
+EVENTS = "events.ndjson"
+STDERR = "stderr.log"
+RESULT = "result.json"
+SUPERVISOR_LOG = "supervisor.log"
+CANCEL = "cancel.request"
+GATES = "gates.json"
+GATES_DIR = "gates"
+REVIEW = "review.json"
+REVIEW_NOTES = "review-notes.md"
 WS = "ws"
 MERGED = "merged"
 
@@ -79,6 +89,10 @@ class Repo:
     @property
     def done_file(self) -> Path:
         return self.state_root / "done.json"
+
+    @property
+    def cooldown_file(self) -> Path:
+        return self.state_root / "cooldown.json"
 
     def run_dir(self, run_id: str) -> Path:
         if not RUN_ID.fullmatch(run_id):

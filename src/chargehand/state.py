@@ -197,6 +197,9 @@ def create_run(repo: Repo, run: Run) -> Path:
     return run_dir
 
 
+_FIXED = frozenset({"schema", "run_id", "state", "reason", "detail"})
+
+
 def transition(
     repo: Repo,
     run_id: str,
@@ -204,6 +207,7 @@ def transition(
     *,
     reason: str | None = None,
     detail: str | None = None,
+    lock_timeout: float = LOCK_TIMEOUT,
     **changes: object,
 ) -> Run:
     """Move a run to state `to` when SPEC §4.4 allows it, and save it.
@@ -211,11 +215,11 @@ def transition(
     A failed run needs a reason from §4.4; no other state takes one. `changes` sets other
     fields in the same write. Leaving the active states sets `ended_at` if it's unset.
     """
-    if fixed := {"schema", "run_id", "state", "reason", "detail"} & changes.keys():
+    if fixed := _FIXED & changes.keys():
         raise ValueError(f"transition can't set {', '.join(sorted(fixed))} through changes")
     if (to == "failed") != (reason is not None) or (reason and reason not in FAILED_REASONS):
         raise StateError(f"{run_id}: state {to} can't have reason {reason!r}")
-    with locked(repo):
+    with locked(repo, lock_timeout):
         run_dir = repo.run_dir(run_id)
         run = read_run(run_dir)
         if to not in TRANSITIONS.get(run.state, frozenset()):
@@ -223,6 +227,31 @@ def transition(
         updated = replace(run, state=to, reason=reason, detail=detail, **changes)
         if to not in ACTIVE_STATES and updated.ended_at is None:
             updated = replace(updated, ended_at=now())
+        write_json(run_dir / paths.RUN_JSON, updated.to_json())
+        return updated
+
+
+def record(
+    repo: Repo,
+    run_id: str,
+    *,
+    expect: frozenset[str],
+    lock_timeout: float = LOCK_TIMEOUT,
+    **changes: object,
+) -> Run:
+    """Save other fields of a run, such as a PID, without changing its state.
+
+    The run must still be in one of the `expect` states, so a writer that fell behind
+    never overwrites what a transition recorded since.
+    """
+    if fixed := _FIXED & changes.keys():
+        raise ValueError(f"record can't set {', '.join(sorted(fixed))}")
+    with locked(repo, lock_timeout):
+        run_dir = repo.run_dir(run_id)
+        run = read_run(run_dir)
+        if run.state not in expect:
+            raise StateError(f"{run_id} is {run.state}, not {' or '.join(sorted(expect))}")
+        updated = replace(run, **changes)
         write_json(run_dir / paths.RUN_JSON, updated.to_json())
         return updated
 

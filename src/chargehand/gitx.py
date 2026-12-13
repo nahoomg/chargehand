@@ -60,10 +60,25 @@ def env() -> dict[str, str]:
     return safe
 
 
+@dataclass(frozen=True)
+class Clone:
+    """A run clone, which the worker could write to (SPEC §6.5).
+
+    Git run on it is pinned to `ws/.git` and `ws`, so it never goes looking for a
+    repository: a `.git` the worker broke, or a `ws` dressed up as a bare repository,
+    can't lead git to config the worker wrote.
+    """
+
+    ws: Path
+
+
 def run(
-    cwd: Path, *args: str, ok: tuple[int, ...] = (0,), timeout: float = TIMEOUT
+    cwd: Path | Clone, *args: str, ok: tuple[int, ...] = (0,), timeout: float = TIMEOUT
 ) -> subprocess.CompletedProcess[str]:
     """Run `git <args>` in `cwd`. An exit code outside `ok` raises GitError."""
+    if isinstance(cwd, Clone):
+        args = ("--git-dir", str(cwd.ws / ".git"), "--work-tree", str(cwd.ws), *args)
+        cwd = cwd.ws
     argv = ["git", *SAFE_CONFIG, *args]
     try:
         result = subprocess.run(
@@ -97,7 +112,7 @@ def locate(path: Path) -> tuple[Path, Path]:
     return Path(toplevel), Path(common_dir)
 
 
-def rev_parse(repo: Path, rev: str) -> str | None:
+def rev_parse(repo: Path | Clone, rev: str) -> str | None:
     """The object id `rev` names, or None when it names nothing. `rev` may be any revision."""
     result = run(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", rev, ok=(0, 1))
     return result.stdout.strip() or None
@@ -174,13 +189,61 @@ def set_push_url(ws: Path, remote: str, url: str) -> None:
     run(ws, "remote", "set-url", "--push", remote, url)
 
 
-def count_commits(repo: Path, base: str, head: str) -> int:
+def count_commits(repo: Path | Clone, base: str, head: str) -> int:
     """How many commits `head` has beyond `base`."""
     return int(run(repo, "rev-list", "--count", f"{base}..{head}").stdout.strip())
 
 
-def fetch_branch(repo: Path, source: Path, branch: str, dest_ref: str) -> None:
-    """Copy `branch` of the repository at `source` into `dest_ref` of `repo`."""
+def log_oneline(repo: Path | Clone, base: str, head: str, limit: int) -> list[str]:
+    """`git log --oneline base..head`, newest first, at most `limit` commits."""
+    out = run(
+        repo,
+        "log",
+        "--oneline",
+        "--no-decorate",
+        "--no-color",
+        f"-n{limit}",
+        f"{base}..{head}",
+        "--",
+    ).stdout
+    return out.splitlines()
+
+
+def head_branch(repo: Path | Clone) -> str | None:
+    """The branch ref that HEAD points at, or None when HEAD is detached."""
+    return run(repo, "symbolic-ref", "--quiet", "HEAD", ok=(0, 1)).stdout.strip() or None
+
+
+def diff_patch(repo: Path, base: str, head: str) -> str:
+    """`git diff --stat --patch base head`, with no color, external diff or textconv."""
+    return run(
+        repo,
+        "diff",
+        "--stat",
+        "--patch",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        base,
+        head,
+        "--",
+    ).stdout
+
+
+def status_porcelain(repo: Path | Clone) -> list[str]:
+    """`git status --porcelain`: one line per changed or untracked path, ignored ones left out.
+
+    It never looks inside nested repositories: git would run there with their own config.
+    """
+    return run(repo, "status", "--porcelain", "--ignore-submodules=all").stdout.splitlines()
+
+
+def fetch_branch(repo: Path, git_dir: Path, branch: str, dest_ref: str) -> None:
+    """Copy `branch` of the git directory `git_dir` into `dest_ref` of `repo`.
+
+    upload-pack runs with --strict, so it reads exactly `git_dir`: without it, git would
+    first try `<git_dir>/.git`, which a worker could point at another repository.
+    """
     _check_writable(dest_ref)
     refspec = f"+refs/heads/{branch}:{dest_ref}"
     run(
@@ -190,8 +253,9 @@ def fetch_branch(repo: Path, source: Path, branch: str, dest_ref: str) -> None:
         "--no-write-fetch-head",
         "--no-recurse-submodules",
         "--quiet",
+        "--upload-pack=git upload-pack --strict",
         "--",
-        str(source),
+        str(git_dir),
         refspec,
         timeout=SLOW_TIMEOUT,
     )

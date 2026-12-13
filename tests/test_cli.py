@@ -47,6 +47,19 @@ def test_cli_no_command_exits_2(capsys):
     assert err.startswith("usage: chargehand")
 
 
+def test_supervise_is_hidden_and_checks_its_run_id(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    out, _ = capsys.readouterr()
+    assert "dispatch" in out and "_supervise" not in out
+    toy = copy_toyrepo(tmp_path / "toy")
+    assert run_cli(capsys, "--repo", toy, "_supervise", "../x") == (
+        2,
+        "",
+        "chargehand: not a run id: '../x'\n",
+    )
+
+
 def test_global_options_before_or_after_the_subcommand(tmp_path, capsys):
     toy = copy_toyrepo(tmp_path / "toy")
     orders = [

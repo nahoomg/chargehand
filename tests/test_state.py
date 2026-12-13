@@ -100,6 +100,22 @@ def test_transition_keeps_its_own_fields_out_of_changes(repo):
     assert started.started_at == "2027-01-20T09:12:05Z"
 
 
+def test_record_saves_fields_without_changing_the_state(repo):
+    run_dir = make_run(repo, in_state="running")
+    updated = state.record(repo, RUN_ID, expect=frozenset({"running"}), worker_pgid=4242)
+    assert (updated.state, updated.worker_pgid) == ("running", 4242)
+    assert state.read_run(run_dir) == updated
+
+
+def test_record_refuses_a_run_that_moved_on(repo):
+    run_dir = make_run(repo, in_state="canceled")
+    with pytest.raises(StateError, match="calc-01-a1 is canceled, not running"):
+        state.record(repo, RUN_ID, expect=frozenset({"running"}), worker_pgid=4242)
+    assert state.read_run(run_dir).worker_pgid is None
+    with pytest.raises(ValueError, match="record can't set state"):
+        state.record(repo, RUN_ID, expect=frozenset({"canceled"}), state="running")
+
+
 def test_writes_are_atomic(repo, monkeypatch):
     run_dir = make_run(repo)
     before = (run_dir / paths.RUN_JSON).read_text()

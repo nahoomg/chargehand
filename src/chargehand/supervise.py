@@ -1,0 +1,364 @@
+"""The supervisor: drives one run to its end, detached from the CLI (SPEC §5, §6.3).
+
+`dispatch` starts it as `python -m chargehand _supervise <run-id> --repo <path>` in a new
+session, with its output going to supervisor.log. It marks the run running, runs the
+setup commands and the worker under the watchdog, fetches the branch back, classifies
+the outcome and runs the gates.
+"""
+
+import collections
+import os
+import signal
+import sys
+import traceback
+from pathlib import Path
+
+from chargehand import (
+    adapter,
+    brief,
+    classify,
+    config,
+    cooldown,
+    gates,
+    paths,
+    proc,
+    state,
+    workspace,
+)
+from chargehand.config import Config, format_duration
+from chargehand.errors import ChargehandError, ProcError
+from chargehand.paths import Repo
+
+# The supervisor waits longer for the lock than a CLI command does: a dispatch cloning a
+# large repository holds it for a while, and giving up would lose the run's outcome.
+LOCK_TIMEOUT = 600.0
+SETUP_TAIL = 200  # lines of a failing setup command's output kept for the feedback
+STDERR_TAIL = 1 << 20  # bytes at the end of stderr.log that the classifier reads
+EVENTS_MAX = 1 << 24  # bytes of events.ndjson read when looking for a `json` envelope
+
+
+def spawn(repo: Repo, run_id: str) -> int:
+    """Start the supervisor for `run_id`, detached, and return its PID (SPEC §5)."""
+    run_dir = repo.run_dir(run_id)
+    argv = [sys.executable, "-m", "chargehand", "_supervise", run_id, "--repo", str(repo.root)]
+    return proc.spawn_detached(argv, cwd=run_dir, log_path=run_dir / paths.SUPERVISOR_LOG)
+
+
+def is_alive(run: state.Run) -> bool:
+    """True while the run's supervisor is running (SPEC §6.3, lost supervisors).
+
+    The process must exist, not be a zombie, and have `_supervise <run-id>` in its command
+    line, so a reused PID doesn't pass. Just after exec its command line can be empty for
+    a moment; a session leader in that state counts as alive.
+    """
+    pid = run.supervisor_pid
+    if pid is None or not proc.alive(pid):
+        return False
+    args = proc.command_line(pid)
+    if args == []:
+        found = proc.info(pid)
+        return found is not None and found.sid == pid
+    return args is not None and "_supervise" in args and run.run_id in args
+
+
+class _Stopped(Exception):
+    """A signal told the supervisor to stop."""
+
+
+def main(repo: Repo, run_id: str) -> int:
+    """The `_supervise` command: drive `run_id` to its end. Returns the exit code.
+
+    Whatever goes wrong, the run doesn't stay active: an error or a stop signal kills the
+    worker's group and ends the run `failed` with reason `supervisor_lost` (SPEC §6.3).
+    """
+
+    def stop(signum: int, _frame: object) -> None:
+        signal.signal(signum, signal.SIG_IGN)  # once is enough; let the cleanup finish
+        raise _Stopped(signal.Signals(signum).name)
+
+    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(signum, stop)
+    log(f"supervisor {os.getpid()} starts {run_id}")
+    try:
+        Supervisor(repo, run_id).run()
+    except _Stopped as e:
+        give_up(repo, run_id, f"the supervisor got {e}")
+        return 1
+    except Exception as e:
+        log(traceback.format_exc())
+        give_up(repo, run_id, f"supervisor error: {e}")
+        return 1
+    log("done")
+    return 0
+
+
+def give_up(repo: Repo, run_id: str, detail: str) -> None:
+    """Fetch an active run's branch back, then end it `failed` with reason supervisor_lost.
+
+    The worker's group is gone by now: run_streaming kills it when an error passes through.
+    """
+    log(detail)
+    try:
+        run = state.read_run(repo.run_dir(run_id))
+        if run.state in state.ACTIVE_STATES:
+            fetch_back_quietly(repo, run)
+        state.transition(
+            repo,
+            run_id,
+            "failed",
+            reason="supervisor_lost",
+            detail=classify.one_line(detail),
+            lock_timeout=LOCK_TIMEOUT,
+        )
+    except (ChargehandError, OSError) as e:  # it isn't active any more, or the disk failed
+        log(f"couldn't record that: {e}")
+
+
+def fetch_back_quietly(repo: Repo, run: state.Run) -> None:
+    """Fetch back on a path that is failing already (AC3.5). A problem only goes in the log."""
+    try:
+        if workspace.fetch_back(repo, run.run_id, run.branch, run.base_sha):
+            log(f"fetched {run.branch} into {run.run_ref}")
+    except (ChargehandError, OSError) as e:
+        log(f"couldn't fetch back: {e}")
+
+
+def log(message: str) -> None:
+    """One line of supervisor.log, which is this process's stderr."""
+    print(f"{state.now()} {message}", file=sys.stderr, flush=True)
+
+
+class Supervisor:
+    def __init__(self, repo: Repo, run_id: str) -> None:
+        self.repo = repo
+        self.run_id = run_id
+        self.run_dir = repo.run_dir(run_id)
+        self.ws = self.run_dir / paths.WS
+
+    def canceled(self) -> bool:
+        """True once `cancel` has asked for this run to stop (SPEC §6.3 step 5)."""
+        return (self.run_dir / paths.CANCEL).exists()
+
+    def run(self) -> None:
+        current = state.read_run(self.run_dir)
+        if current.state != "preparing":
+            log(f"{self.run_id} is {current.state}; nothing to do")
+            return
+        if self.canceled():
+            self.end("canceled", detail="canceled before the worker started")
+            return
+        try:
+            cfg = config.load(self.repo.root)
+            sandbox = adapter.sandbox_mode(cfg)
+        except ChargehandError as e:
+            self.end("failed", reason="setup_failed", detail=str(e))
+            return
+        current = self.move("running", started_at=state.now(), sandbox=sandbox)
+        if self.setup(cfg):
+            # What the setup commands left, so only the worker is blamed for later changes.
+            setup_config = workspace.git_config(self.repo, self.run_id)
+            self.work(cfg, current, sandbox, setup_config)
+
+    def setup(self, cfg: Config) -> bool:
+        """Run the `[setup] commands` in the clone (SPEC §6.3 step 2). False if the run ended."""
+        env = adapter.base_env(cfg, self.run_id)
+        for command in cfg.setup.commands:
+            log(f"setup: {command}")
+            tail: collections.deque[str] = collections.deque(maxlen=SETUP_TAIL)
+
+            def keep(line: str, tail: collections.deque[str] = tail) -> None:
+                tail.append(line)
+                log(f"  {line}")
+
+            finished = proc.run_streaming(
+                ["sh", "-c", command],
+                cwd=self.ws,
+                env=env,
+                on_stdout=keep,
+                on_stderr=keep,
+                hard_timeout=cfg.verify.timeout,
+                canceled=self.canceled,
+            )
+            if finished.killed == "cancel":
+                self.end("canceled", detail="canceled during setup")
+                return False
+            if finished.killed or finished.returncode != 0:
+                if finished.killed:
+                    why = (
+                        f"`{command}` was still running after {format_duration(cfg.verify.timeout)}"
+                    )
+                else:
+                    why = f"`{command}` exited {finished.returncode}"
+                title = f"The setup command `{command}` failed. The end of its output:"
+                evidence = [classify.Evidence(title, list(tail))]
+                self.end("failed", reason="setup_failed", detail=why, evidence=evidence)
+                return False
+        return True
+
+    def work(
+        self, cfg: Config, current: state.Run, sandbox: str, setup_config: bytes | None
+    ) -> None:
+        """Run the worker, fetch its branch back, classify the outcome, then gate it."""
+        try:
+            command = adapter.build(cfg, self.run_id, self.run_dir, sandbox)
+        except (ChargehandError, OSError) as e:
+            self.end("failed", reason="worker_error", detail=f"can't start the worker: {e}")
+            return
+        results: list[dict] = []
+        events_path, stderr_path = self.run_dir / paths.EVENTS, self.run_dir / paths.STDERR
+        with (
+            events_path.open("a", encoding="utf-8") as events,
+            stderr_path.open("a", encoding="utf-8") as errors,
+        ):
+
+            def on_stdout(line: str) -> None:
+                events.write(line + "\n")
+                events.flush()
+                if (found := classify.result_of(line)) is not None:
+                    results.append(found)
+
+            def on_stderr(line: str) -> None:
+                errors.write(line + "\n")
+                errors.flush()
+
+            log(f"worker: {command.argv[0]}")
+            try:
+                finished = proc.run_streaming(
+                    command.argv,
+                    cwd=self.ws,
+                    env=command.env,
+                    stdin=command.stdin,
+                    input_text=command.input_text,
+                    on_stdout=on_stdout,
+                    on_stderr=on_stderr,
+                    hard_timeout=cfg.worker.hard_timeout,
+                    stall_timeout=cfg.worker.stall_timeout,
+                    on_start=self.started,
+                    canceled=self.canceled,
+                )
+            except ProcError as e:  # it couldn't start, or its group wouldn't die
+                fetch_back_quietly(self.repo, current)
+                self.end("failed", reason="worker_error", detail=str(e))
+                return
+        killed = f", stopped for {finished.killed}" if finished.killed else ""
+        log(f"worker exited {finished.returncode}{killed} after {finished.seconds:.1f}s")
+        result = results[-1] if results else classify.envelope(_head(events_path, EVENTS_MAX))
+        if result is not None:
+            state.write_json(self.run_dir / paths.RESULT, result)
+        output = result.get("structured_output") if result is not None else None
+        summary = output.get("summary") if isinstance(output, dict) else None
+        changes = {
+            "usage": classify.usage(result),
+            "worker_summary": summary if isinstance(summary, str) else None,
+        }
+        try:  # before any git command in the clone (SPEC §6.5)
+            git_changes = workspace.secure(self.repo, self.run_id, setup_config)
+        except (ChargehandError, OSError) as e:
+            self.end("failed", reason="worker_error", detail=str(e), **changes)
+            return
+        if git_changes:
+            log(f"put back what the worker changed in the clone's git setup: {git_changes}")
+        if workspace.fetch_back(self.repo, self.run_id, current.branch, current.base_sha):
+            log(f"fetched {current.branch} into {current.run_ref}")
+        stderr = _tail(stderr_path, STDERR_TAIL)
+        outcome = classify.classify(
+            canceled=finished.killed == "cancel",
+            killed=finished.killed,
+            returncode=finished.returncode,
+            result=result,
+            stderr=stderr,
+            worker=cfg.worker,
+            schema=brief.SCHEMA,
+        )
+        if outcome.reason == "quota":  # before the run ends, so its end shows the cooldown
+            error = str(result.get("error") or "") if result is not None else ""
+            ends = cooldown.start(self.repo, f"{error}\n{stderr}", lock_timeout=LOCK_TIMEOUT)
+            log(f"quota: dispatch waits until {ends}")
+        if outcome.reason is None and self.canceled():
+            outcome = classify.Outcome("canceled", "canceled after the worker finished")
+        if outcome.reason == "canceled":
+            self.end("canceled", detail=outcome.detail, **changes)
+            return
+        if outcome.reason is not None:
+            self.end(
+                "failed", reason=outcome.reason, detail=outcome.detail, outcome=outcome, **changes
+            )
+            return
+        current = self.move("gating", **changes)
+        self.gate(current, git_changes)
+
+    def gate(self, current: state.Run, git_changes: list[str]) -> None:
+        """Run the gates; the run goes to review only when none failed (AC4.6)."""
+        report = gates.run_all(self.run_dir, self.ws, current.base_sha, current.branch, git_changes)
+        log(f"gates: {report.overall}")
+        if self.canceled():
+            self.end("canceled", detail="canceled during the gates", gates=report.overall)
+        elif report.failed:
+            detail = "; ".join(f"{gate.name}: {gate.detail}" for gate in report.failed)
+            evidence = [
+                classify.Evidence(
+                    f"The {g.name} gate failed: {g.detail}. Its evidence:", g.evidence
+                )
+                for g in report.failed
+            ]
+            self.end("failed", reason="gate_failed", detail=detail, evidence=evidence, gates="fail")
+        else:
+            cooldown.clear(self.repo, lock_timeout=LOCK_TIMEOUT)  # a run got through (AC6.1)
+            self.move("review", gates="pass")
+
+    def started(self, pgid: int) -> None:
+        log(f"worker group {pgid}")
+        state.record(
+            self.repo,
+            self.run_id,
+            expect=frozenset({"running"}),
+            lock_timeout=LOCK_TIMEOUT,
+            worker_pgid=pgid,
+        )
+
+    def end(
+        self,
+        to: str,
+        *,
+        reason: str | None = None,
+        detail: str | None = None,
+        outcome: classify.Outcome | None = None,
+        evidence: list[classify.Evidence] | None = None,
+        **changes: object,
+    ) -> None:
+        """Write the feedback the next attempt needs, then move the run to its last state."""
+        if reason in classify.FEEDBACK_REASONS:
+            text = classify.feedback(
+                run_id=self.run_id,
+                reason=reason,
+                detail=detail,
+                output=outcome.output if outcome else None,
+                problems=outcome.problems if outcome else (),
+                evidence=evidence or (),
+            )
+            (self.run_dir / paths.FEEDBACK).write_text(text, encoding="utf-8")
+        log(f"{to}" + (f" ({reason})" if reason else "") + (f": {detail}" if detail else ""))
+        self.move(to, reason=reason, detail=detail and classify.one_line(detail), **changes)
+
+    def move(self, to: str, **changes: object) -> state.Run:
+        return state.transition(self.repo, self.run_id, to, lock_timeout=LOCK_TIMEOUT, **changes)
+
+
+def _tail(path: Path, size: int) -> str:
+    """The last `size` bytes of a file, decoded with replacement characters."""
+    try:
+        with path.open("rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - size))
+            return f.read().decode("utf-8", errors="replace")
+    except FileNotFoundError:
+        return ""
+
+
+def _head(path: Path, size: int) -> str:
+    """The first `size` bytes of a file, decoded with replacement characters."""
+    try:
+        with path.open("rb") as f:
+            return f.read(size).decode("utf-8", errors="replace")
+    except FileNotFoundError:
+        return ""
