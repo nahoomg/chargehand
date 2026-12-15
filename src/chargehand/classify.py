@@ -118,7 +118,7 @@ def result_of(line: str) -> dict | None:
         return None
     try:
         event = json.loads(line)
-    except ValueError:
+    except (ValueError, RecursionError):  # a worker's deep nesting must not crash us
         return None
     if isinstance(event, dict) and event.get("event") == "result":
         found = event.get("result")
@@ -130,7 +130,7 @@ def envelope(text: str) -> dict | None:
     """The `json` output format's envelope, when all of stdout is one object with a status."""
     try:
         data = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) and "status" in data and "event" not in data else None
 

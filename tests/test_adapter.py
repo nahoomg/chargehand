@@ -435,3 +435,20 @@ def test_ac10_7_result_file_must_be_a_small_regular_file(tmp_path):
     os.mkfifo(fifo)
     for path in (link, big, listed, fifo, tmp_path / "missing.json"):
         assert adapter.read_result_file(path) is None, path
+
+
+DEEP = '{"status": ' + "[" * 200_000  # json.loads raises RecursionError on it
+
+
+def test_ac10_4_deeply_nested_json_is_unparsable_not_a_crash(run_dir):
+    # A supervisor that crashed here ended the run supervisor_lost, which costs no attempt.
+    (run_dir / "out").mkdir()
+    (run_dir / "out" / "result.json").write_text(DEEP)
+    assert adapter.read_result_file(run_dir / "out" / "result.json") is None
+    for kind in ("codex", "claude", "gemini"):
+        reader = adapter.reader(adapter.default_agent(kind_settings(kind)))
+        reader.feed(DEEP)
+        assert reader.result(run_dir) is None, kind
+    assert adapter.json_object(DEEP) is None
+    assert classify.result_of('{"event": "result", "result": ' + "[" * 200_000) is None
+    assert classify.envelope(DEEP) is None

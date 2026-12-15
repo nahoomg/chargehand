@@ -426,7 +426,7 @@ def read_result_file(path: Path) -> dict | None:
         return None
     try:
         value = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     return value if isinstance(value, dict) else None
 
@@ -438,7 +438,7 @@ def json_object(text: str | None) -> dict | None:
     while text and (i := text.find("{", i)) != -1:
         try:
             value, end = decoder.raw_decode(text, i)
-        except ValueError:
+        except (ValueError, RecursionError):
             i += 1
             continue
         if isinstance(value, dict):
@@ -478,7 +478,7 @@ def _event(line: str) -> dict:
     """One JSON line as an object, or {} when it isn't one."""
     try:
         event = json.loads(line)
-    except ValueError:
+    except (ValueError, RecursionError):  # deep nesting raises RecursionError
         return {}
     return _object(event)
 
