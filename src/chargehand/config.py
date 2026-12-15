@@ -144,6 +144,60 @@ class Pricing:
     output_per_mtok: float
 
 
+KINDS = ("agy", "codex", "claude", "gemini", "command")
+WORKER_AGENT = "agy"  # the agent that [worker] configures (SPEC §4.2.1)
+PLACEHOLDERS = ("prompt_file", "result_file", "schema_file")  # in a command agent's args
+# Provider credential variables, which [sandbox] env_allow may not name (AC3.1, ADR 0004).
+CREDENTIAL_VARIABLES = frozenset(
+    {
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "CODEX_ACCESS_TOKEN",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+    }
+)
+
+
+@dataclass(frozen=True)
+class Agent:
+    """One worker CLI and its settings (SPEC §4.2.1). `[worker]` is the agent named agy."""
+
+    name: str
+    kind: str  # agy, codex, claude, gemini or command
+    binary: str
+    args: tuple[str, ...]  # a command agent's argv template (AC10.7)
+    model: str
+    effort: str
+    auth: str
+    api_key_env: str
+    max_parallel: int
+    hard_timeout: int  # seconds
+    stall_timeout: int  # seconds
+    stdin_mode: str
+    prompt_via: str
+    extra_args: tuple[str, ...]
+    skills: tuple[str, ...]
+    state_dirs: tuple[Path, ...]  # bound writable for its worker in bwrap mode (SPEC §6.5)
+    soft_deny_patterns: tuple[str, ...]
+    quota_patterns: tuple[str, ...]
+    auth_patterns: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Agents:
+    default: str  # the default agent's name (AC10.1)
+    max_parallel: int  # active runs across all agents; 0 means no overall cap (AC10.3)
+    all: tuple[Agent, ...]  # in config order
+
+    def get(self, name: str) -> Agent | None:
+        return next((agent for agent in self.all if agent.name == name), None)
+
+
 @dataclass(frozen=True)
 class Config:
     tickets: Tickets
@@ -155,6 +209,7 @@ class Config:
     limits: Limits
     gates: Gates
     pricing: Pricing
+    agents: Agents
 
 
 _DURATION = re.compile(r"([0-9]+)([smh])")
@@ -348,6 +403,8 @@ def parse(text: str, source: str = FILENAME) -> Config:
         raise ConfigError(f"{source}: {e}") from None
     raw = tomllib.loads(TEMPLATE)
     for section, values in given.items():
+        if section == "agents":
+            continue  # its agent tables are read once [worker] and [sandbox] are known
         if section not in _SECTIONS:
             raise ConfigError(f"{source}: unknown section [{section}]")
         if not isinstance(values, dict):
@@ -363,7 +420,7 @@ def parse(text: str, source: str = FILENAME) -> Config:
             for key, convert in converters.items()
         }
         sections[section] = cls(**values)
-    config = Config(**sections)
+    config = Config(**sections, agents=_agents(given, raw, sections, source))
     if config.worker.auth == "api_key" and not config.worker.api_key_env:
         raise ConfigError(f'{source}: [worker] auth = "api_key" needs api_key_env')
     try:
@@ -380,7 +437,260 @@ def parse(text: str, source: str = FILENAME) -> Config:
             f'{source}: [worker] prompt_via = "stream" writes the brief to stdin, '
             'so it needs stdin_mode = "devnull"'
         )
+    keys = (CREDENTIAL_VARIABLES | {agent.api_key_env for agent in config.agents.all}) - {""}
+    for name in config.sandbox.env_allow:
+        if name in keys:
+            raise ConfigError(
+                f"{source}: [sandbox] env_allow can't pass {name}, a provider's credential "
+                "variable; an agent gets its own key in api_key mode only (AC3.1)"
+            )
     return config
+
+
+_AGENT_NAME = re.compile(r"[a-z][a-z0-9-]*")
+_PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
+_COMMON_KEYS = frozenset(
+    {
+        "kind",
+        "binary",
+        "model",
+        "auth",
+        "api_key_env",
+        "max_parallel",
+        "hard_timeout",
+        "stall_timeout",
+        "stdin_mode",
+        "extra_args",
+        "skills",
+        "state_dirs",
+        "soft_deny_patterns",
+        "quota_patterns",
+        "auth_patterns",
+    }
+)
+_KIND_KEYS = {
+    "agy": _COMMON_KEYS | {"effort", "prompt_via"},
+    "codex": _COMMON_KEYS | {"effort"},
+    "claude": _COMMON_KEYS,
+    "gemini": _COMMON_KEYS,
+    "command": (_COMMON_KEYS - {"model"}) | {"args"},
+}
+_429 = r"(?i)\b429\b"
+# What each kind's table defaults to, beyond the common defaults (SPEC §4.2.1, §6.4.1).
+_KIND_DEFAULTS: dict[str, dict[str, object]] = {
+    "codex": {
+        "api_key_env": "CODEX_API_KEY",
+        "state_dirs": ["~/.codex"],
+        "soft_deny_patterns": [],
+        "quota_patterns": [_429, r"(?i)rate.?limit", r"(?i)quota", r"(?i)usage limit"],
+        "auth_patterns": [r"(?i)\b401\b", r"(?i)unauthorized", r"(?i)not logged in"],
+    },
+    "claude": {
+        "auth": "api_key",
+        "api_key_env": "ANTHROPIC_API_KEY",
+        "soft_deny_patterns": [],
+        "quota_patterns": [
+            _429,
+            r"(?i)rate.?limit",
+            r"(?i)credit balance",
+            r"(?i)spend limit",
+            r"(?i)usage limit",
+        ],
+        "auth_patterns": [
+            r"(?i)invalid api key",
+            r"(?i)not logged in",
+            r"(?i)could not resolve authentication",
+            r"(?i)authentication_failed",
+            r"(?i)\b401\b",
+            r"(?i)oauth_org_not_allowed",
+        ],
+    },
+    "gemini": {
+        "api_key_env": "GEMINI_API_KEY",
+        "state_dirs": ["~/.gemini"],
+        "soft_deny_patterns": [],
+        "quota_patterns": [_429, r"(?i)resource_exhausted", r"(?i)quota", r"(?i)rate limit"],
+        "auth_patterns": [
+            r"(?i)failed to sign in",
+            r"(?i)auth method",
+            r"(?i)api key not valid",
+            r"(?i)\b401\b",
+        ],
+    },
+}
+# The approval and sandbox flags Chargehand sets itself, which no config may pass (AC7.2).
+_KIND_FLAGS = {
+    "agy": _SKIP_PERMISSIONS,
+    "codex": re.compile(r"--(dangerously-bypass-approvals-and-sandbox|yolo|sandbox)(=.*)?|-s.*"),
+    "claude": re.compile(r"--(allow-)?dangerously-skip-permissions(=.*)?|--permission-mode(=.*)?"),
+    "gemini": re.compile(r"--(yolo|approval-mode)(=.*)?|-y"),
+}
+
+
+def _cap(where: str, value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(f"{where} must be a whole number of at least 0")
+    return value
+
+
+def _skills(where: str, value: object) -> tuple[str, ...]:
+    names = _texts(where, value)
+    for name in names:
+        if not _AGENT_NAME.fullmatch(name):
+            raise ConfigError(f"{where}: {name!r} isn't a skill name like code")
+    return names
+
+
+_AGENT_KEYS: dict[str, Converter] = {
+    "binary": _word,
+    "args": _texts,
+    "model": _text,
+    "effort": _text,
+    "auth": _choice("account", "api_key"),
+    "api_key_env": _env_name,
+    "max_parallel": _count,
+    "hard_timeout": _duration,
+    "stall_timeout": _duration,
+    "stdin_mode": _choice("devnull", "pty"),
+    "prompt_via": _choice("argv", "stream"),
+    "extra_args": _texts,
+    "skills": _skills,
+    "state_dirs": _paths,
+    "soft_deny_patterns": _patterns,
+    "quota_patterns": _patterns,
+    "auth_patterns": _patterns,
+}
+
+
+def _agents(given: dict, raw: dict, sections: dict, source: str) -> Agents:
+    """The agents of SPEC §4.2.1: `[worker]` as agy, then the `[agents.<name>]` tables.
+
+    A file without agent tables has the agy agent only, as before Phase 6. Once it has
+    some, `[worker]` counts only when the file has it (AC10.1).
+    """
+    table = given.get("agents", {})
+    if not isinstance(table, dict):
+        raise ConfigError(f"{source}: [agents] must be a table")
+    default, overall, found = "", 0, []
+    for key, value in table.items():
+        if isinstance(value, dict):
+            found.append(_agent(key, value, raw, source))
+        elif key == "default":
+            default = _text(f"{source}: [agents] default", value)
+        elif key == "max_parallel":
+            overall = _cap(f"{source}: [agents] max_parallel", value)
+        else:
+            raise ConfigError(f"{source}: unknown key {key!r} in [agents]")
+    agents = []
+    if not found or "worker" in given:
+        if any(agent.name == WORKER_AGENT for agent in found):
+            raise ConfigError(f"{source}: [worker] and [agents.agy] both configure the agent agy")
+        agents.append(_worker_agent(sections["worker"], sections["sandbox"]))
+    agents += found
+    names = [agent.name for agent in agents]
+    if default and default not in names:
+        raise ConfigError(f"{source}: [agents] default names {default!r}, which isn't an agent")
+    return Agents(default or names[0], overall, tuple(agents))
+
+
+def _worker_agent(worker: Worker, sandbox: Sandbox) -> Agent:
+    """`[worker]` as the agent named agy, with agy's state directory (SPEC §4.2.1)."""
+    return Agent(
+        name=WORKER_AGENT,
+        kind="agy",
+        binary=worker.binary,
+        args=(),
+        model=worker.model,
+        effort=worker.effort,
+        auth=worker.auth,
+        api_key_env=worker.api_key_env,
+        max_parallel=worker.max_parallel,
+        hard_timeout=worker.hard_timeout,
+        stall_timeout=worker.stall_timeout,
+        stdin_mode=worker.stdin_mode,
+        prompt_via=worker.prompt_via,
+        extra_args=worker.extra_args,
+        skills=("code",),
+        state_dirs=(sandbox.agy_state_dir,),
+        soft_deny_patterns=worker.soft_deny_patterns,
+        quota_patterns=worker.quota_patterns,
+        auth_patterns=worker.auth_patterns,
+    )
+
+
+def _agent(name: str, values: dict, raw: dict, source: str) -> Agent:
+    """One `[agents.<name>]` table, checked against its kind's keys and rules."""
+    where = f"{source}: [agents.{name}]"
+    if not _AGENT_NAME.fullmatch(name):
+        raise ConfigError(f"{where}: an agent's name must match [a-z][a-z0-9-]*")
+    kind = values.get("kind")
+    if kind not in KINDS:
+        raise ConfigError(f"{where} kind must be one of: {', '.join(KINDS)}")
+    for key in values:
+        if key not in _KIND_KEYS[kind]:
+            raise ConfigError(f"{where}: unknown key {key!r} for a {kind} agent")
+    if kind == "command":
+        for key in ("binary", "args"):
+            if key not in values:
+                raise ConfigError(f"{where}: a command agent needs {key}")
+    worker = raw["worker"]
+    merged = {
+        "binary": kind,
+        "args": [],
+        "model": "",
+        "effort": "",
+        "auth": "account",
+        "api_key_env": "",
+        "max_parallel": 2,
+        "hard_timeout": worker["hard_timeout"],
+        "stall_timeout": worker["stall_timeout"],
+        "stdin_mode": "devnull",
+        "prompt_via": "argv",
+        "extra_args": [],
+        "skills": ["code"],
+        "state_dirs": [raw["sandbox"]["agy_state_dir"]] if kind == "agy" else [],
+        **{key: _TEMPLATE_WORKER[key] for key in _PATTERN_KEYS},
+        **_KIND_DEFAULTS.get(kind, {}),
+        **{key: value for key, value in values.items() if key != "kind"},
+    }
+    agent = Agent(
+        name=name,
+        kind=kind,
+        **{key: convert(f"{where} {key}", merged[key]) for key, convert in _AGENT_KEYS.items()},
+    )
+    if kind == "claude" and agent.auth != "api_key":
+        raise ConfigError(
+            f'{where}: a claude agent uses an API key only (ADR 0004): auth = "api_key"'
+        )
+    if agent.auth == "api_key" and not agent.api_key_env:
+        raise ConfigError(f'{where} auth = "api_key" needs api_key_env')
+    try:
+        words = shlex.split(agent.binary)
+    except ValueError as e:
+        raise ConfigError(f"{where} binary doesn't split into words: {e}") from None
+    flags = _KIND_FLAGS.get(kind)
+    for word in (*words, *agent.extra_args):
+        if flags is not None and flags.fullmatch(word):
+            raise ConfigError(
+                f"{where} binary and extra_args can't pass {word!r}; Chargehand sets the "
+                f"{kind} approval flags itself, in bwrap mode only (AC7.2)"
+            )
+    if agent.prompt_via == "stream" and agent.stdin_mode == "pty":
+        raise ConfigError(f'{where} prompt_via = "stream" needs stdin_mode = "devnull"')
+    if kind == "command":
+        used = {found for arg in agent.args for found in _PLACEHOLDER.findall(arg)}
+        if unknown := sorted(used - set(PLACEHOLDERS)):
+            raise ConfigError(
+                f"{where} args: {{{unknown[0]}}} isn't one of "
+                + ", ".join(f"{{{name}}}" for name in PLACEHOLDERS)
+            )
+        if "prompt_file" not in used:
+            raise ConfigError(f"{where} args must pass {{prompt_file}}, the brief's path")
+    return agent
+
+
+_PATTERN_KEYS = ("soft_deny_patterns", "quota_patterns", "auth_patterns")
+_TEMPLATE_WORKER = tomllib.loads(TEMPLATE)["worker"]
 
 
 def load(repo_root: Path) -> Config:
