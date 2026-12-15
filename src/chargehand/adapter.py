@@ -99,10 +99,23 @@ def build(
         state_dirs=agent.state_dirs,
         brief=run_dir / paths.BRIEF if agent.kind == "command" else None,
         out=out,
+        hidden=hidden_state_dirs(config, agent),
     )
     argv = sandbox.wrap(mode, config.sandbox, [*prefix, *argv], run_dir / paths.WS, binds)
     env = worker_env(config, run_id, agent)
     return WorkerCommand(tuple(argv), env, agent.stdin_mode, input_text, binary_dirs)
+
+
+def hidden_state_dirs(config: Config, agent: Agent) -> tuple[Path, ...]:
+    """The other agents' state directories, and agy's, that lie inside one of `agent`'s own.
+    Its sandbox covers them, so a worker never reaches another agent's sign-in: gemini's
+    ~/.gemini holds agy's ~/.gemini/antigravity-cli (SPEC §6.5).
+    """
+    own = set(agent.state_dirs)
+    others = {config.sandbox.agy_state_dir}
+    others.update(path for other in config.agents.all for path in other.state_dirs)
+    inside = (path for path in others - own if any(path.is_relative_to(d) for d in own))
+    return tuple(sorted(inside))
 
 
 Args = tuple[list[str], str | None]  # the arguments after the binary, and stdin's text

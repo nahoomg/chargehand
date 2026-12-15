@@ -8,7 +8,15 @@ import sys
 from pathlib import Path
 
 import pytest
-from support import FAKE_AGY, fake_agent, fake_worker, merged, toml_text
+from support import (
+    FAKE_AGY,
+    NO_BWRAP,
+    bwrap_works,
+    fake_agent,
+    fake_worker,
+    merged,
+    toml_text,
+)
 
 from chargehand import adapter, brief, classify, config, proc, sandbox
 from chargehand.errors import ChargehandError
@@ -452,3 +460,32 @@ def test_ac10_4_deeply_nested_json_is_unparsable_not_a_crash(run_dir):
     assert adapter.json_object(DEEP) is None
     assert classify.result_of('{"event": "result", "result": ' + "[" * 200_000) is None
     assert classify.envelope(DEEP) is None
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac7_1_an_agents_state_dirs_hide_other_agents(run_dir):
+    # gemini's ~/.gemini holds agy's state directory, with agy's sign-in in it.
+    gemini_dir = Path.home() / ".gemini"
+    agy_dir = gemini_dir / "antigravity-cli"
+    agy_dir.mkdir(parents=True)
+    (agy_dir / "secret").write_text("agy's sign-in\n")
+    (gemini_dir / "settings.json").write_text("{}\n")
+    (run_dir / "ws").mkdir()
+    cfg = kind_settings("gemini")  # [worker], the agy agent, and a gemini agent
+
+    def sandboxed(name, script):
+        argv = adapter.build(cfg, "calc-01-a1", run_dir, "bwrap", agent=cfg.agents.get(name)).argv
+        prefix = list(argv[: argv.index("--") + 1])
+        command = [*prefix, "sh", "-c", script]
+        return subprocess.run(command, capture_output=True, text=True, timeout=60).returncode
+
+    gemini = 'test -e "$HOME/.gemini/settings.json" && touch "$HOME/.gemini/new" && '
+    gemini += '! test -e "$HOME/.gemini/antigravity-cli/secret"'
+    assert sandboxed("gemini", gemini) == 0
+    assert (gemini_dir / "new").exists()  # its own state directory is writable
+    agy = (
+        'test -e "$HOME/.gemini/antigravity-cli/secret" && ! test -e "$HOME/.gemini/settings.json"'
+    )
+    assert sandboxed("agy", agy) == 0
+    assert (agy_dir / "secret").read_text() == "agy's sign-in\n"

@@ -253,7 +253,7 @@ An agent's name matches `[a-z][a-z0-9-]*`. The name `agy` is `[worker]`'s. Each 
 | `prompt_via` | `agy` | `argv` |
 | `extra_args` | all | `[]` |
 | `skills` | all | `["code"]`, for Phase 7's routing |
-| `state_dirs` | all | `[sandbox] agy_state_dir` for agy, `~/.codex`, `~/.gemini`; `[]` for `claude` and `command` |
+| `state_dirs` | all | `[sandbox] agy_state_dir` for agy, `~/.codex`, `~/.gemini`; `[]` for `claude` and `command`. Another agent's state directory inside one of these, like agy's inside `~/.gemini`, is hidden from the worker (§6.5) |
 | `soft_deny_patterns`, `quota_patterns`, `auth_patterns` | all | the kind's (§6.4.1) |
 
 Rules:
@@ -696,6 +696,7 @@ bwrap --die-with-parent --unshare-pid --unshare-ipc --new-session
   --ro-bind <p> <p>            for each existing [sandbox] ro_paths entry, and the directories holding the agent's binary
   --bind <p> <p>               for each existing [sandbox] rw_paths entry
   --bind <d> <d>               for each of the agent's existing state_dirs (worker only; never for setup or verify)
+  --tmpfs <d>                  for each other agent's state directory, and [sandbox] agy_state_dir, inside those (worker only)
   --ro-bind <run>/schema.json <run>/schema.json    (worker only, for --json-schema)
   --ro-bind <run>/brief.md <run>/brief.md          (worker only, command agents: {prompt_file})
   --bind <run>/out <run>/out                       (worker only, command agents: {result_file})

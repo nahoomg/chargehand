@@ -322,7 +322,10 @@ def _live(cfg: Config, agent: Agent, mode: str, stop: proc.Stop) -> Check:
         workdir = Path(tmp)
         try:
             with sandbox.worker_bus(address) as bus:
-                worker = sandbox.Worker(binary_dirs, bus=bus, state_dirs=agent.state_dirs)
+                hidden = adapter.hidden_state_dirs(cfg, agent)
+                worker = sandbox.Worker(
+                    binary_dirs, bus=bus, state_dirs=agent.state_dirs, hidden=hidden
+                )
                 command = sandbox.wrap(mode, cfg.sandbox, argv, workdir, worker)
                 env = adapter.worker_env(cfg, "doctor", agent)
                 done = _capture(command, workdir, env, LIVE_TIMEOUT, stop)

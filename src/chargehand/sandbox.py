@@ -57,6 +57,7 @@ class Worker:
     state_dirs: tuple[Path, ...] | None = None  # None: agy's, from the config
     brief: Path | None = None  # a command agent's {prompt_file}
     out: Path | None = None  # where a command agent writes {result_file}
+    hidden: tuple[Path, ...] = ()  # other agents' state directories inside state_dirs
 
 
 def wrap(
@@ -98,6 +99,8 @@ def bwrap_args(cfg: Sandbox, workdir: Path, worker: Worker | None = None) -> lis
         state_dirs = (cfg.agy_state_dir,) if worker.state_dirs is None else worker.state_dirs
         for path in _existing(state_dirs):
             args += ["--bind", str(path), str(path)]
+        for path in _existing(worker.hidden):  # another agent's sign-in, inside this one's
+            args += ["--tmpfs", str(path)]
         if worker.schema is not None:
             args += ["--ro-bind", str(worker.schema), str(worker.schema)]
         if worker.brief is not None:
