@@ -446,8 +446,8 @@ def read_result_file(path: Path) -> dict | None:
     if len(data) > RESULT_FILE_MAX:
         return None
     try:
-        value = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, RecursionError):
+        value = classify.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
         return None
     return value if isinstance(value, dict) else None
 
@@ -462,7 +462,7 @@ def json_object(text: str | None) -> dict | None:
         except (ValueError, RecursionError):
             i += 1
             continue
-        if isinstance(value, dict):
+        if isinstance(value, dict) and not classify.too_deep(value):
             found = value
         i = end
     return found
@@ -498,8 +498,8 @@ def _usage(
 def _event(line: str) -> dict:
     """One JSON line as an object, or {} when it isn't one."""
     try:
-        event = json.loads(line)
-    except (ValueError, RecursionError):  # deep nesting raises RecursionError
+        event = classify.loads(line)
+    except ValueError:
         return {}
     return _object(event)
 

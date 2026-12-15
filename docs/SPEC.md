@@ -538,7 +538,7 @@ No command recurses into submodules, even when the user's config says `submodule
 5. Watchdog: the stall and hard timeouts of AC3.3. `cancel` writes `cancel.request` in the run directory. The supervisor checks for it every second, during setup and the worker, and before each state change, and then kills the group the same way. `cancel` waits up to 20 seconds for the run to leave the active states.
 6. When the worker has exited, kill whatever is left of its process group, the same way. Then fetch back (§6.2, AC3.5) whatever the outcome, and classify.
 
-Each kind's adapter first turns the worker's output into one result object (§6.4.1). It has `status`, `error`, `structured_output` and `usage`, as agy's result does. The patterns below are the run's agent's own.
+Each kind's adapter first turns the worker's output into one result object (§6.4.1). It has `status`, `error`, `structured_output` and `usage`, as agy's result does. The patterns below are the run's agent's own. A worker's JSON nested more than 100 levels deep counts as JSON that doesn't parse: Python reads far deeper than it can write back to `result.json`.
 
 Classification takes the first rule that matches:
 1. A cancel request was handled: `canceled`.

@@ -660,3 +660,18 @@ def test_ac10_4_every_kind_runs_to_review(tmp_path, capsys, monkeypatch, kind):
         assert "out/result.json as one JSON object" in text
     else:
         assert ("```json block" in text) == (kind == "gemini")
+
+
+def test_ac10_4_deeply_nested_output_fails_the_run_not_the_supervisor(toy, capsys, tmp_path):
+    # Python parses this nesting but can't write it back to result.json (SPEC §6.3).
+    worker = tmp_path / "deep worker.py"
+    worker.write_text(
+        'nested = "[" * 5000 + "]" * 5000\n'
+        'head = \'{"event": "result", "result": {"status": "SUCCESS", "usage": {}, \'\n'
+        'print(head + \'"structured_output": {"status": \' + nested + "}}}")\n'
+    )
+    set_config(toy, worker={"binary": shlex.join([sys.executable, str(worker)])})
+    run_id = start_run(capsys, toy, "calc/01")
+    run = wait_for(toy, run_id, "failed")
+    # worker_error costs an attempt, where supervisor_lost wouldn't (AC5.7).
+    assert (run.reason, run.detail) == ("worker_error", "exit 0 with no result")
