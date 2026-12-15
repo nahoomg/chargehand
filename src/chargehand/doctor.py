@@ -388,6 +388,11 @@ def _live_agent(cfg: Config, agent: Agent, mode: str, stop: proc.Stop) -> Check:
         return Check(name, "ok", f"{agent.name} answered in {mode} mode ({tokens} tokens)")
     said = f"{result.get('error') or ''}\n" + "\n".join(done.stderr)
     if failure := _failure(agent, said):
+        if failure.startswith("auth") and agent.kind in adapter.BWRAP_ONLY and not agent.keyring:
+            failure += (
+                f"; if {agent.name} signs in through the OS keyring, set keyring = true in "
+                f"[agents.{agent.name}], which lets its worker read every unlocked keyring item"
+            )
         return Check(name, "error", failure)
     status = result.get("status") or f"exit {finished.returncode}"
     return Check(

@@ -254,6 +254,7 @@ An agent's name matches `[a-z][a-z0-9-]*`. The name `agy` is `[worker]`'s. Each 
 | `extra_args` | all | `[]` |
 | `skills` | all | `["code"]`, for Phase 7's routing |
 | `state_dirs` | all | `[sandbox] agy_state_dir` for agy, `~/.codex`, `~/.gemini`; `[]` for `claude` and `command`. Another agent's state directory inside one of these, like agy's inside `~/.gemini`, is hidden from the worker (§6.5) |
+| `keyring` | `codex`, `gemini` | `false`. `true` gives the worker the session bus filtered to the Secret Service, as agy has it, for a sign-in kept in the OS keyring. The worker can then read and change every unlocked keyring item, agy's sign-in included (ADR 0003), so `doctor` suggests it only when a sign-in fails |
 | `soft_deny_patterns`, `quota_patterns`, `auth_patterns` | all | the kind's (§6.4.1) |
 
 Rules:
@@ -626,7 +627,7 @@ Each kind's `binary` and `extra_args` can't carry these flags, in any spelling w
 - **Patterns:**
   - quota: `(?i)\b429\b`, `(?i)rate.?limit`, `(?i)quota` and `(?i)usage limit`;
   - auth: `(?i)\b401\b`, `(?i)unauthorized` and `(?i)not logged in`.
-- **State:** `~/.codex`.
+- **State:** `~/.codex`. No session bus unless `keyring = true` (§4.2.1).
 
 **claude**
 ```text
@@ -664,7 +665,7 @@ Each kind's `binary` and `extra_args` can't carry these flags, in any spelling w
 - **Patterns:**
   - quota: `(?i)\b429\b`, `(?i)resource_exhausted`, `(?i)quota` and `(?i)rate limit`;
   - auth: `(?i)failed to sign in`, `(?i)auth method`, `(?i)api key not valid` and `(?i)\b401\b`.
-- **State:** `~/.gemini`.
+- **State:** `~/.gemini`. No session bus unless `keyring = true` (§4.2.1).
 
 **command**
 ```text
@@ -700,7 +701,7 @@ bwrap --die-with-parent --unshare-pid --unshare-ipc --new-session
   --ro-bind <run>/schema.json <run>/schema.json    (worker only, for --json-schema)
   --ro-bind <run>/brief.md <run>/brief.md          (worker only, command agents: {prompt_file})
   --bind <run>/out <run>/out                       (worker only, command agents: {result_file})
-  --bind <proxy socket> /run/user/<uid>/bus        (worker only: agy, codex and gemini agents in account mode, when there's a session bus)
+  --bind <proxy socket> /run/user/<uid>/bus        (worker only: agy agents, and codex and gemini agents with keyring = true, when there's a session bus)
   --bind <run>/ws <run>/ws     (or <run>/merged for verify_merged)
   --chdir <workdir>
 ```

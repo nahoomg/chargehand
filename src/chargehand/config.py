@@ -183,6 +183,7 @@ class Agent:
     extra_args: tuple[str, ...]
     skills: tuple[str, ...]
     state_dirs: tuple[Path, ...]  # bound writable for its worker in bwrap mode (SPEC §6.5)
+    keyring: bool  # its worker gets the session bus filtered to the Secret Service (§6.5)
     soft_deny_patterns: tuple[str, ...]
     quota_patterns: tuple[str, ...]
     auth_patterns: tuple[str, ...]
@@ -470,9 +471,9 @@ _COMMON_KEYS = frozenset(
 )
 _KIND_KEYS = {
     "agy": _COMMON_KEYS | {"effort", "prompt_via"},
-    "codex": _COMMON_KEYS | {"effort"},
+    "codex": _COMMON_KEYS | {"effort", "keyring"},
     "claude": _COMMON_KEYS,
-    "gemini": _COMMON_KEYS,
+    "gemini": _COMMON_KEYS | {"keyring"},
     "command": (_COMMON_KEYS - {"model"}) | {"args"},
 }
 _429 = r"(?i)\b429\b"
@@ -556,6 +557,7 @@ _AGENT_KEYS: dict[str, Converter] = {
     "extra_args": _texts,
     "skills": _skills,
     "state_dirs": _paths,
+    "keyring": _flag,
     "soft_deny_patterns": _patterns,
     "quota_patterns": _patterns,
     "auth_patterns": _patterns,
@@ -612,6 +614,7 @@ def _worker_agent(worker: Worker, sandbox: Sandbox) -> Agent:
         extra_args=worker.extra_args,
         skills=("code",),
         state_dirs=(sandbox.agy_state_dir,),
+        keyring=True,  # agy signs in through the keyring (docs/SPIKE.md P5b)
         soft_deny_patterns=worker.soft_deny_patterns,
         quota_patterns=worker.quota_patterns,
         auth_patterns=worker.auth_patterns,
@@ -649,6 +652,7 @@ def _agent(name: str, values: dict, raw: dict, source: str) -> Agent:
         "extra_args": [],
         "skills": ["code"],
         "state_dirs": [raw["sandbox"]["agy_state_dir"]] if kind == "agy" else [],
+        "keyring": kind == "agy",  # codex and gemini only on request, for its risk
         **{key: _TEMPLATE_WORKER[key] for key in _PATTERN_KEYS},
         **_KIND_DEFAULTS.get(kind, {}),
         **{key: value for key, value in values.items() if key != "kind"},

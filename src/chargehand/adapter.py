@@ -58,10 +58,11 @@ def default_agent(config: Config) -> Agent:
 
 
 def wants_bus(agent: Agent) -> bool:
-    """Whether the worker gets the filtered session bus in bwrap mode (SPEC §6.5): agy, and
-    codex and gemini when they sign in with an account. claude and command agents never do.
+    """Whether the worker gets the session bus filtered to the Secret Service in bwrap mode
+    (SPEC §6.5): agy always, codex and gemini only with `keyring = true`, since the worker
+    can then read every unlocked keyring item. claude and command agents never do.
     """
-    return agent.kind == "agy" or (agent.kind in BWRAP_ONLY and agent.auth == "account")
+    return agent.keyring
 
 
 def build(

@@ -302,3 +302,17 @@ def test_ac3_1_env_allow_cant_pass_credentials(name):
     )
     with pytest.raises(ConfigError, match=f"env_allow can't pass {name}"):
         config.parse(text)
+
+
+def test_ac10_4_only_agy_gets_the_keyring_unless_asked():
+    cfg = config.parse(
+        '[worker]\n\n[agents.codex]\nkind = "codex"\n\n[agents.gem]\nkind = "gemini"\n'
+        "keyring = true\n"
+    )
+    assert [(agent.name, agent.keyring) for agent in cfg.agents.all] == [
+        ("agy", True),
+        ("codex", False),
+        ("gem", True),
+    ]
+    with pytest.raises(ConfigError, match="unknown key 'keyring' for a claude agent"):
+        config.parse('[agents.a]\nkind = "claude"\nkeyring = true\n')

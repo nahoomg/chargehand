@@ -272,3 +272,18 @@ def test_ac8_4_doctor_live_runs_codex_and_gemini_in_bwrap(toy, capsys):
     assert (code, last) == (0, "sandbox: bwrap")
     assert checks["live codex"] == ("ok", "codex answered in bwrap mode (1234 tokens)")
     assert checks["live gemini"] == ("ok", "gemini answered in bwrap mode (1234 tokens)")
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac8_4_doctor_suggests_the_keyring_when_sign_in_fails(toy, capsys):
+    set_config(toy, sandbox={"mode": "auto"}, agents=agents("codex"))
+    with fake_env("auth"):
+        code, checks, _ = doctor(capsys, toy, "--live")
+    assert code == 1
+    level, detail = checks["live codex"]
+    assert (level, detail.split(";")[0]) == (
+        "error",
+        "auth: Error: 401 Unauthorized: not logged in, run codex login",
+    )
+    assert "set keyring = true in [agents.codex]" in detail
