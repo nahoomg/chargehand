@@ -46,13 +46,17 @@ class Choice:
 
 @dataclass(frozen=True)
 class Worker:
-    """What only the worker's sandbox gets (SPEC §6.5): agy's state directory (from the
-    config), the directories holding agy, the schema, and the filtered session bus.
+    """What only the worker's sandbox gets (SPEC §6.5): its agent's state directories, the
+    directories holding its binary, the schema, a command agent's brief and result
+    directory, and the filtered session bus.
     """
 
     binary_dirs: tuple[Path, ...] = ()
     schema: Path | None = None
     bus: Path | None = None  # the proxy's socket, bound where agy looks for the bus
+    state_dirs: tuple[Path, ...] | None = None  # None: agy's, from the config
+    brief: Path | None = None  # a command agent's {prompt_file}
+    out: Path | None = None  # where a command agent writes {result_file}
 
 
 def wrap(
@@ -91,10 +95,15 @@ def bwrap_args(cfg: Sandbox, workdir: Path, worker: Worker | None = None) -> lis
     for path in _existing(cfg.rw_paths):
         args += ["--bind", str(path), str(path)]
     if worker is not None:
-        if cfg.agy_state_dir.exists():
-            args += ["--bind", str(cfg.agy_state_dir), str(cfg.agy_state_dir)]
+        state_dirs = (cfg.agy_state_dir,) if worker.state_dirs is None else worker.state_dirs
+        for path in _existing(state_dirs):
+            args += ["--bind", str(path), str(path)]
         if worker.schema is not None:
             args += ["--ro-bind", str(worker.schema), str(worker.schema)]
+        if worker.brief is not None:
+            args += ["--ro-bind", str(worker.brief), str(worker.brief)]
+        if worker.out is not None:
+            args += ["--bind", str(worker.out), str(worker.out)]
         if worker.bus is not None:
             args += ["--bind", str(worker.bus), str(bus_path())]
     args += ["--bind", str(workdir), str(workdir), "--chdir", str(workdir)]

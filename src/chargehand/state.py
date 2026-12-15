@@ -75,6 +75,7 @@ class Run:
     branch: str
     integration_branch: str
     run_ref: str
+    agent: str | None = None  # the run's agent (AC10.2); None in a run from before it
     sandbox: str | None = None  # the mode dispatch chose (scoped or bwrap); never "auto"
     auth: str
     model: str

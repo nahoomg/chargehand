@@ -16,8 +16,11 @@ import fake_agy
 import pytest
 from support import (
     FAKE_AGY,
+    NO_BWRAP,
+    bwrap_works,
     commit,
     copy_toyrepo,
+    fake_agent,
     git,
     new_run,
     run_cli,
@@ -27,7 +30,7 @@ from support import (
     wait_gone,
 )
 
-from chargehand import gates, gitx, proc, runs, state, supervise
+from chargehand import adapter, gates, gitx, proc, runs, state, supervise
 from chargehand.errors import ChargehandError
 from chargehand.paths import Repo
 
@@ -629,3 +632,30 @@ def test_ac4_6_a_failed_gate_ends_the_run(toy, capsys):
         "The commits gate failed: no commits beyond the base; 1 uncommitted change. Its evidence:"
     )
     assert feedback[-2:] == ["    $ git status --porcelain", "    ?? fake-calc-01.txt"]
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        pytest.param("codex", marks=pytest.mark.bwrap),
+        "claude",
+        pytest.param("gemini", marks=pytest.mark.bwrap),
+        "command",
+    ],
+)
+def test_ac10_4_every_kind_runs_to_review(tmp_path, capsys, kind):
+    mode = "bwrap" if kind in adapter.BWRAP_ONLY else "scoped"
+    if mode == "bwrap" and not bwrap_works():
+        pytest.skip(NO_BWRAP)
+    toy = copy_toyrepo(tmp_path / "toy", sandbox={"mode": mode}, agents=fake_agent(kind))
+    run_id = start_run(capsys, toy, "calc/01")
+    run = wait_for(toy, run_id, "review")
+    assert (run.agent, run.sandbox, run.gates) == (kind, mode, "pass")
+    assert run.worker_summary == "Did calc/01 (ok)"
+    # Every kind's usage comes to 1200 input and 34 output tokens; a command has none.
+    assert run.usage["total_tokens"] == (0 if kind == "command" else 1234)
+    text = (run_dir(toy, run_id) / "brief.md").read_text()
+    if kind == "command":
+        assert "out/result.json as one JSON object" in text
+    else:
+        assert ("```json block" in text) == (kind == "gemini")

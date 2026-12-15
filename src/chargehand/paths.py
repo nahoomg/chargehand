@@ -30,6 +30,8 @@ VIEW = "view.git"  # in GATES_DIR: the bare view the diff gates use (SPEC §6.6)
 REVIEW = "review.json"
 REVIEW_NOTES = "review-notes.md"
 WS = "ws"
+OUT = "out"  # a command agent writes its result here (SPEC §6.4.1)
+OUT_RESULT = "result.json"  # in OUT: its {result_file}
 MERGED = "merged"
 
 # `<feature>-<NN>-a<k>` (SPEC §3.1). Checked before a run id from the command line becomes a path.

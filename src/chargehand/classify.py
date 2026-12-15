@@ -7,7 +7,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from chargehand.config import Worker, format_duration
+from chargehand.config import Agent, Worker, format_duration
 
 # Reasons whose run writes feedback.md for the next attempt (SPEC §6.3).
 FEEDBACK_REASONS = frozenset(
@@ -49,7 +49,7 @@ def classify(
     returncode: int,
     result: dict | None,
     stderr: str,
-    worker: Worker,
+    worker: Agent | Worker,
     schema: dict,
 ) -> Outcome:
     """Apply SPEC §6.3's rules in order. The first rule that matches decides.
@@ -82,6 +82,10 @@ def classify(
         )
     if line := first_match(worker.soft_deny_patterns, stderr):
         return Outcome("permission_denied", line)
+    if isinstance(denied := result.get("denied"), list) and denied:  # claude's denied calls
+        return Outcome(
+            "permission_denied", one_line(f"calls denied: {', '.join(map(str, denied))}")
+        )
     output = result.get("structured_output")
     problems = validate(output, schema) if output is not None else ["structured_output is missing"]
     if problems:

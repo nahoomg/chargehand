@@ -323,6 +323,7 @@ The derived ticket state is the first that applies:
   "branch": "crew/calc-01-a1",
   "integration_branch": "crew/integration/calc",
   "run_ref": "refs/chargehand/runs/calc-01-a1",
+  "agent": "agy",
   "sandbox": "bwrap",
   "auth": "account",
   "model": "",
@@ -397,7 +398,7 @@ These seams are agreed. Don't ask for confirmation.
 - Don't run code review or open pull requests. The lead reviews your work.
 
 ## Final answer
-Your final answer is collected as structured output, with exactly these fields:
+{final_answer}
 - status: "done" when the ticket is finished and the checks pass, "blocked" when something stops you, or "partial" when you stop part way
 - summary: what you did, in at most 1500 characters
 - files_changed: the paths you changed
@@ -409,7 +410,9 @@ Your final answer is collected as structured output, with exactly these fields:
 
 `{seams}` comes from a section of the ticket whose heading contains "seam". The lead's note can add to it.
 
-`gemini` and `command` agents have no schema flag. For them, the "Final answer" section asks for the JSON object as the last part of the answer, or written to `{result_file}` (§6.4.1).
+`{final_answer}` is "Your final answer is collected as structured output, with exactly these fields:" for agy, codex and claude. `gemini` and `command` agents have no schema flag, so they get one of these instead (§6.4.1):
+- gemini: "End your final answer with one JSON object in a \`\`\`json block, with exactly these fields:";
+- command: "Write your final answer to <run>/out/result.json as one JSON object, with exactly these fields:".
 
 The brief names the result's fields itself. With `--json-schema`, agy enforces the shape of `structured_output`, but the model never sees the schema: asked to match "the provided schema", it reported `partial` because none was given (docs/SPIKE.md P6b).
 
@@ -628,10 +631,9 @@ Each kind's `binary` and `extra_args` can't carry these flags, in any spelling w
 **claude**
 ```text
 <claude> -p <brief text> --bare --output-format stream-json --verbose --no-session-persistence
-  --json-schema <schema.json's text> [--model <model>]
+  --json-schema <schema.json's text> [--model <model>] <extra_args...>
   bwrap:  --dangerously-skip-permissions
   scoped: --permission-mode acceptEdits --allowedTools "Bash(git add *)" "Bash(git commit *)" "Bash(<each verify command>)"
-  <extra_args...>
 ```
 - **Environment:** it adds `DISABLE_AUTOUPDATER=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, and the key's variable (AC10.5).
 - **Result:** the `type: result` event:

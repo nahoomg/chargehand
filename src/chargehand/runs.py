@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from chargehand import (
+    adapter,
     brief,
     cooldown,
     gitx,
@@ -71,6 +72,7 @@ def dispatch(
     so no attempt is spent.
     """
     feature_name, number = tickets.parse_ticket_arg(ticket_arg, feature)
+    agent = adapter.default_agent(config)
     # Before anything is made: a bwrap setting whose probe fails refuses (AC7.3).
     choice = sandbox.choose(config.sandbox)
     with state.locked(repo):
@@ -112,8 +114,9 @@ def dispatch(
             branch=f"{prefix}/{run_id}",
             integration_branch=integration,
             run_ref=workspace.run_ref(run_id),
-            auth=config.worker.auth,
-            model=config.worker.model,
+            agent=agent.name,
+            auth=agent.auth,
+            model=agent.model,
             sandbox=choice.mode,
             created_at=state.now(),
         )
@@ -138,6 +141,7 @@ def dispatch(
                 run_id=run_id,
                 forbidden_paths=config.limits.forbidden_paths,
                 max_lines=config.limits.max_lines,
+                final_answer=brief.final_answer(agent.kind, adapter.result_file(run_dir)),
             )
             brief.write(run_dir, text)
             if note is not None:

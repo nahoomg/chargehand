@@ -3,13 +3,14 @@
 import json
 import os
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-from support import FAKE_AGY, fake_worker, merged, toml_text
+from support import FAKE_AGY, fake_agent, fake_worker, merged, toml_text
 
-from chargehand import adapter, brief, config, proc, sandbox
+from chargehand import adapter, brief, classify, config, proc, sandbox
 from chargehand.errors import ChargehandError
 
 BRIEF = "You are an implementer.\n\n## Ticket calc/01: Add sub\nDo it.\n"
@@ -204,3 +205,233 @@ def test_the_fake_gets_the_brief_each_way(run_dir, tmp_path, monkeypatch, worker
     )
     assert record["brief"] == BRIEF
     assert record["argv"][0] == str(FAKE_AGY)
+
+
+KINDS = ("agy", "codex", "claude", "gemini", "command")
+# Each kind's flag for skipping approvals, which it gets in bwrap mode only (AC7.2).
+FLAGS = {
+    "agy": ["--dangerously-skip-permissions"],
+    "codex": ["--dangerously-bypass-approvals-and-sandbox"],
+    "claude": ["--dangerously-skip-permissions"],
+    "gemini": ["--approval-mode", "yolo"],
+    "command": [],
+}
+
+
+def kind_settings(kind, sections=None, **agent):
+    """Settings whose default agent is the fake of `kind`; agy's is [worker]."""
+    given = merged(fake_worker(), sections or {})
+    if kind != "agy":
+        given["agents"] = fake_agent(kind, **agent)
+    return settings(**given)
+
+
+@pytest.fixture
+def unwrapped(monkeypatch):
+    """sandbox.wrap leaves argv alone and keeps the worker's binds, so bwrap mode's
+    arguments can be checked without bubblewrap."""
+    seen = {}
+
+    def wrap(mode, cfg, argv, workdir, worker=None):
+        seen["worker"] = worker
+        return list(argv)
+
+    monkeypatch.setattr(sandbox, "wrap", wrap)
+    return seen
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_ac7_2_each_kind_skips_approvals_only_in_bwrap(run_dir, unwrapped, kind):
+    cfg = kind_settings(kind)
+    bwrap = adapter.build(cfg, "calc-01-a1", run_dir, "bwrap").argv
+    assert all(flag in bwrap for flag in FLAGS[kind])
+    if kind in adapter.BWRAP_ONLY:
+        with pytest.raises(ChargehandError, match=f"a {kind} agent needs bwrap mode"):
+            adapter.build(cfg, "calc-01-a1", run_dir, "scoped")
+        return
+    scoped = adapter.build(cfg, "calc-01-a1", run_dir, "scoped").argv
+    assert "--dangerously-skip-permissions" not in scoped
+
+
+def test_ac10_4_codex_command_line(run_dir, unwrapped):
+    cfg = kind_settings("codex", model="gpt-6-codex", effort="high", extra_args=["--search"])
+    argv = adapter.build(cfg, "calc-01-a1", run_dir, "bwrap").argv
+    assert argv[3:] == (
+        "exec",
+        "--json",
+        "--ephemeral",
+        "--output-schema",
+        str(run_dir / "schema.json"),
+        "-c",
+        "check_for_update_on_startup=false",
+        "--model",
+        "gpt-6-codex",
+        "-c",
+        "model_reasoning_effort=high",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--search",
+        BRIEF,
+    )
+    assert unwrapped["worker"].state_dirs == (Path.home() / ".codex",)
+
+
+def test_ac10_5_claude_command_line(run_dir, unwrapped):
+    verify = {"verify": {"commands": ["python -m pytest -q"]}}
+    cfg = kind_settings("claude", verify, model="sonnet", extra_args=["--max-turns", "40"])
+    scoped = adapter.build(cfg, "calc-01-a1", run_dir, "scoped").argv
+    assert scoped[3:] == (
+        "-p",
+        BRIEF,
+        "--bare",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--no-session-persistence",
+        "--json-schema",
+        (run_dir / "schema.json").read_text(),
+        "--model",
+        "sonnet",
+        "--max-turns",
+        "40",
+        "--permission-mode",
+        "acceptEdits",
+        "--allowedTools",
+        "Bash(git add *)",
+        "Bash(git commit *)",
+        "Bash(python -m pytest -q)",
+    )
+    bwrap = adapter.build(cfg, "calc-01-a1", run_dir, "bwrap").argv
+    assert bwrap[-1] == "--dangerously-skip-permissions"
+    assert "--permission-mode" not in bwrap
+    assert unwrapped["worker"].state_dirs == ()
+
+
+def test_ac10_4_gemini_command_line(run_dir, unwrapped):
+    cfg = kind_settings("gemini", model="flash")
+    argv = adapter.build(cfg, "calc-01-a1", run_dir, "bwrap").argv
+    assert argv[3:] == (
+        "-p",
+        BRIEF,
+        "--output-format",
+        "stream-json",
+        "--model",
+        "flash",
+        "--approval-mode",
+        "yolo",
+    )
+    assert unwrapped["worker"].state_dirs == (Path.home() / ".gemini",)
+
+
+def test_ac10_7_command_fills_its_placeholders(run_dir, unwrapped):
+    args = ["--prompt-file", "{prompt_file}", "--result-file", "{result_file}", "-s={schema_file}"]
+    command = adapter.build(kind_settings("command", args=args), "calc-01-a1", run_dir, "bwrap")
+    assert command.argv[3:] == (
+        "--prompt-file",
+        str(run_dir / "brief.md"),
+        "--result-file",
+        str(run_dir / "out" / "result.json"),
+        f"-s={run_dir / 'schema.json'}",
+    )
+    worker = unwrapped["worker"]
+    assert (worker.brief, worker.out, worker.state_dirs) == (
+        run_dir / "brief.md",
+        run_dir / "out",
+        (),
+    )
+    assert (run_dir / "out").is_dir()
+
+
+def test_ac3_1_a_worker_gets_only_its_own_key(monkeypatch):
+    keys = {"ANTHROPIC_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"}
+    for name in keys:
+        monkeypatch.setenv(name, "a key")
+    for kind, agent, expected in [
+        ("claude", {}, {"ANTHROPIC_API_KEY"}),
+        ("codex", {}, set()),
+        ("codex", {"auth": "api_key"}, {"CODEX_API_KEY"}),
+        ("gemini", {"auth": "api_key"}, {"GEMINI_API_KEY"}),
+        ("command", {}, set()),
+    ]:
+        cfg = kind_settings(kind, **agent)
+        assert keys & set(adapter.worker_env(cfg, "calc-01-a1")) == expected, kind
+        assert not keys & set(adapter.base_env(cfg, "calc-01-a1"))
+    claude = adapter.worker_env(kind_settings("claude"), "calc-01-a1")
+    assert claude["DISABLE_AUTOUPDATER"] == "1"
+    assert "AGY_CLI_DISABLE_AUTO_UPDATE" not in claude
+    assert adapter.worker_env(kind_settings("gemini"), "calc-01-a1")["GEMINI_SANDBOX"] == "false"
+
+
+SOFT = {"agy": "permission_denied", "claude": "permission_denied", "command": "permission_denied"}
+OUTCOMES = {
+    "ok": {},
+    "quota": dict.fromkeys(KINDS, "quota"),
+    "auth": dict.fromkeys(KINDS, "auth"),
+    "blocked": dict.fromkeys(KINDS, "blocked"),
+    "bad_result": dict.fromkeys(KINDS, "worker_error"),
+    "crash": dict.fromkeys(KINDS, "worker_error"),
+    "softdeny": SOFT,  # codex and gemini have no soft-deny text to match
+}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("scenario", list(OUTCOMES))
+def test_ac10_4_each_kinds_output_is_classified(tmp_path, run_dir, unwrapped, kind, scenario):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+    cfg = kind_settings(kind)
+    agent = adapter.default_agent(cfg)
+    mode = "bwrap" if kind in adapter.BWRAP_ONLY else "scoped"
+    command = adapter.build(cfg, "calc-01-a1", run_dir, mode)
+    env = {**command.env, "FAKE_AGY_SCENARIO": scenario}
+    done = subprocess.run(
+        command.argv,
+        cwd=ws,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    reader = adapter.reader(agent)
+    for line in done.stdout.splitlines():
+        reader.feed(line)
+    result = reader.result(run_dir)
+    outcome = classify.classify(
+        canceled=False,
+        killed=None,
+        returncode=done.returncode,
+        result=result,
+        stderr=done.stderr,
+        worker=agent,
+        schema=brief.SCHEMA,
+    )
+    assert outcome.reason == OUTCOMES[scenario].get(kind), (done.stdout, done.stderr)
+    if scenario == "ok":
+        assert outcome.output["summary"] == "Did calc/01 (ok)"
+        # Every kind's usage comes to 1200 input and 34 output tokens; a command has none.
+        assert result["usage"]["total_tokens"] == (0 if kind == "command" else 1234)
+
+
+def test_json_object_is_the_last_top_level_object():
+    assert adapter.json_object('Done.\n```json\n{"a": {"b": 1}}\n```\nbye') == {"a": {"b": 1}}
+    assert adapter.json_object('{"a": 1} then {"b": [2]}') == {"b": [2]}
+    assert adapter.json_object("no object { here") is None
+    assert adapter.json_object(None) is None
+
+
+def test_ac10_7_result_file_must_be_a_small_regular_file(tmp_path):
+    good = tmp_path / "good.json"
+    good.write_text('{"status": "done"}')
+    assert adapter.read_result_file(good) == {"status": "done"}
+    link = tmp_path / "link.json"
+    link.symlink_to(good)
+    big = tmp_path / "big.json"
+    big.write_text('{"a": "' + "x" * adapter.RESULT_FILE_MAX + '"}')
+    listed = tmp_path / "list.json"
+    listed.write_text("[1]")
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    for path in (link, big, listed, fifo, tmp_path / "missing.json"):
+        assert adapter.read_result_file(path) is None, path
