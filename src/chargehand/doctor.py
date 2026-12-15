@@ -1,12 +1,13 @@
 """`chargehand doctor`: check the setup before a feature runs (SPEC §4.1, AC8.4).
 
 Each check is `ok`, `warn` or `error`. The CLI prints them, with the sandbox mode chosen,
-and exits 1 when any is an error. `--live` adds one tiny real agy prompt, in the sandbox
-the workers would get.
+and exits 1 when any is an error. The agent checks run for each configured agent, and
+`--live` sends each one tiny real prompt, in the sandbox its workers would get.
 """
 
 import collections
 import json
+import os
 import re
 import shutil
 import sys
@@ -15,8 +16,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from chargehand import adapter, config, confine, gates, gitx, proc, sandbox, tickets
-from chargehand.config import Config
+from chargehand import adapter, brief, config, confine, gates, gitx, paths, proc, sandbox, tickets
+from chargehand.config import WORKER_AGENT, Agent, Config
 from chargehand.errors import ChargehandError, StoppedError
 from chargehand.paths import Repo
 
@@ -73,14 +74,19 @@ def _run(repo: Repo, live: bool, stop: proc.Stop) -> Report:
         checks.append(
             Check("config", "warn", "[verify] commands is empty, so the verify gate skips")
         )
-    checks.append(_agy(cfg, stop))
+    checks += [_agent(cfg, agent, stop) for agent in cfg.agents.all]
     found, mode = _sandbox(cfg, stop)
     stop.check()  # a signal during the probe, which stopped it
     checks += found
     checks += [_gitleaks(cfg, stop), _tickets(repo, cfg), _integration(repo, cfg)]
     checks.append(_tdd_skill(repo))
-    if live and mode is not None:
-        checks.append(_live(cfg, mode, stop))
+    for agent in cfg.agents.all:
+        if agent.kind in adapter.BWRAP_ONLY and mode == "scoped":
+            detail = f"a {agent.kind} agent can't commit in its own sandbox, so it needs bwrap mode"
+            checks.append(Check(f"{agent.name} mode", "error", detail))
+        elif live and mode is not None:
+            run = _live if agent.kind == "agy" else _live_agent
+            checks.append(run(cfg, agent, mode, stop))
     return Report(tuple(checks), mode)
 
 
@@ -145,32 +151,45 @@ def _capture(
     return _Output(finished, list(out), list(err))
 
 
-def _agy(cfg: Config, stop: proc.Stop) -> Check:
-    """The worker binary is there and new enough. `--version` sends no prompt."""
+def _agent(cfg: Config, agent: Agent, stop: proc.Stop) -> Check:
+    """An agent's binary is there and new enough, and its key is set in api_key mode
+    (AC8.4, AC10.5). `--version` sends no prompt; a command agent's binary only has to exist.
+    """
+    name = agent.name
+    where = "[worker]" if name == WORKER_AGENT else f"[agents.{name}]"
     try:
-        prefix, _ = adapter.resolve_binary(cfg.worker.binary)
+        prefix, _ = adapter.resolve_binary(agent.binary, where)
     except ChargehandError as e:
-        return Check("agy", "error", str(e))
+        return Check(name, "error", str(e))
+    if agent.auth == "api_key" and not os.environ.get(agent.api_key_env):
+        return Check(
+            name, "error", f"{name} signs in with an API key, but {agent.api_key_env} isn't set"
+        )
+    if agent.kind == "command":
+        return Check(name, "ok", f"command at {prefix[0]}")
     with tempfile.TemporaryDirectory(prefix="chargehand-doctor-") as tmp:
         try:
             done = _capture(
                 [*prefix, "--version"],
                 Path(tmp),
-                adapter.worker_env(cfg, "doctor"),
+                adapter.worker_env(cfg, "doctor", agent),
                 TOOL_TIMEOUT,
                 stop,
             )
         except StoppedError:
             raise
         except ChargehandError as e:
-            return Check("agy", "error", str(e))
-    version = _version(" ".join(done.stdout + done.stderr))
+            return Check(name, "error", str(e))
+    said = " ".join(done.stdout + done.stderr)
+    version = _version(said)
     if done.finished.killed or done.finished.returncode != 0 or version is None:
         said = " ".join((done.stderr or done.stdout)[-1:])
-        return Check("agy", "error", f"`{prefix[0]} --version` failed: {said or 'no output'}")
+        return Check(name, "error", f"`{prefix[0]} --version` failed: {said or 'no output'}")
+    if agent.kind != "agy":
+        return Check(name, "ok", f"{agent.kind} {_shown(version)} at {prefix[0]}")
     if version < AGY_MIN:
-        return Check("agy", "error", f"agy {_shown(version)} is older than {_shown(AGY_MIN)}")
-    return Check("agy", "ok", f"agy {_shown(version)} at {prefix[0]}")
+        return Check(name, "error", f"agy {_shown(version)} is older than {_shown(AGY_MIN)}")
+    return Check(name, "ok", f"agy {_shown(version)} at {prefix[0]}")
 
 
 def _sandbox(cfg: Config, stop: proc.Stop) -> tuple[list[Check], str | None]:
@@ -187,7 +206,8 @@ def _sandbox(cfg: Config, stop: proc.Stop) -> tuple[list[Check], str | None]:
         )
         return [Check("sandbox", "warn", detail)], choice.mode
     found = [Check("sandbox", "ok", f"bwrap ({choice.detail})")]
-    if absent := sandbox.missing(cfg.sandbox):
+    state_dirs = [path for agent in cfg.agents.all for path in agent.state_dirs]
+    if absent := sandbox.missing(cfg.sandbox, state_dirs):
         found.append(
             Check(
                 "sandbox paths",
@@ -289,26 +309,27 @@ def _tdd_skill(repo: Repo) -> Check:
     )
 
 
-def _live(cfg: Config, mode: str, stop: proc.Stop) -> Check:
-    """One real prompt in the worker's sandbox, with its bus. It spends a little quota."""
+def _live(cfg: Config, agent: Agent, mode: str, stop: proc.Stop) -> Check:
+    """One real agy prompt in the worker's sandbox, with its bus. It spends a little quota."""
+    name = "live" if agent.name == WORKER_AGENT else f"live {agent.name}"
     try:
-        prefix, binary_dirs = adapter.resolve_binary(cfg.worker.binary)
+        prefix, binary_dirs = adapter.resolve_binary(agent.binary)
     except ChargehandError as e:
-        return Check("live", "error", str(e))
+        return Check(name, "error", str(e))
     argv = [*prefix, "-p", LIVE_PROMPT, "--output-format", "json", "--print-timeout", "2m"]
     address = sandbox.session_bus() if mode == "bwrap" else None
     with tempfile.TemporaryDirectory(prefix="chargehand-doctor-") as tmp:
         workdir = Path(tmp)
         try:
             with sandbox.worker_bus(address) as bus:
-                worker = sandbox.Worker(binary_dirs=binary_dirs, bus=bus)
+                worker = sandbox.Worker(binary_dirs, bus=bus, state_dirs=agent.state_dirs)
                 command = sandbox.wrap(mode, cfg.sandbox, argv, workdir, worker)
-                env = adapter.worker_env(cfg, "doctor")
+                env = adapter.worker_env(cfg, "doctor", agent)
                 done = _capture(command, workdir, env, LIVE_TIMEOUT, stop)
         except StoppedError:
             raise
         except ChargehandError as e:
-            return Check("live", "error", str(e))
+            return Check(name, "error", str(e))
     try:
         envelope = json.loads("\n".join(done.stdout))
     except ValueError:
@@ -323,19 +344,60 @@ def _live(cfg: Config, mode: str, stop: proc.Stop) -> Check:
     ):
         tokens = (envelope.get("usage") or {}).get("total_tokens")
         return Check(
-            "live", "ok", f"agy answered {response.strip()!r} in {mode} mode ({tokens} tokens)"
+            name, "ok", f"agy answered {response.strip()!r} in {mode} mode ({tokens} tokens)"
         )
     said = f"{envelope.get('error') or ''}\n" + "\n".join(done.stderr)
-    for kind, patterns in (
-        ("auth", cfg.worker.auth_patterns),
-        ("quota", cfg.worker.quota_patterns),
-    ):
-        if any(re.search(pattern, said) for pattern in patterns):
-            return Check("live", "error", f"{kind}: {_last_line(said)}")
+    if failure := _failure(agent, said):
+        return Check(name, "error", failure)
     status = envelope.get("status") or f"exit {done.finished.returncode}"
     return Check(
-        "live", "error", f"agy didn't answer ok ({status}): {_last_line(said) or 'no output'}"
+        name, "error", f"agy didn't answer ok ({status}): {_last_line(said) or 'no output'}"
     )
+
+
+def _live_agent(cfg: Config, agent: Agent, mode: str, stop: proc.Stop) -> Check:
+    """One real prompt to a codex, claude, gemini or command agent, built and read by its
+    adapter, in its worker's sandbox (SPEC §6.4.1). It spends a little quota or money.
+    """
+    name = f"live {agent.name}"
+    with tempfile.TemporaryDirectory(prefix="chargehand-doctor-") as tmp:
+        run_dir = Path(tmp)
+        brief.write(run_dir, LIVE_PROMPT)
+        ws = run_dir / paths.WS
+        ws.mkdir()
+        address = sandbox.session_bus() if mode == "bwrap" and adapter.wants_bus(agent) else None
+        try:
+            gitx.run(ws, "init", "-q")  # codex works only in a git repository
+            with sandbox.worker_bus(address) as bus:
+                command = adapter.build(cfg, "doctor", run_dir, mode, bus, agent)
+                done = _capture(command.argv, ws, command.env, LIVE_TIMEOUT, stop)
+        except StoppedError:
+            raise
+        except (ChargehandError, OSError) as e:
+            return Check(name, "error", str(e))
+        reader = adapter.reader(agent)
+        for line in done.stdout:
+            reader.feed(line)
+        result = reader.result(run_dir) or {}
+    finished = done.finished
+    if result.get("status") == "SUCCESS" and finished.returncode == 0 and not finished.killed:
+        tokens = result["usage"]["total_tokens"]
+        return Check(name, "ok", f"{agent.name} answered in {mode} mode ({tokens} tokens)")
+    said = f"{result.get('error') or ''}\n" + "\n".join(done.stderr)
+    if failure := _failure(agent, said):
+        return Check(name, "error", failure)
+    status = result.get("status") or f"exit {finished.returncode}"
+    return Check(
+        name, "error", f"{agent.name} didn't answer ({status}): {_last_line(said) or 'no output'}"
+    )
+
+
+def _failure(agent: Agent, said: str) -> str | None:
+    """`auth: ...` or `quota: ...` when the agent's patterns find one in what it said."""
+    for kind, patterns in (("auth", agent.auth_patterns), ("quota", agent.quota_patterns)):
+        if any(re.search(pattern, said) for pattern in patterns):
+            return f"{kind}: {_last_line(said)}"
+    return None
 
 
 def _last_line(text: str) -> str:

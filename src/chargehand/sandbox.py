@@ -121,9 +121,13 @@ def _existing(paths: Sequence[Path]) -> list[Path]:
     return [path for path in dict.fromkeys(paths) if path.exists()]
 
 
-def missing(cfg: Sandbox) -> list[Path]:
-    """The configured paths that don't exist, which bwrap mode skips (SPEC §6.5)."""
-    paths = (*cfg.ro_paths, *cfg.rw_paths, cfg.agy_state_dir)
+def missing(cfg: Sandbox, state_dirs: Sequence[Path] | None = None) -> list[Path]:
+    """The configured paths that don't exist, which bwrap mode skips (SPEC §6.5).
+
+    `state_dirs` are the agents' state directories; None means agy's.
+    """
+    state = (cfg.agy_state_dir,) if state_dirs is None else tuple(state_dirs)
+    paths = (*cfg.ro_paths, *cfg.rw_paths, *state)
     return [path for path in dict.fromkeys(paths) if not path.exists()]
 
 
