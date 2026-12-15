@@ -589,10 +589,28 @@ def _agents(given: dict, raw: dict, sections: dict, source: str) -> Agents:
             raise ConfigError(f"{source}: [worker] and [agents.agy] both configure the agent agy")
         agents.append(_worker_agent(sections["worker"], sections["sandbox"]))
     agents += found
+    for index, agent in enumerate(agents):  # one account per provider (ADR 0004)
+        for other in agents[:index]:
+            if agent.kind == other.kind != "command" and _sign_in(agent) != _sign_in(other):
+                raise ConfigError(
+                    f"{source}: agents {other.name} and {agent.name} are {agent.kind} agents "
+                    "that sign in differently; there's one account per provider (ADR 0004)"
+                )
     names = [agent.name for agent in agents]
     if default and default not in names:
         raise ConfigError(f"{source}: [agents] default names {default!r}, which isn't an agent")
     return Agents(default or names[0], overall, tuple(agents))
+
+
+def account_of(agent: Agent) -> str:
+    """The account an agent signs in with, which its quota cooldown belongs to (AC6.1): its
+    kind, since there's one account per provider (ADR 0004), or a command agent's name.
+    """
+    return f"command:{agent.name}" if agent.kind == "command" else agent.kind
+
+
+def _sign_in(agent: Agent) -> tuple[str, str]:
+    return agent.auth, agent.api_key_env if agent.auth == "api_key" else ""
 
 
 def _worker_agent(worker: Worker, sandbox: Sandbox) -> Agent:

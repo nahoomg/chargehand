@@ -71,7 +71,7 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC5.7** A ticket gets at most `max_attempts` runs. Runs that end `quota`, `auth`, `canceled` or `supervisor_lost` don't count.
 
 **F6. Quota and usage** (§6.8)
-- **AC6.1** A `quota` outcome starts a cooldown for the run's agent. It lasts 5, 10, 20, 40, then 60 minutes on each further quota outcome of that agent, or until the reset time the agent reports, when it reports one. During it, `dispatch` refuses that agent's runs and shows the end time; other agents aren't affected. A run of that agent that reaches `review` resets it.
+- **AC6.1** A `quota` outcome starts a cooldown for the run's account: the agent's kind for agy, codex, claude and gemini, which have one account each (ADR 0004), or the agent itself for a `command` agent. It lasts 5, 10, 20, 40, then 60 minutes on each further quota outcome on that account, or until the reset time the agent reports, when it reports one. During it, `dispatch` refuses the runs of every agent on that account and shows the end time; other accounts aren't affected. A run on that account that reaches `review` resets it.
 - **AC6.2** `usage` sums each run's token usage per UTC day and agent. It shows a cost only when `[pricing]` is set, which prices the `agy` agent's tokens.
 
 **F7. Sandbox** (§6.5)
@@ -261,6 +261,7 @@ Rules:
 - `auth = "api_key"` needs `api_key_env`, as in `[worker]`.
 - An agent's `binary` and `extra_args` can't carry its kind's approval or sandbox flags (§6.4.1), because Chargehand sets them (AC7.2).
 - `[sandbox] env_allow` can't name a provider's credential variable: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`, `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, or any agent's `api_key_env`.
+- Two agents of one kind (agy, codex, claude or gemini, where `[worker]` is agy) must sign in the same way: the same `auth`, and in `api_key` mode the same `api_key_env`. There's one account per provider (ADR 0004), and its quota cooldown pauses all of them (AC6.1).
 - `init` still writes the template of §4.2. The human adds agent tables.
 
 ### 4.3 State layout
@@ -268,7 +269,7 @@ Rules:
 ```text
 <state root>/
   lock                      flock'd by dispatch, accept and the state transitions that change slots
-  cooldown.json             {"<agent>": {"until": "<iso8601>", "step": <int>}}, each kept until a run of that agent reaches review (§6.8)
+  cooldown.json             {"<account>": {"until": "<iso8601>", "step": <int>}}, each kept until a run on that account reaches review (§6.8)
   done.json                 mark-done records: {"<ticket>": {"at": "<iso8601>"}}
   runs/<run-id>/
     .chargehand-run         marker file containing the run id
@@ -360,7 +361,7 @@ Writes are atomic: write a temp file in the same directory, fsync, then rename.
 
 `status --json` uses the same shape, with every run in `finished` (newest first, at most 50) and `active` filled. For `wait`, `finished` holds the watched runs that left the active states. In both, `active` lists every active run of the repository.
 
-`slots_free` is how many more runs `dispatch` could start: the agents' free slots added up, but no more than `[agents] max_parallel` leaves. `cooldown_until` is the default agent's cooldown (AC6.1).
+`slots_free` is how many more runs `dispatch` could start: the agents' free slots added up, but no more than `[agents] max_parallel` leaves. `cooldown_until` is the cooldown of the default agent's account (AC6.1).
 
 ### 4.7 Worker brief (`brief.md`) and result schema (`schema.json`)
 
@@ -783,7 +784,7 @@ A SIGTERM, SIGHUP or SIGINT during `accept` is noted, not obeyed on the spot, un
 Attempt counting: the ticket's runs in any final state except `quota`, `auth`, `canceled` and `supervisor_lost`. `dispatch` refuses when the count reaches `max_attempts`. The next brief includes the newest `feedback.md` among the ticket's runs.
 
 ### 6.8 Cooldown and usage
-- Cooldown, per agent: on a `quota` outcome, `step` is 0 if `cooldown.json` has no record for the run's agent, and that record's step plus 1 otherwise, and `until = now + min(5 * 2**step, 60)` minutes. When agy's error says when the quota resets (`Resets in 166h54m51s`, in the result's `error` or on stderr), `until` is that time instead (docs/SPIKE.md P6). The file stays after `until` passes, so the next quota outcome escalates; a cooldown runs only while `until` is in the future. A run reaching `review` deletes its agent's record. A file in the old shape, `{"until", "step"}`, is the `agy` agent's record.
+- Cooldown, per account (AC6.1): on a `quota` outcome, `step` is 0 if `cooldown.json` has no record for the run's account, and that record's step plus 1 otherwise, and `until = now + min(5 * 2**step, 60)` minutes. When agy's error says when the quota resets (`Resets in 166h54m51s`, in the result's `error` or on stderr), `until` is that time instead (docs/SPIKE.md P6). The file stays after `until` passes, so the next quota outcome escalates; a cooldown runs only while `until` is in the future. A run reaching `review` deletes its account's record. A file in the old shape, `{"until": "<iso8601>", "step": <int>}`, is agy's record.
 - Usage: sum `usage` fields grouped by the UTC date of `ended_at` and by the run's agent. Cost is `input_tokens / 1e6 * input_per_mtok + output_tokens / 1e6 * output_per_mtok`, and it's shown only if either price is above 0.
 
 ## 7. Security and compliance rules

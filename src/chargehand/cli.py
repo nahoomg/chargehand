@@ -359,7 +359,9 @@ def _board(
         ],
         "active": list(active),
         "slots_free": runs.free_slots(cfg, state.load_runs(repo)[0]),
-        "cooldown_until": cooldown.until(repo, agent=cfg.agents.default),
+        "cooldown_until": cooldown.until(
+            repo, account=config.account_of(cfg.agents.get(cfg.agents.default))
+        ),
     }
 
 

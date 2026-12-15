@@ -1,8 +1,8 @@
-"""Quota backoff, per agent: after a quota outcome, dispatch waits (SPEC §6.8, AC6.1).
+"""Quota backoff, per account: after a quota outcome, dispatch waits (SPEC §6.8, AC6.1).
 
-cooldown.json holds {"<agent>": {"until": "<iso8601>", "step": <int>}}. A record stays
-after `until` has passed, so the agent's next quota outcome waits longer, and goes only
-when a run of that agent reaches review. A file in the old shape, one record, is agy's.
+cooldown.json holds {"<account>": {"until": "<iso8601>", "step": <int>}}. A record stays
+after `until` has passed, so the account's next quota outcome waits longer, and goes
+only when a run on that account reaches review. A file in the old shape, one record, is agy's.
 """
 
 import json
@@ -35,9 +35,9 @@ def start(
     text: str,
     now: datetime | None = None,
     lock_timeout: float = state.LOCK_TIMEOUT,
-    agent: str = WORKER_AGENT,
+    account: str = WORKER_AGENT,
 ) -> str:
-    """Start `agent`'s cooldown after a quota outcome, or make it longer; return its end.
+    """Start `account`'s cooldown after a quota outcome, or make it longer; return its end.
 
     The wait is 5, 10, 20, 40, then 60 minutes on each further quota outcome, or until
     the reset time that `text` (the result's error and stderr) reports.
@@ -48,33 +48,35 @@ def start(
             records = _read(repo)
         except StateError:
             records = {}  # a broken file starts the backoff over
-        previous = records.get(agent)
+        previous = records.get(account)
         step = 0 if previous is None else previous["step"] + 1
         wait = reset_after(text)
         if wait is None:
             wait = timedelta(minutes=min(FIRST_MINUTES * 2 ** min(step, 8), MAX_MINUTES))
         until = (now + wait).strftime(_FORMAT)
-        state.write_json(repo.cooldown_file, {**records, agent: {"until": until, "step": step}})
+        state.write_json(repo.cooldown_file, {**records, account: {"until": until, "step": step}})
     return until
 
 
-def until(repo: Repo, now: datetime | None = None, agent: str = WORKER_AGENT) -> str | None:
-    """When `agent`'s cooldown ends, while one is running. None when there's none."""
-    record = _read(repo).get(agent)
+def until(repo: Repo, now: datetime | None = None, account: str = WORKER_AGENT) -> str | None:
+    """When `account`'s cooldown ends, while one is running. None when there's none."""
+    record = _read(repo).get(account)
     if record is None:
         return None
     ends = datetime.strptime(record["until"], _FORMAT).replace(tzinfo=UTC)
     return record["until"] if ends > (now or datetime.now(UTC)) else None
 
 
-def clear(repo: Repo, lock_timeout: float = state.LOCK_TIMEOUT, agent: str = WORKER_AGENT) -> None:
-    """Forget `agent`'s cooldown and its step: a run of it has reached review (AC6.1)."""
+def clear(
+    repo: Repo, lock_timeout: float = state.LOCK_TIMEOUT, account: str = WORKER_AGENT
+) -> None:
+    """Forget `account`'s cooldown and its step: a run on it has reached review (AC6.1)."""
     with state.locked(repo, lock_timeout):
         try:
             records = _read(repo)
         except StateError:
             records = {}
-        records.pop(agent, None)
+        records.pop(account, None)
         if records:
             state.write_json(repo.cooldown_file, records)
         else:

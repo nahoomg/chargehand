@@ -110,14 +110,14 @@ def test_ac2_2_refuses_during_cooldown(toy, capsys):
     assert json.loads(repo.cooldown_file.read_text())["agy"]["step"] == 1
 
 
-def test_ac6_1_each_agent_has_its_own_cooldown(repo):
-    assert cooldown.start(repo, "429", now=NOW, agent="codex") == at(5)
-    assert cooldown.until(repo, now=NOW, agent="codex") == at(5)
+def test_ac6_1_each_account_has_its_own_cooldown(repo):
+    assert cooldown.start(repo, "429", now=NOW, account="codex") == at(5)
+    assert cooldown.until(repo, now=NOW, account="codex") == at(5)
     assert cooldown.until(repo, now=NOW) is None  # agy's, the default
-    assert cooldown.start(repo, "429", now=NOW, agent="codex") == at(10)
+    assert cooldown.start(repo, "429", now=NOW, account="codex") == at(10)
     assert cooldown.start(repo, "429", now=NOW) == at(5)
-    cooldown.clear(repo, agent="codex")
-    assert cooldown.until(repo, now=NOW, agent="codex") is None
+    cooldown.clear(repo, account="codex")
+    assert cooldown.until(repo, now=NOW, account="codex") is None
     assert cooldown.until(repo, now=NOW) == at(5)
     cooldown.clear(repo)
     assert not repo.cooldown_file.exists()
@@ -127,14 +127,14 @@ def test_ac6_1_an_old_cooldown_file_is_agys(repo):
     repo.state_root.mkdir(parents=True)
     state.write_json(repo.cooldown_file, {"until": at(30), "step": 2})
     assert cooldown.until(repo, now=NOW) == at(30)
-    assert cooldown.until(repo, now=NOW, agent="codex") is None
+    assert cooldown.until(repo, now=NOW, account="codex") is None
     assert cooldown.start(repo, "429", now=NOW) == at(40)  # step 3
 
 
 def test_ac6_1_dispatch_refuses_only_the_agent_in_cooldown(toy, capsys, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "a key")
     set_config(toy, agents={"claude": fake_agent("claude")["claude"]})
-    ends = cooldown.start(Repo.discover(toy), "429", agent="claude")
+    ends = cooldown.start(Repo.discover(toy), "429", account="claude")
     assert run_cli(capsys, "--repo", toy, "dispatch", "calc/01", "--agent", "claude") == (
         4,
         "",
@@ -142,3 +142,15 @@ def test_ac6_1_dispatch_refuses_only_the_agent_in_cooldown(toy, capsys, monkeypa
     )
     run_id = start_run(capsys, toy, "calc/01")  # agy isn't in a cooldown
     wait_for(toy, run_id, "review")
+
+
+def test_ac6_1_a_quota_cooldown_pauses_every_agent_of_its_account(toy, capsys, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a key")
+    claude = fake_agent("claude")["claude"]
+    set_config(toy, agents={"claude": claude, "sonnet": {**claude, "model": "sonnet"}})
+    ends = cooldown.start(Repo.discover(toy), "429", account="claude")
+    assert run_cli(capsys, "--repo", toy, "dispatch", "calc/01", "--agent", "sonnet") == (
+        4,
+        "",
+        f"chargehand: a quota cooldown for sonnet runs until {ends}\n",
+    )

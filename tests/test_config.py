@@ -316,3 +316,28 @@ def test_ac10_4_only_agy_gets_the_keyring_unless_asked():
     ]
     with pytest.raises(ConfigError, match="unknown key 'keyring' for a claude agent"):
         config.parse('[agents.a]\nkind = "claude"\nkeyring = true\n')
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '[agents.a]\nkind = "claude"\n\n[agents.b]\nkind = "claude"\napi_key_env = "OTHER_KEY"\n',
+        '[worker]\n\n[agents.b]\nkind = "agy"\nauth = "api_key"\napi_key_env = "GEMINI_API_KEY"\n',
+        '[agents.a]\nkind = "codex"\n\n[agents.b]\nkind = "codex"\nauth = "api_key"\n',
+    ],
+)
+def test_ac10_1_one_account_per_provider(text):
+    with pytest.raises(ConfigError, match="sign in differently; there's one account per provider"):
+        config.parse(text)
+
+
+def test_ac6_1_agents_of_one_kind_share_an_account():
+    cfg = config.parse(
+        '[agents.a]\nkind = "claude"\nmodel = "sonnet"\n\n[agents.b]\nkind = "claude"\n'
+        'model = "opus"\n\n' + COMMAND.replace("mine", "mine") + 'args = ["{prompt_file}"]\n'
+    )
+    assert [config.account_of(agent) for agent in cfg.agents.all] == [
+        "claude",
+        "claude",
+        "command:mine",
+    ]

@@ -25,7 +25,7 @@ from chargehand import (
     tickets,
     workspace,
 )
-from chargehand.config import WORKER_AGENT, Agent, Config
+from chargehand.config import WORKER_AGENT, Agent, Config, account_of
 from chargehand.errors import ChargehandError, NotFoundError, RefusedError, UsageError
 from chargehand.paths import Repo
 
@@ -93,7 +93,7 @@ def dispatch(
         _refuse_unless_ready(view.statuses[ticket.id], config.limits.max_attempts)
         agent = _run_agent(config, ticket, agent_name)
         _refuse_agent(config, agent, choice, view.runs)
-        if (ends := cooldown.until(repo, agent=agent.name)) is not None:
+        if (ends := cooldown.until(repo, account=account_of(agent))) is not None:
             raise RefusedError(f"a quota cooldown for {agent.name} runs until {ends}")
         prefix = config.integration.branch_prefix
         integration = f"{prefix}/integration/{ticket.feature}"

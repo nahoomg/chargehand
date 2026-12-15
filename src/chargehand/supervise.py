@@ -289,8 +289,9 @@ class Supervisor:
         if outcome.reason == "quota":  # before the run ends, so its end shows the cooldown
             error = str(result.get("error") or "") if result is not None else ""
             text = f"{error}\n{stderr}"
-            ends = cooldown.start(self.repo, text, lock_timeout=LOCK_TIMEOUT, agent=agent.name)
-            log(f"quota: dispatch waits for {agent.name} until {ends}")
+            account = config.account_of(agent)
+            ends = cooldown.start(self.repo, text, lock_timeout=LOCK_TIMEOUT, account=account)
+            log(f"quota: dispatch waits for {account} until {ends}")
         if outcome.reason is None and self.canceled():
             outcome = classify.Outcome("canceled", "canceled after the worker finished")
         if outcome.reason == "canceled":
@@ -302,10 +303,15 @@ class Supervisor:
             )
             return
         current = self.move("gating", **changes)
-        self.gate(cfg, current, git_changes, outcome.output)
+        self.gate(cfg, agent, current, git_changes, outcome.output)
 
     def gate(
-        self, cfg: Config, current: state.Run, git_changes: list[str], output: dict | None
+        self,
+        cfg: Config,
+        agent: Agent,
+        current: state.Run,
+        git_changes: list[str],
+        output: dict | None,
     ) -> None:
         """Run the gates; the run goes to review only when none failed (AC4.6)."""
         report = gates.run_all(
@@ -329,9 +335,9 @@ class Supervisor:
             ]
             self.end("failed", reason="gate_failed", detail=detail, evidence=evidence, gates="fail")
         else:
-            # A run of its agent got through (AC6.1).
-            agent = current.agent or config.WORKER_AGENT
-            cooldown.clear(self.repo, lock_timeout=LOCK_TIMEOUT, agent=agent)
+            # A run on its account got through (AC6.1).
+            account = config.account_of(agent)
+            cooldown.clear(self.repo, lock_timeout=LOCK_TIMEOUT, account=account)
             self.move("review", gates="pass")
 
     def started(self, pgid: int) -> None:
