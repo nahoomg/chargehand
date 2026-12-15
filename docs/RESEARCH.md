@@ -74,3 +74,45 @@ Background for the decisions in the SPEC and ADRs. Everything here is paraphrase
   - The glue is small.
   - It fits the portfolio theme: checks that make AI agents' work trustworthy.
   - If Phase 0 says NO-GO, use agtx or agy-staff by hand instead.
+
+## Several agents (checked Dec 13, 2026)
+On 2026-12-13 the human asked for Chargehand to orchestrate several agent CLIs, route tasks by skill (images to an agent that can make them, for example), and run without an AI lead. These notes back ADR 0004.
+
+- **Anthropic** ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance), [Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview)):
+  - Subscription sign-in (Free, Pro, Max, Ultra, Team, Enterprise) is meant for ordinary use of Claude Code and Anthropic's own apps.
+  - Products or services that drive Claude, Agent SDK ones included, must use an API key from the Claude Console or a supported cloud provider.
+  - Third parties may not route requests through subscription credentials, or collect, store or relay Claude.ai credentials or session tokens.
+  - `claude -p` and the SDK report a blocked subscription sign-in as `oauth_org_not_allowed`.
+  - Enforcement against third-party tools using subscription OAuth began on January 9, 2026, and the terms were updated on February 19 ([WinBuzzer](https://winbuzzer.com/2026/02/19/anthropic-bans-claude-subscription-oauth-in-third-party-apps-xcxwbn/)).
+  - So Chargehand may start Claude workers only with an API key. The human's own Claude Code session leading on their subscription, with its built-in subagents, stays ordinary use.
+- **Claude Code headless** ([docs](https://code.claude.com/docs/en/headless)):
+  - flags: `-p`, `--output-format text|json|stream-json` (stream-json needs `--verbose`), `--json-schema`, `--permission-mode`, `--allowedTools` and `--resume`;
+  - the JSON result includes the cost;
+  - a skill runs in `-p` mode when the prompt names it.
+- **Codex** ([non-interactive mode](https://developers.openai.com/codex/noninteractive)):
+  - `codex exec` runs without the TUI, for scripts and CI. The docs say to set the sandbox and approvals explicitly, for example `--sandbox workspace-write`.
+  - `--output-schema` and `-o` write the final JSON response to a file.
+  - It reuses the saved CLI sign-in by default. For CI, the docs keep `OPENAI_API_KEY` and `CODEX_API_KEY` away from steps that run repository code.
+  - `codex mcp-server` is deprecated in favor of the Codex app server and OpenAI's Codex plugin for Claude Code.
+  - The exact flags for JSON events and the model are for Phase 6's spike to confirm.
+- **Gemini CLI:**
+  - It speaks ACP natively ([Zed](https://zed.dev/acp/agent/gemini-cli)).
+  - **Images:** the [Nano Banana extension](https://github.com/gemini-cli-extensions/nanobanana) generates and edits images through an MCP server. It needs a Gemini API key (`NANOBANANA_API_KEY`, or `GEMINI_API_KEY`) and writes to `./nanobanana-output/`. Its headless use isn't documented.
+  - Nothing was found on image generation in Antigravity's CLI.
+- **Protocols:**
+  - **A2A agent cards** ([explainer](https://huggingface.co/blog/1bo/a2a-protocol-explained)): a JSON card lists an agent's skills, each with a name, description, inputs and outputs. A Task is the unit of delegation, and discovery isn't part of the core spec. Chargehand borrows the idea of skills per agent in config, not the network protocol.
+  - **ACP** ([zed.dev/acp](https://zed.dev/acp)): one protocol between clients and coding agents. Gemini CLI speaks it natively; Claude Code and Codex go through adapters (claude-code-acp, codex-acp). It's a later route to many more agents, not needed for the first four.
+  - **MCP:** every lead considered here can call MCP tools. The human chose not to add an MCP server for now, so leads drive the CLI with `--json`.
+- **Existing tools** (2026 roundups: [Augment](https://www.augmentcode.com/tools/open-source-agent-orchestrators), [awesome-agent-orchestrators](https://github.com/andyrewlee/awesome-agent-orchestrators)):
+  - **[Bernstein](https://pypi.org/project/bernstein/)** (Python, on PyPI) is the closest match to this direction:
+    - it splits a goal into tasks and runs Claude Code, Codex, Gemini CLI and many other CLIs in parallel worktrees;
+    - it runs the tests and merges what passes;
+    - its scheduler is deterministic, and a GitHub App turns issues into tasks.
+  - **Vibe Kanban** (Apache-2.0), **Claude Squad** (tmux and worktrees), **Emdash** and **Orca** (desktop apps) run several agents side by side, mostly for a person to watch.
+  - **mcp-agents** and **codex-mcp-server** expose Claude Code and Codex to each other as MCP tools, for second opinions and reviews.
+  - **Where Chargehand differs:**
+    - a real sandbox around every worker: bubblewrap, Landlock scopes and the filtered session bus;
+    - gates that Chargehand runs itself;
+    - plumbing-only merges that never touch the checkout;
+    - each provider's rules built in: official binaries only, no credential handling, and API keys where a provider requires them;
+    - the Python standard library only.

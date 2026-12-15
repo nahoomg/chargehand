@@ -87,13 +87,13 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC9.2** The plugin manifest and marketplace file are valid JSON. Every file they reference exists. The skill and agent have valid frontmatter.
 
 ### 3.3 Non-goals
-- Several Google accounts, account switching, or pooling quota (ADR 0001).
-- Reading, copying or forwarding `agy` credentials; calling Google endpoints directly.
+- Several accounts of one provider, account switching, or pooling quota (ADR 0001, ADR 0004).
+- Reading, copying or forwarding any provider's credentials, or calling its endpoints directly. A worker in API-key mode gets only the one variable named by `api_key_env`.
 - Pushing, opening PRs, or touching remotes.
-- Workers other than `agy`. The adapter is a small seam; a second worker can come later.
+- Workers other than `agy` in v0.1. Phase 6 adds `codex`, `claude` (API key only), `gemini` and a generic `command` worker (ADR 0004).
 - Ticket sources other than the local markdown tracker (no GitHub or Linear issues in v0.1).
-- A TUI or web UI. `status`, `wait` and `show` are the interface.
-- Windows and macOS. Linux only for v0.1.
+- A web UI. `status`, `wait` and `show` are the interface. Phase 8 adds a live view in the terminal, `status --watch`.
+- Windows. v0.1 is Linux only; Phase 9 adds macOS.
 
 ### 3.4 Cut line (if behind schedule)
 Cut in this order: `usage` (F6.2), `verify_merged` (AC5.5, default it to false), the `tests_not_weakened` warning half (keep the fail half), and `stdin_mode = "pty"`. Unless Phase 0 shows it's needed, also `prompt_via = "stream"`. Never cut the sandbox, the watchdog, the checkout invariant (AC2.3), the gates' fail paths, or the review requirement.

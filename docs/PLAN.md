@@ -2,7 +2,7 @@
 
 Each phase fits in one fresh Claude Code session. Run `/ship-phase <N>`.
 
-**Order:** 0 → 1 → 2 → 3 → 4, then 5 after a week of real use. Each phase builds on the one before, so none run in parallel.
+**Order:** 0 → 1 → 2 → 3 → 4, then 5 after a week of real use, then 6 → 7 → 8 → 9 once Phase 5's trial is done (ADR 0004). Phases 6 and 7 aim to finish before 5 Jan 2027, and 8 and 9 start after 13 Jan. Each phase builds on the one before, so none run in parallel.
 
 **Every phase ends the same way:**
 1. `make check` passes.
@@ -308,3 +308,148 @@ Each `feat` commit includes the tests for what it adds.
   - publish to PyPI only after checking the name is still free.
 
 **Acceptance criteria:** a PROGRESS entry with the numbers above and a decision with its reason.
+
+---
+
+## Phase 6: several worker agents
+**Goal:** a ticket can run on Codex, Claude, Gemini CLI or any CLI that takes a prompt, as well as `agy`. Every kind gets the same run clone, sandbox, watchdog and gates, within its provider's rules (ADR 0004).
+
+**Tasks**
+- [ ] Spike each new CLI against the real binary, and record the results in docs/SPIKE.md. Ask the human before every command that calls one. Cover `codex exec`, `claude -p` with an API key, and Gemini CLI's headless mode. For each:
+  - its headless flags and how the model is chosen;
+  - its output and events, and where the final result and the token usage are;
+  - the exact quota, auth and soft-deny messages;
+  - whether it runs inside bwrap, since Codex and Claude Code have sandboxes of their own;
+  - which state directories it needs.
+- [ ] SPEC: new feature F10 with its acceptance criteria. It covers:
+  - `[agents.<name>]` tables: `kind` (`agy`, `codex`, `claude`, `gemini` or `command`), `binary`, `model`, `auth`, `api_key_env`, `max_parallel`, `skills` and extra arguments;
+  - today's `[worker]` becomes the default `agy` agent, so existing configs keep working;
+  - classification patterns, cooldowns and usage per agent;
+  - AC3.1's environment rule, per ADR 0004.
+- [ ] `adapter.py`: one adapter per kind, covering its argv, stdin mode, output parsing (result, usage, structured output) and the state directories that bwrap binds. `command` takes an argv template with `{prompt_file}`, and reads its result from a file.
+- [ ] Tickets can name their agent with an `Agent: codex` label line, and `dispatch --agent` overrides it. `max_parallel` applies per agent, plus a global cap.
+- [ ] A cooldown per agent, so one agent's quota doesn't stop the others.
+- [ ] `usage` per agent and day.
+- [ ] `doctor` checks each configured agent: binary, version and auth mode. A `claude` agent without an API key is an error. `--live` prompts each agent once.
+- [ ] Fakes: generalize `tests/fake_agy.py`, so each kind's output format and error messages have scenarios.
+- [ ] The plugin's guard blocks direct calls of every configured agent's binary, as it does for `agy`.
+- [ ] CLAUDE.md: update the worker and account rules for several agents.
+
+**Acceptance criteria:** SPEC F10, which is new in this phase, plus the updated AC3.1, AC6.1, AC8.4 and AC9.1.
+
+**Tests to add:** at least one per new or changed acceptance criterion, run for every kind with its fake.
+
+**Verification (expected output)**
+- `make check`: exits 0.
+- One live run of each new agent on the toy repo (SPEC §12.2), after asking the human. Record the outcome, duration and tokens in PROGRESS.
+- `chargehand doctor --live` with all four new agents configured: no errors.
+
+**Planned commits**
+1. `docs: record the spikes of the codex, claude and gemini CLIs`
+2. `docs(spec): add agent tables and per-agent rules`
+3. `feat(config): read agent tables, keeping [worker] as agy`
+4. `feat(adapter): add codex, claude, gemini and command workers`
+5. `feat(cooldown): keep cooldowns and usage per agent`
+6. `feat(doctor): check every configured agent`
+7. `feat(plugin): guard every agent binary`
+
+---
+
+## Phase 7: skills, routing and delegation
+**Goal:** agents declare skills, and each ticket goes to a free agent that has the skill it needs. A lead can hand one task to the agent best at it, and get the result and its files back.
+
+**Tasks**
+- [ ] SPEC: new feature F11 with its acceptance criteria. It covers:
+  - skills: `code`, `review`, `image`, `research`, or custom names;
+  - `Needs: <skill>` in tickets;
+  - the routing order: the ticket's own agent, then agents with the skill, then a free slot, then no cooldown, then config order. No model takes part in scheduling.
+- [ ] `dispatch` without `--agent` routes the ticket. `status` shows each agent's free slots and cooldown.
+- [ ] `chargehand ask <skill> "<task>" [--input FILE]... [--agent A] [--wait]` runs a one-off task in a scratch clone, inside the sandbox, with no gates or merge.
+  - The answer, and any files the agent writes under `out/`, land in the state root under `asks/<id>/`. The command prints their paths.
+  - Nothing is written to the user's checkout.
+- [ ] Cross-review: `[review] agent = "<name>"` runs a different agent, read-only, on a run's diff once its gates pass. Its verdict is stored as advice, and the lead or the autopilot still decides.
+- [ ] Best of two: `dispatch --agents a,b` runs one ticket on two agents. Accepting one discards the other, and the pair counts as one attempt.
+- [ ] Docs: how to set up each agent, including an `image` agent with Gemini CLI's Nano Banana extension (which needs an API key).
+
+**Acceptance criteria:** SPEC F11, which is new in this phase.
+
+**Tests to add:** at least one per new acceptance criterion, using the fakes.
+
+**Verification (expected output)**
+- `make check`: exits 0.
+- Live, after asking the human:
+  - `chargehand ask image "<prompt>"` returns an image file;
+  - one ticket is routed by skill;
+  - one cross-review runs.
+
+**Planned commits**
+1. `docs(spec): add skills, routing and delegation`
+2. `feat(runs): route tickets by agent, skill and capacity`
+3. `feat(ask): run one-off tasks and return their files`
+4. `feat(review): add advisory cross-review by another agent`
+5. `feat(runs): run one ticket on two agents`
+6. `docs: set up agents and skills`
+
+---
+
+## Phase 8 (after 13 Jan): autopilot and live status
+**Goal:**
+- `chargehand run <feature>` takes a feature from tickets to its integration branch with no AI lead;
+- agents other than Claude Code can lead through the CLI;
+- `status --watch` shows everything live.
+
+**Tasks**
+- [ ] SPEC: new feature F12 with its acceptance criteria, describing the autopilot loop:
+  - dispatch the frontier up to capacity, then wait;
+  - when a run reaches `review`, take the reviewer agent's verdict. On approve, accept it, with `verify_merged`. On changes, reject it with the reviewer's notes;
+  - stop on a conflict, on a ticket with no attempts left, on a cooldown longer than `[autopilot] max_wait`, or on Ctrl-C, which cancels its runs;
+  - it never pushes;
+  - it ends with a summary and the integration branch to open a PR from.
+- [ ] `chargehand run <feature> [--max-runs N] [--dry-run]`.
+- [ ] A lead procedure for Codex, Gemini CLI and `agy`: the `/chargehand` steps as plain instructions, in an AGENTS.md section or a skill file, using `--json`.
+- [ ] `chargehand status --watch`: a live terminal view, built on the standard library only. It shows each agent's slots and cooldown, each active run's state, elapsed time and last event, and the frontier. It redraws plain text, works over SSH, and exits on Ctrl-C.
+
+**Acceptance criteria:** SPEC F12, which is new in this phase.
+
+**Tests to add:** at least one per new acceptance criterion. One is `chargehand run calc` on the toy repo with fakes.
+
+**Verification (expected output)**
+- `make check`: exits 0.
+- `chargehand run calc` on the toy repo with fakes: all three tickets integrated, with no AI lead.
+- One live autopilot run of the toy repo with two agents, after asking the human.
+
+**Planned commits**
+1. `docs(spec): add the autopilot and the live status view`
+2. `feat(run): drive a feature with no AI lead`
+3. `feat(status): add a live terminal view`
+4. `docs: add the lead procedure for Codex, Gemini CLI and agy`
+
+---
+
+## Phase 9: ready for other developers
+**Goal:** a developer on Linux or macOS installs Chargehand, runs `chargehand init`, and finishes a first feature within minutes. Every agent has docs.
+
+**Tasks**
+- [ ] macOS: `scoped` mode relies on each CLI's own sandbox, Codex's `--sandbox` and Claude Code's sandbox settings. `doctor` explains what that covers. Add a macOS CI job.
+- [ ] `chargehand init` detects the installed agent CLIs and writes `[agents.*]` tables with comments.
+- [ ] README rewrite: a five-minute quick start, agents and skills, the safety model, and each provider's rules.
+- [ ] Re-check each provider's terms (docs/RESEARCH.md), and update ADR 0004 if they changed.
+- [ ] If the human approves publishing:
+  - check the name on PyPI;
+  - write the CHANGELOG;
+  - tag `v1.0.0`;
+  - make a GitHub release;
+  - publish to PyPI.
+
+**Acceptance criteria:** the macOS CI job passes, and a fresh install on a clean machine runs the toy feature through `init`, `doctor` and `run`.
+
+**Verification (expected output)**
+- `make check`: exits 0, on Linux and on macOS in CI.
+- On a clean machine: `uv tool install`, `chargehand init`, `chargehand doctor`, and `chargehand run` on the toy feature.
+
+**Planned commits**
+1. `feat(sandbox): rely on each agent's own sandbox on macOS`
+2. `feat(init): detect installed agents`
+3. `ci: add a macOS job`
+4. `docs: rewrite the README for several agents`
+5. `chore: release v1.0.0`
