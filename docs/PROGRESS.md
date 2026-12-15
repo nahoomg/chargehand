@@ -369,3 +369,25 @@ Append one entry per session, newest at the bottom. Keep each entry short and fa
 - **Exact next step:**
   1. The human merges #1, #2, #3, #4, then #5, each with a merge commit, clicking **Update branch** on each PR after the one below it merges.
   2. Then Phase 5 (dogfood and decide), after a week of real use. The read-only agy state directory follow-up can go first.
+
+### 2026-12-13 — Phase 5: plan for several agents — session 7
+- **Done:**
+  - Researched how to orchestrate several agent CLIs, each provider's rules, A2A, ACP and existing tools. The findings are in RESEARCH ("Several agents").
+  - ADR 0004 records the decision: several official agent CLIs as workers, each used by its provider's rules. Claude workers use an API key only.
+  - SPEC §3.3's non-goals now point at the phases that add more agents, a live terminal view and macOS.
+  - PLAN has Phases 6–9: several worker agents; skills, routing and delegation; the autopilot and live status; ready for other developers.
+- **Verification:** `make check`, on the final tree.
+- **Decisions and why:** the human answered three questions.
+  - **Timing:** after the bundles trial, so Phase 5's evidence stays clean. Phases 6–7 before 5 Jan 2027, and 8–9 after 13 Jan.
+  - **Agents:** Codex, Claude with an API key, Gemini CLI, and a generic CLI.
+  - **Leads:** the autopilot and a live terminal view. There's no MCP server and no web dashboard. Other AI leads drive the CLI.
+- **Deviations from the spec:** SPEC §3.3 only. The full spec for each new phase comes in that phase's first commit.
+- **Open issues:**
+  - Bernstein covers much of the same ground. Chargehand's case rests on its sandbox, gates, plumbing-only merges, provider rules and small size.
+  - Claude workers cost API money.
+  - Nano Banana's headless use and Antigravity's image generation are unverified.
+- **Quota:** this work used no agy prompts. Earlier today, `doctor --live` on the new paid agy account used 10,720 tokens (see the doctor-fix entry's branch, and the vetkit trial log).
+- **Exact next step:**
+  1. The human merges this PR and PR #6.
+  2. The vetkit trial runs `bundles` to the end on the paid agy account.
+  3. Then write Phase 5's PROGRESS entry and decision, and start Phase 6 with `/ship-phase 6`.
