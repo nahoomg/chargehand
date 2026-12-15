@@ -506,3 +506,33 @@ Append one entry per session, newest at the bottom. Keep each entry short and fa
   1. Run the reviewer subagent on Phase 6 (`git diff debb265..HEAD`). Fix each finding in a `fix:` or `test:` commit, and repeat until it finds no correctness gaps.
   2. Read the PR's CI.
   3. Ask the human to install codex, gemini and claude, sign in to codex and gemini, and export a claude API key. Then run the spikes and one live run each, asking before every call, and record them in SPIKE and PROGRESS.
+
+### 2026-12-15 — Phase 6: review fixes — session 10 (stopped for the weekly limit)
+- **Done:** `88ca552` fix(adapter): a worker's deeply nested JSON no longer crashes the supervisor (review finding 1, with a test). The lead session forwarded eight findings from PR #8's review; this is the first.
+- **Verification:** `make check`: 847 passed, 1 deselected in 188.64s (0:03:08)
+- **Quota:** weekly usage was 99% at the start, so the session stopped at a green commit.
+- **Exact next step:** on `phase-6-several-agents`, fix the other findings. Make one commit each, run `make check` before each, and never call a real agent CLI.
+  1. **Other providers' credentials:**
+     - In bwrap, put a `--tmpfs` over any other agent's state directory, and `[sandbox] agy_state_dir`, that lies inside this agent's binds. For example, agy's `~/.gemini/antigravity-cli` lies inside gemini's `~/.gemini`. Test it with real bwrap: a gemini worker can't see agy's directory, and an agy worker can.
+     - Turn the Secret Service bus off by default for codex and gemini (`adapter.wants_bus`). Add an opt-in key for each agent, documented with its risk, and have doctor's live sign-in failure suggest it.
+     - Update SPEC §4.2.1, §6.4.1 and §6.5.
+  2. **One account per provider:**
+     - Make it a config error when two agents of one kind (agy, codex, claude or gemini, with `[worker]` counting as agy) differ in `auth` or `api_key_env`.
+     - Key cooldowns by account: the kind, or the agent's name for a `command` agent. Usage stays per agent.
+     - Update AC6.1 and its tests.
+  3. **The guard:**
+     - After a wrapper, skip its options, its NAME=VALUE pairs and its fixed arguments: timeout's duration, flock's lock file, chrt's priority, taskset's mask. Then check only the word where its command starts. This allows `env NO_COLOR=1 chargehand dispatch …`, `timeout 60 chargehand …`, `nohup chargehand …`, `time grep -rn claude plugin/` and `env LC_ALL=C grep -c claude README.md`, and keeps `env FOO=1 codex …`, `timeout 5 claude …` and `nohup gemini …` blocked.
+     - Match a binary by its leading words that aren't flags, so that `binary = "/opt/gemini/bin/gemini --sandbox=false"` blocks `gemini …`. `my-agent --slow` is then blocked too, so update that test.
+     - Leave the `cat chargehand.toml 2>&1` bug for a later PR.
+  4. **cooldown.py `_read`:** take the old one-record shape only when `data["until"]` is a string. Test it with an agent named `until`.
+  5. **config:** `[agents.agy]` must have `kind = "agy"`. Add a test.
+  6. **codex:**
+     - Pass it a strict copy of the schema: every property required, the optional ones nullable, no `maxLength`, and `additionalProperties: false`.
+     - Have the codex reader drop optional keys that are null.
+     - Note in SPIKE that the live run must confirm it.
+  7. **Tests:**
+     - AC7.1: a real bwrap run of an agent other than agy, with its `state_dirs`;
+     - AC10.7: a command agent in bwrap, where `brief.md` is read-only and `out/` writable;
+     - a `test_ac10_6_*` for gemini's refusal outside bwrap.
+
+  Then push, run the reviewer again, and update this entry.
