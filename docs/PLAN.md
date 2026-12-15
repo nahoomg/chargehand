@@ -358,6 +358,8 @@ Each `feat` commit includes the tests for what it adds.
 ---
 
 ## Phase 7: skills, routing and delegation
+**Rethink before starting** (the human's decision, 2026-12-15): Orkestra and Bernstein already have much of Phases 7 and 8 (docs/RESEARCH.md, "Existing orchestrators, compared"). First try Orkestra on a real feature. Then cut, keep or change these two phases.
+
 **Goal:** agents declare skills, and each ticket goes to a free agent that has the skill it needs. A lead can hand one task to the agent best at it, and get the result and its files back.
 
 **Tasks**
@@ -395,6 +397,8 @@ Each `feat` commit includes the tests for what it adds.
 ---
 
 ## Phase 8 (after 13 Jan): autopilot and live status
+**Rethink before starting:** see Phase 7.
+
 **Goal:**
 - `chargehand run <feature>` takes a feature from tickets to its integration branch with no AI lead;
 - agents other than Claude Code can lead through the CLI;
