@@ -457,3 +457,52 @@ Append one entry per session, newest at the bottom. Keep each entry short and fa
   - §6.3, §6.4, §6.5, §6.8, §9.2 and §10.
 
   Commit it as `docs(spec): add agent tables and per-agent rules`. Then do planned commits 3 to 9 in order.
+
+### 2026-12-15 — Phase 6: several worker agents — session 9 (stopped for the 5-hour limit)
+- **Done:** on `phase-6-several-agents`, pushed:
+  - `a023cea`: the comparison with Orkestra and Bernstein (RESEARCH). The human chose to keep Phase 6 and rethink Phases 7–8 (PLAN notes it).
+  - Planned commits 2–9:
+    - `e967566`: SPEC F10;
+    - `1e696ec`: config;
+    - `44fa6ce`: adapters, fakes and the supervisor;
+    - `b442741`: the agent choice and slots in dispatch;
+    - `18a500f`: cooldowns and usage per agent;
+    - `a30b958`: doctor;
+    - `ded5455`: the guard;
+    - `a1688c1`: CLAUDE.md.
+  - The Phase 6 PR, against `phase-5-multi-agent-plan`.
+- **Verification:**
+  - `make check`: 846 passed, 1 deselected (the live test), on uv's Python 3.14.
+  - The bwrap tests ran, among them codex and gemini runs end to end with their fakes, and `doctor --live` for both in bwrap.
+  - No real codex, claude or gemini call: none is installed, and no one could approve one tonight.
+  - Not done yet: the reviewer pass, and CI's result.
+- **Decisions and why:** as in session 8's entry. Also:
+  - **`status` and `wait`:** the JSON keeps its shape. `slots_free` adds up each agent's free slots, capped by `[agents] max_parallel`. `cooldown_until` is the default agent's. The table gains an AGENT column.
+  - **`usage`:** rows are per day and agent. `[pricing]` prices the agy agent's rows only.
+  - **`cooldown.json`:** it keys a record by agent. The old one-record file is agy's.
+  - **Ticket labels:** an `Agent:` line holds the label and one name, and nothing more, so prose such as "Agent: codex handles it" isn't read as a label.
+  - **Command agents:** the result file is read without following links, and only as a regular file of at most 1 MiB. Its directory `<run>/out` is the one writable bind besides the clone and the state directories.
+  - **doctor:** agy's checks keep their names (`agy`, `live`). The other agents' checks are named `<name>`, `<name> mode` and `live <name>`.
+- **Deviations from the spec:**
+  - The spike task stays open (session 8).
+  - Tests changed to match the new behaviour, not weakened:
+    - the slot refusal names its agent;
+    - the status table has the AGENT column;
+    - the usage table has its AGENT column;
+    - the cooldown file is keyed by agent.
+  - Extra commits: the research one, `feat(runs)`, and the CLAUDE.md docs.
+- **Open issues:**
+  - **Unverified against the real CLIs** (docs/SPIKE.md, "Spikes still to run"):
+    - each adapter's flags and output shapes;
+    - codex's strict-schema rule;
+    - Gemini's stream-json fields;
+    - claude's `--allowedTools` patterns in scoped mode.
+  - **Gemini CLI** was replaced by Antigravity CLI for unpaid and Google One users. Ask the human whether to keep the kind.
+  - **Phase 5's guard finding**, a `2>&1` next to `chargehand.toml` being blocked, is untouched here.
+- **Quota:**
+  - agy prompts: 0.
+  - Claude: the 5-hour window reached 92%, and weekly usage went from 74% to 84%.
+- **Exact next step:**
+  1. Run the reviewer subagent on Phase 6 (`git diff debb265..HEAD`). Fix each finding in a `fix:` or `test:` commit, and repeat until it finds no correctness gaps.
+  2. Read the PR's CI.
+  3. Ask the human to install codex, gemini and claude, sign in to codex and gemini, and export a claude API key. Then run the spikes and one live run each, asking before every call, and record them in SPIKE and PROGRESS.

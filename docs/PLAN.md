@@ -323,19 +323,19 @@ Each `feat` commit includes the tests for what it adds.
   - which state directories it needs.
 
   Still open: on 2026-12-13 none of the three CLIs was installed, so docs/SPIKE.md records what their docs say instead ("Phase 6: the codex, claude and gemini CLIs").
-- [ ] SPEC: new feature F10 with its acceptance criteria. It covers:
+- [x] SPEC: new feature F10 with its acceptance criteria. It covers:
   - `[agents.<name>]` tables: `kind` (`agy`, `codex`, `claude`, `gemini` or `command`), `binary`, `model`, `auth`, `api_key_env`, `max_parallel`, `skills` and extra arguments;
   - today's `[worker]` becomes the default `agy` agent, so existing configs keep working;
   - classification patterns, cooldowns and usage per agent;
   - AC3.1's environment rule, per ADR 0004.
-- [ ] `adapter.py`: one adapter per kind, covering its argv, stdin mode, output parsing (result, usage, structured output) and the state directories that bwrap binds. `command` takes an argv template with `{prompt_file}`, and reads its result from a file.
-- [ ] Tickets can name their agent with an `Agent: codex` label line, and `dispatch --agent` overrides it. `max_parallel` applies per agent, plus a global cap.
-- [ ] A cooldown per agent, so one agent's quota doesn't stop the others.
-- [ ] `usage` per agent and day.
-- [ ] `doctor` checks each configured agent: binary, version and auth mode. A `claude` agent without an API key is an error. `--live` prompts each agent once.
-- [ ] Fakes: generalize `tests/fake_agy.py`, so each kind's output format and error messages have scenarios.
-- [ ] The plugin's guard blocks direct calls of every configured agent's binary, as it does for `agy`.
-- [ ] CLAUDE.md: update the worker and account rules for several agents.
+- [x] `adapter.py`: one adapter per kind, covering its argv, stdin mode, output parsing (result, usage, structured output) and the state directories that bwrap binds. `command` takes an argv template with `{prompt_file}`, and reads its result from a file.
+- [x] Tickets can name their agent with an `Agent: codex` label line, and `dispatch --agent` overrides it. `max_parallel` applies per agent, plus a global cap.
+- [x] A cooldown per agent, so one agent's quota doesn't stop the others.
+- [x] `usage` per agent and day.
+- [x] `doctor` checks each configured agent: binary, version and auth mode. A `claude` agent without an API key is an error. `--live` prompts each agent once.
+- [x] Fakes: generalize `tests/fake_agy.py`, so each kind's output format and error messages have scenarios.
+- [x] The plugin's guard blocks direct calls of every configured agent's binary, as it does for `agy`.
+- [x] CLAUDE.md: update the worker and account rules for several agents.
 
 **Acceptance criteria:** SPEC F10, which is new in this phase, plus the updated AC3.1, AC6.1, AC8.4 and AC9.1.
 
