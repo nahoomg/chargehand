@@ -16,6 +16,7 @@ MARKER = ".chargehand-run"
 RUN_JSON = "run.json"
 BRIEF = "brief.md"
 SCHEMA = "schema.json"
+STRICT_SCHEMA = "schema-strict.json"  # codex's --output-schema (SPEC §6.4.1)
 NOTE = "note.md"
 FEEDBACK = "feedback.md"
 CLONE_CONFIG = "clone-config"

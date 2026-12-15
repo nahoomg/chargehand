@@ -16,7 +16,7 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from chargehand import classify, paths, sandbox
+from chargehand import brief, classify, paths, sandbox
 from chargehand.config import WORKER_AGENT, Agent, Config, format_duration
 from chargehand.errors import ChargehandError
 
@@ -88,6 +88,10 @@ def build(
     where = "[worker]" if agent.name == WORKER_AGENT else f"[agents.{agent.name}]"
     prefix, binary_dirs = resolve_binary(agent.binary, where)
     brief_text = (run_dir / paths.BRIEF).read_text(encoding="utf-8")
+    schema = run_dir / paths.SCHEMA
+    if agent.kind == "codex":  # OpenAI's strict structured outputs (SPEC §6.4.1)
+        schema = run_dir / paths.STRICT_SCHEMA
+        schema.write_text(json.dumps(brief.strict_schema(), indent=2) + "\n", encoding="utf-8")
     argv, input_text = _ARGV[agent.kind](agent, config, run_dir, brief_text, mode)
     out = None
     if agent.kind == "command":  # where it writes its result, writable in its sandbox
@@ -95,7 +99,7 @@ def build(
         out.mkdir(exist_ok=True)
     binds = sandbox.Worker(
         binary_dirs,
-        run_dir / paths.SCHEMA,
+        schema,
         bus,
         state_dirs=agent.state_dirs,
         brief=run_dir / paths.BRIEF if agent.kind == "command" else None,
@@ -143,7 +147,8 @@ def _agy(agent: Agent, config: Config, run_dir: Path, brief_text: str, mode: str
 
 
 def _codex(agent: Agent, config: Config, run_dir: Path, brief_text: str, mode: str) -> Args:
-    argv = ["exec", "--json", "--ephemeral", "--output-schema", str(run_dir / paths.SCHEMA)]
+    schema = str(run_dir / paths.STRICT_SCHEMA)
+    argv = ["exec", "--json", "--ephemeral", "--output-schema", schema]
     argv += ["-c", "check_for_update_on_startup=false"]
     if agent.model:
         argv += ["--model", agent.model]
@@ -337,6 +342,8 @@ class _Codex(Reader):
         )
         ok = self.completed and not self.failures
         output = json_object(self.message)
+        if output is not None:  # the strict schema's nulls stand for keys left out
+            output = {key: value for key, value in output.items() if value is not None}
         return _result(ok, "; ".join(self.failures), output, usage, self.message or "")
 
 

@@ -274,7 +274,7 @@ Rules:
   runs/<run-id>/
     .chargehand-run         marker file containing the run id
     run.json                §4.5
-    brief.md  schema.json   what the worker was given
+    brief.md  schema.json   what the worker was given (codex also gets schema-strict.json, §6.4.1)
     note.md                 the lead's note (optional input)
     feedback.md             feedback for the next attempt (optional output, §6.3 and §6.7)
     clone-config            the clone's .git/config as dispatch left it, put back after the worker (§6.5)
@@ -613,11 +613,12 @@ Each kind's `binary` and `extra_args` can't carry these flags, in any spelling w
 
 **codex**
 ```text
-<codex> exec --json --ephemeral --output-schema <run>/schema.json -c check_for_update_on_startup=false
+<codex> exec --json --ephemeral --output-schema <run>/schema-strict.json -c check_for_update_on_startup=false
   [--model <model>] [-c model_reasoning_effort=<effort>] --dangerously-bypass-approvals-and-sandbox
   <extra_args...> <brief text>
 ```
 - It runs in bwrap mode only (AC10.6).
+- **Schema:** `<run>/schema-strict.json` is `schema.json` as OpenAI's strict structured outputs take it: every property required, the optional ones nullable, and no `maxLength`. The reader drops keys that are null, and §6.3's validator still checks the answer against `schema.json`, lengths included. A live run must confirm that codex takes it (docs/SPIKE.md).
 - **Result:** `SUCCESS` when a `turn.completed` event arrived and no `turn.failed` or `error` event did. `error` is their message.
 - **Structured output:** the last completed `agent_message` item's `text`, parsed as JSON.
 - **Usage:** the sum over `turn.completed` events:

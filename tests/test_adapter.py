@@ -269,7 +269,7 @@ def test_ac10_4_codex_command_line(run_dir, unwrapped):
         "--json",
         "--ephemeral",
         "--output-schema",
-        str(run_dir / "schema.json"),
+        str(run_dir / "schema-strict.json"),
         "-c",
         "check_for_update_on_startup=false",
         "--model",
@@ -489,3 +489,36 @@ def test_ac7_1_an_agents_state_dirs_hide_other_agents(run_dir):
     )
     assert sandboxed("agy", agy) == 0
     assert (agy_dir / "secret").read_text() == "agy's sign-in\n"
+
+
+def test_ac10_4_codex_gets_a_strict_schema(run_dir, unwrapped):
+    cfg = kind_settings("codex")
+    adapter.build(cfg, "calc-01-a1", run_dir, "bwrap")
+    strict = json.loads((run_dir / "schema-strict.json").read_text())
+    assert strict["required"] == list(brief.SCHEMA["properties"])
+    assert strict["additionalProperties"] is False
+    assert strict["properties"]["blocked_reason"]["type"] == ["string", "null"]
+    assert strict["properties"]["open_questions"]["type"] == ["array", "null"]
+    assert "maxLength" not in strict["properties"]["summary"]
+    assert unwrapped["worker"].schema == run_dir / "schema-strict.json"
+    # Its nulls stand for keys left out, so the answer still passes schema.json.
+    answer = {
+        "status": "done",
+        "summary": "Added sub",
+        "files_changed": ["calc.py"],
+        "tests_added": [],
+        "test_command": "python -m pytest -q",
+        "test_result": "pass",
+        "blocked_reason": None,
+        "open_questions": None,
+    }
+    reader = adapter.reader(adapter.default_agent(cfg))
+    message = {
+        "type": "item.completed",
+        "item": {"type": "agent_message", "text": json.dumps(answer)},
+    }
+    for event in (message, {"type": "turn.completed", "usage": {}}):
+        reader.feed(json.dumps(event))
+    output = reader.result(run_dir)["structured_output"]
+    assert "blocked_reason" not in output
+    assert classify.validate(output, brief.SCHEMA) == []

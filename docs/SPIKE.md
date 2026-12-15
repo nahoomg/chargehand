@@ -328,7 +328,7 @@ Once the human has installed each CLI and signed in to codex and gemini, and has
 - `--version`, `--help`, and the install paths (`readlink -f`).
 - One "Reply with the single word ok" prompt in each CLI's output format, scoped and in bwrap.
 - A commit task in bwrap with the skip flag.
-- The schema flags: codex's `--output-schema` with `schema.json`, and claude's inline `--json-schema`.
+- The schema flags: codex's `--output-schema` with `schema-strict.json` (every property required, the optional ones nullable, no `maxLength`), and claude's inline `--json-schema`.
 - A quota or auth failure, if one can be had cheaply.
 - Whether an updater outlives the run.
 
