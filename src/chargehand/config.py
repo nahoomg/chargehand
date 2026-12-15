@@ -647,6 +647,8 @@ def _agent(name: str, values: dict, raw: dict, source: str) -> Agent:
     kind = values.get("kind")
     if kind not in KINDS:
         raise ConfigError(f"{where} kind must be one of: {', '.join(KINDS)}")
+    if name == WORKER_AGENT and kind != "agy":  # run records without an agent are agy's
+        raise ConfigError(f'{where}: the agent named agy must have kind = "agy"')
     for key in values:
         if key not in _KIND_KEYS[kind]:
             raise ConfigError(f"{where}: unknown key {key!r} for a {kind} agent")

@@ -256,6 +256,7 @@ COMMAND = '[agents.mine]\nkind = "command"\nbinary = "x"\n'
         ("[agents]\nslots = 2\n", "unknown key 'slots' in [agents]"),
         ("agents = 2\n", "[agents] must be a table"),
         ('[worker]\n\n[agents.agy]\nkind = "agy"\n', "[worker] and [agents.agy] both configure"),
+        ('[agents.agy]\nkind = "codex"\n', 'the agent named agy must have kind = "agy"'),
         ('[agents.a]\nkind = "codex"\nskills = ["Code"]\n', "'Code' isn't a skill name like code"),
         (
             '[agents.a]\nkind = "agy"\nprompt_via = "stream"\nstdin_mode = "pty"\n',
