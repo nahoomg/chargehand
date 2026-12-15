@@ -302,7 +302,8 @@ def agents_repo(tmp_path):
         ("env X=1 /usr/local/bin/codex exec hi", "codex"),
         ("sh -c 'codex exec hi'", "codex"),
         ("npx @anthropic-ai/claude-code -p hi", "npx @anthropic-ai/claude-code"),
-        ("my-agent --fast --prompt x", "my-agent --fast"),
+        ("my-agent --fast --prompt x", "my-agent"),
+        ("my-agent --slow", "my-agent"),  # the program, whatever its flags
         ("agy -p hi", "agy"),
         ("cat <<'EOF' | codex exec -\nit's\nEOF", "codex"),  # doesn't split into words
     ],
@@ -317,7 +318,7 @@ def test_ac9_1_guard_blocks_every_configured_agent(agents_repo, command, shown):
 
 @pytest.mark.parametrize(
     "command",
-    ["npx prettier --check .", "my-agent --slow", "claude plugin validate .", "codex-helper"],
+    ["npx prettier --check .", "claude plugin validate .", "codex-helper"],
 )
 def test_ac9_1_guard_allows_what_no_agent_runs(agents_repo, command):
     assert guard({**bash(command), "cwd": str(agents_repo)}) == (0, "")
@@ -333,3 +334,51 @@ def test_ac9_1_guard_without_a_readable_config(tmp_path):
     (plain / "chargehand.toml").write_text("[agents\n")
     for command in ("claude -p hi", "gemini -p hi", "codex exec hi", "agy -p hi"):
         assert guard({**bash(command), "cwd": str(plain)})[0] == 2, command
+
+
+@pytest.fixture
+def kinds_repo(tmp_path):
+    """A repository with codex, claude and gemini agents, gemini's binary with a flag."""
+    repo = tmp_path / "kinds"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "chargehand.toml").write_text(
+        '[agents.codex]\nkind = "codex"\n\n[agents.claude]\nkind = "claude"\n\n'
+        '[agents.gem]\nkind = "gemini"\nbinary = "/opt/gemini/bin/gemini --sandbox=false"\n'
+    )
+    return repo
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "env NO_COLOR=1 chargehand dispatch calc/01 --agent codex",
+        "timeout 60 chargehand dispatch calc/01 --agent claude",
+        "nohup chargehand dispatch calc/01 --agent codex &",
+        "time grep -rn claude plugin/",
+        "env LC_ALL=C grep -c claude README.md",
+        "sudo -u bob env FOO=1 chargehand status",
+        "xargs -n 1 echo codex",
+    ],
+)
+def test_ac9_1_guard_allows_chargehand_and_tools_behind_wrappers(kinds_repo, command):
+    assert guard({**bash(command), "cwd": str(kinds_repo)}) == (0, "")
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        ("env FOO=1 codex exec hi", "codex"),
+        ("timeout 5 claude -p hi", "claude"),
+        ("timeout -s KILL 5s claude -p hi", "claude"),
+        ("nohup gemini -p hi", "gemini"),
+        ("gemini -p hi", "gemini"),
+        ("env -S 'codex exec hi'", "codex"),
+        ("flock -n /tmp/lock codex exec hi", "codex"),
+        ("taskset -c 0-3 nice -n 5 claude -p hi", "claude"),
+        ("stdbuf -oL xargs -I{} gemini -p {}", "gemini"),
+    ],
+)
+def test_ac9_1_guard_blocks_agents_behind_wrappers(kinds_repo, command, shown):
+    message = f"start workers with `chargehand dispatch`, not by running {shown} directly."
+    code, err = guard({**bash(command), "cwd": str(kinds_repo)})
+    assert (code, err) == (2, f"Blocked by the Chargehand guard: {message}\n")

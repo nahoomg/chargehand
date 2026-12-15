@@ -34,11 +34,42 @@ WRITES = re.compile(
 )
 EDIT_TOOLS = ("Edit", "Write", "NotebookEdit")
 
-# Commands that run the words after them as a command.
-WRAPPERS = {
-    "env", "nohup", "command", "exec", "builtin", "time", "nice", "ionice", "setsid",
-    "stdbuf", "timeout", "xargs", "sudo", "doas", "chrt", "taskset", "flock", "unbuffer",
+# Commands that run the words after them as a command: for each, its options that take
+# the next word as their value, and how many words it takes before its command, such as
+# timeout's duration, flock's lock file, chrt's priority and taskset's mask.
+WRAPPER_SYNTAX = {
+    "env": ({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}, 0),
+    "nohup": (set(), 0),
+    "command": (set(), 0),
+    "exec": ({"-a"}, 0),
+    "builtin": (set(), 0),
+    "time": ({"-f", "--format", "-o", "--output"}, 0),
+    "nice": ({"-n", "--adjustment"}, 0),
+    "ionice": (
+        {"-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"},
+        0,
+    ),
+    "setsid": (set(), 0),
+    "stdbuf": ({"-i", "--input", "-o", "--output", "-e", "--error"}, 0),
+    "timeout": ({"-s", "--signal", "-k", "--kill-after"}, 1),
+    "xargs": (
+        {"-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-L", "--max-lines", "-n",
+         "--max-args", "-P", "--max-procs", "-s", "--max-chars", "--process-slot-var"},
+        0,
+    ),
+    "sudo": (
+        {"-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir", "-h", "--host",
+         "-p", "--prompt", "-r", "--role", "-t", "--type", "-U", "--other-user", "-T",
+         "--command-timeout", "-R", "--chroot"},
+        0,
+    ),
+    "doas": ({"-u", "-C"}, 0),
+    "chrt": (set(), 1),
+    "taskset": (set(), 1),
+    "flock": ({"-w", "--wait", "--timeout", "-E", "--conflict-exit-code"}, 1),
+    "unbuffer": (set(), 0),
 }  # fmt: skip
+WRAPPERS = set(WRAPPER_SYNTAX)
 SHELLS = {"sh", "bash", "dash", "zsh", "ksh"}
 # Commands that run a string as a shell command: `-c` and combined forms like -lc, or
 # `script --command`. `script -qc "agy ..." /dev/null` is a common way to give a pty.
@@ -128,11 +159,17 @@ def configured_binaries(event: dict) -> list[tuple[str, ...]]:
     found = [AGY]
     for binary in binaries:
         try:
-            words = tuple(shlex.split(binary))
+            words = shlex.split(binary)
         except ValueError:
-            words = tuple(binary.split())
-        if words and words not in found:
-            found.append(words)
+            words = binary.split()
+        # The program is the words before the first flag: `gemini --sandbox=false` is gemini.
+        program = []
+        for word in words:
+            if word.startswith("-"):
+                break
+            program.append(word)
+        if program and tuple(program) not in found:
+            found.append(tuple(program))
     return found
 
 
@@ -200,7 +237,7 @@ def check_simple(
     rest = simple[i + 1 :]
     for binary in binaries:  # its first word by name, the rest as they are
         if head == Path(binary[0]).name and rest[: len(binary) - 1] == list(binary[1:]):
-            return " ".join(binary)
+            return " ".join([head, *binary[1:]])
     if head == "git":
         return "push" if git_subcommand(rest) == "push" else None
     if head in COMMAND_STRING:
@@ -224,11 +261,40 @@ def check_simple(
         return check(" ".join(rest), depth + 1, binaries)
     if head == "command" and rest[:1] in (["-v"], ["-V"]):
         return None  # a lookup, not a run
-    if head in WRAPPERS:  # whatever follows may be the command: check each place it could start
-        for j in range(len(rest)):
-            if found := check_simple(rest[j:], depth, binaries):
-                return found
+    if head in WRAPPERS:  # its own command starts after its options and arguments
+        start, split = command_start(head, rest)
+        if split is not None and (found := check(split, depth + 1, binaries)):
+            return found
+        return check_simple(rest[start:], depth, binaries)
     return None
+
+
+def command_start(head: str, rest: list[str]) -> tuple[int, str | None]:
+    """Where the command that the wrapper `head` runs starts in `rest`, the words after it,
+    and the string `env -S` splits into a command, if any."""
+    takes_value, fixed = WRAPPER_SYNTAX[head]
+    i, split = 0, None
+    while i < len(rest) and rest[i].startswith("-") and rest[i] != "-":
+        word = rest[i]
+        i += 1
+        if word == "--":
+            break
+        name, has_value, value = word.partition("=")
+        if word.startswith("--"):
+            if name in takes_value and not has_value:
+                value, i = (rest[i] if i < len(rest) else ""), i + 1
+        elif word[:2] in takes_value:  # a short option, its value attached or the next word
+            name = word[:2]
+            if len(word) > 2:
+                value = word[2:]
+            else:
+                value, i = (rest[i] if i < len(rest) else ""), i + 1
+        if head == "env" and name in ("-S", "--split-string"):
+            split = value
+    if head in ("env", "sudo"):
+        while i < len(rest) and ASSIGNMENT.match(rest[i]):
+            i += 1
+    return i + fixed, split
 
 
 def substitutions(command: str) -> list[str]:
