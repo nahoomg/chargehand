@@ -92,7 +92,7 @@ def _read(repo: Repo) -> dict[str, dict]:
         return {}
     except (OSError, ValueError) as e:
         raise StateError(f"can't read {path}: {e}") from None
-    if isinstance(data, dict) and "until" in data:
+    if isinstance(data, dict) and isinstance(data.get("until"), str):  # {"until": "<iso>", ...}
         data = {WORKER_AGENT: data}
     if not isinstance(data, dict):
         raise StateError(f"{path} isn't a cooldown record: {data!r}")

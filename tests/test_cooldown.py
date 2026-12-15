@@ -154,3 +154,12 @@ def test_ac6_1_a_quota_cooldown_pauses_every_agent_of_its_account(toy, capsys, m
         "",
         f"chargehand: a quota cooldown for sonnet runs until {ends}\n",
     )
+
+
+def test_ac6_1_an_account_named_until_is_not_the_old_shape(repo):
+    assert cooldown.start(repo, "429", now=NOW, account="until") == at(5)
+    assert cooldown.start(repo, "429", now=NOW, account="codex") == at(5)
+    assert cooldown.until(repo, now=NOW, account="until") == at(5)
+    assert cooldown.until(repo, now=NOW) is None  # agy's: none
+    cooldown.clear(repo, account="codex")
+    assert cooldown.until(repo, now=NOW, account="until") == at(5)
