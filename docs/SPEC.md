@@ -980,7 +980,7 @@ The plugin lives in `plugin/`, and the repo root has a marketplace file pointing
   - hooks.json runs it in exec form, `python3` with the script as its argument, so it doesn't depend on the script's file mode surviving the install.
   - It fails closed: input that isn't a JSON object with the expected fields blocks the call, and so does an error in the guard itself, since a crash would exit 1, which Claude Code treats as allow. `"onFailure": "block"` (Claude Code 2.1.295 or later) also blocks the call when the guard can't start or times out.
   - It reads the repo's `chargehand.toml`, found from `CLAUDE_PROJECT_DIR` or the hook's `cwd` upwards.
-    - It blocks `agy`, and each agent's `binary` as those words, matching its first word by basename. So `npx @google/gemini-cli` matches as two words.
+    - It blocks `agy`, the own program of each configured kind (`codex`, `claude`, `gemini`), and each agent's `binary`: its program by basename, with the binary's other words that aren't flags somewhere after it, in their order. So `binary = "npx -y @openai/codex"` blocks `npx @openai/codex …` but not `npx prettier`, and `gemini --sandbox=false` blocks `gemini …`.
     - If the file can't be read, it blocks the kinds' default binaries: `agy`, `codex`, `claude` and `gemini`.
   - It finds these binaries at the start of any simple command, after variable assignments, behind wrappers such as `env`, `nohup`, `command`, `exec`, `timeout` and `xargs`, and inside `sh -c` and `eval`. A command it can't split into words, such as one with a heredoc's apostrophe, falls back to a pattern match.
   - It guards against mistakes, not against someone set on getting around it.

@@ -85,8 +85,9 @@ SUBSTITUTION_START = re.compile(r"[$<>]\(")
 BACKQUOTED = re.compile(r"`([^`]*)`")
 MAX_DEPTH = 5  # nesting levels before the guard gives up and blocks
 AGY = ("agy",)
+KIND_PROGRAMS = ("agy", "codex", "claude", "gemini")  # each kind's own program
 # Each kind's default binary, all blocked when chargehand.toml can't be read (AC9.1).
-DEFAULT_BINARIES = (AGY, ("codex",), ("claude",), ("gemini",))
+DEFAULT_BINARIES = tuple((kind,) for kind in KIND_PROGRAMS)
 CONFIG_TABLE = re.compile(r"\s*\[\s*([A-Za-z0-9_.-]+)\s*\]")
 CONFIG_KEY = re.compile(r"\s*(binary|kind)\s*=\s*[\"']([^\"']*)[\"']")
 
@@ -115,7 +116,7 @@ def find_config(event: dict) -> Path | None:
     return None
 
 
-def agent_binaries(text: str) -> list[str]:
+def agent_binaries(text: str) -> list[tuple[str, str]]:
     """Each agent's `binary` in chargehand.toml: [worker]'s, and each [agents.<name>]
     table's, or its kind when it names none. tomllib reads the file where Python has it
     (3.11 and later), and a line scan where it doesn't. Bad TOML raises ValueError."""
@@ -141,9 +142,9 @@ def agent_binaries(text: str) -> list[str]:
     found = []
     for name, table in tables.items():
         if isinstance(table, dict):
-            default = "agy" if name == "worker" else table.get("kind", "")
-            found.append(str(table.get("binary") or default))
-    return [binary for binary in found if binary]
+            kind = "agy" if name == "worker" else str(table.get("kind", ""))
+            found.append((str(table.get("binary") or kind), kind))
+    return [(binary, kind) for binary, kind in found if binary]
 
 
 def configured_binaries(event: dict) -> list[tuple[str, ...]]:
@@ -157,20 +158,25 @@ def configured_binaries(event: dict) -> list[tuple[str, ...]]:
     except (OSError, ValueError):
         return list(DEFAULT_BINARIES)
     found = [AGY]
-    for binary in binaries:
+    for binary, kind in binaries:
         try:
             words = shlex.split(binary)
         except ValueError:
             words = binary.split()
-        # The program is the words before the first flag: `gemini --sandbox=false` is gemini.
-        program = []
-        for word in words:
-            if word.startswith("-"):
-                break
-            program.append(word)
-        if program and tuple(program) not in found:
-            found.append(tuple(program))
+        entries = []
+        if words:  # its program, then its other words that aren't flags, like npx's package
+            entries.append((Path(words[0]).name, *(w for w in words[1:] if not w.startswith("-"))))
+        if kind in KIND_PROGRAMS:  # the kind's own program too, whatever its binary says
+            entries.append((kind,))
+        found += [entry for entry in entries if entry not in found]
     return found
+
+
+def runs_binary(head: str, rest: list[str], binary: tuple[str, ...]) -> bool:
+    """Whether a command of program `head` and words `rest` runs `binary`: the same program,
+    with the binary's other words somewhere after it, in their order."""
+    words = iter(rest)
+    return head == binary[0] and all(any(word == wanted for word in words) for wanted in binary[1:])
 
 
 def block(message: str) -> None:
@@ -202,7 +208,7 @@ def check(command: str, depth: int = 0, binaries: Sequence[tuple[str, ...]] = (A
         found_words = words(command)
     except ValueError:
         for binary in binaries:
-            if fallback(Path(binary[0]).name).search(command):
+            if fallback(binary[0]).search(command) and all(w in command for w in binary[1:]):
                 return " ".join(binary)
         return "push" if PUSH.search(" ".join(command.split())) else None
     simple: list[str] = []
@@ -235,9 +241,9 @@ def check_simple(
         return None
     head = Path(simple[i]).name
     rest = simple[i + 1 :]
-    for binary in binaries:  # its first word by name, the rest as they are
-        if head == Path(binary[0]).name and rest[: len(binary) - 1] == list(binary[1:]):
-            return " ".join([head, *binary[1:]])
+    for binary in binaries:
+        if runs_binary(head, rest, binary):
+            return " ".join(binary)
     if head == "git":
         return "push" if git_subcommand(rest) == "push" else None
     if head in COMMAND_STRING:

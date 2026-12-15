@@ -305,6 +305,7 @@ def agents_repo(tmp_path):
         ("my-agent --fast --prompt x", "my-agent"),
         ("my-agent --slow", "my-agent"),  # the program, whatever its flags
         ("agy -p hi", "agy"),
+        ("claude plugin validate .", "claude"),  # a claude agent's own program, as any kind's
         ("cat <<'EOF' | codex exec -\nit's\nEOF", "codex"),  # doesn't split into words
     ],
 )
@@ -318,7 +319,7 @@ def test_ac9_1_guard_blocks_every_configured_agent(agents_repo, command, shown):
 
 @pytest.mark.parametrize(
     "command",
-    ["npx prettier --check .", "claude plugin validate .", "codex-helper"],
+    ["npx prettier --check .", "codex-helper", "my-agents --fast"],
 )
 def test_ac9_1_guard_allows_what_no_agent_runs(agents_repo, command):
     assert guard({**bash(command), "cwd": str(agents_repo)}) == (0, "")
@@ -382,3 +383,39 @@ def test_ac9_1_guard_blocks_agents_behind_wrappers(kinds_repo, command, shown):
     message = f"start workers with `chargehand dispatch`, not by running {shown} directly."
     code, err = guard({**bash(command), "cwd": str(kinds_repo)})
     assert (code, err) == (2, f"Blocked by the Chargehand guard: {message}\n")
+
+
+@pytest.fixture
+def launcher_repo(tmp_path):
+    """A repository whose agents start through launchers: npx, python3 -m and uv run."""
+    repo = tmp_path / "launchers"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "chargehand.toml").write_text(
+        '[agents.codex]\nkind = "codex"\nbinary = "npx -y @openai/codex"\n\n'
+        '[agents.py]\nkind = "command"\nbinary = "python3 -m my_agent"\n'
+        'args = ["{prompt_file}"]\n\n'
+        '[agents.uv]\nkind = "command"\nbinary = "uv --quiet run my-agent"\n'
+        'args = ["{prompt_file}"]\n'
+    )
+    return repo
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        ("npx prettier --check .", None),
+        ("python3 -m pytest -q", None),
+        ("uv run chargehand status", None),
+        ("npx -y @openai/codex exec hi", "npx @openai/codex"),
+        ("codex exec hi", "codex"),  # the codex agent's own program
+        ("python3 -m my_agent --task x", "python3 my_agent"),
+        ("uv run my-agent", "uv run my-agent"),
+    ],
+)
+def test_ac9_1_guard_matches_launchers_by_their_words(launcher_repo, command, shown):
+    code, err = guard({**bash(command), "cwd": str(launcher_repo)})
+    if shown is None:
+        assert (code, err) == (0, "")
+    else:
+        message = f"start workers with `chargehand dispatch`, not by running {shown} directly."
+        assert (code, err) == (2, f"Blocked by the Chargehand guard: {message}\n")
