@@ -93,8 +93,8 @@ def dispatch(
         _refuse_unless_ready(view.statuses[ticket.id], config.limits.max_attempts)
         agent = _run_agent(config, ticket, agent_name)
         _refuse_agent(config, agent, choice, view.runs)
-        if (ends := cooldown.until(repo)) is not None:
-            raise RefusedError(f"a quota cooldown runs until {ends}")
+        if (ends := cooldown.until(repo, agent=agent.name)) is not None:
+            raise RefusedError(f"a quota cooldown for {agent.name} runs until {ends}")
         prefix = config.integration.branch_prefix
         integration = f"{prefix}/integration/{ticket.feature}"
         integration_ref = f"refs/heads/{integration}"

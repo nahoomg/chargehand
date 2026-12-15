@@ -201,7 +201,7 @@ def make_codex_scoped(toy, tmp_path, capsys):
 
 def make_cooldown(toy, tmp_path, capsys):
     ends = cooldown.start(Repo.discover(toy), "Resets in 1h0m0s")
-    return ["calc/01"], f"a quota cooldown runs until {ends}"
+    return ["calc/01"], f"a quota cooldown for agy runs until {ends}"
 
 
 def make_checked_out(toy, tmp_path, capsys):

@@ -4,7 +4,7 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from support import copy_toyrepo, run_cli, start_run, wait_for
+from support import copy_toyrepo, fake_agent, run_cli, set_config, start_run, wait_for
 
 from chargehand import cooldown, state
 from chargehand.errors import StateError
@@ -31,11 +31,12 @@ def test_ac6_1_quota_cooldown(repo):
     # 5, 10, 20, 40, then 60 minutes on each further quota outcome.
     for step, minutes in enumerate([5, 10, 20, 40, 60, 60, 60]):
         assert cooldown.start(repo, "error: RESOURCE_EXHAUSTED", now=NOW) == at(minutes)
-        assert json.loads(repo.cooldown_file.read_text()) == {"until": at(minutes), "step": step}
+        record = json.loads(repo.cooldown_file.read_text())["agy"]
+        assert record == {"until": at(minutes), "step": step}
     # agy's reset time wins, and the step still counts on.
     text = "Individual quota reached. Resets in 166h54m51s."
     assert cooldown.start(repo, text, now=NOW) == at(hours=166, minutes=54, seconds=51)
-    assert json.loads(repo.cooldown_file.read_text())["step"] == 7
+    assert json.loads(repo.cooldown_file.read_text())["agy"]["step"] == 7
     # A cooldown runs only while its end is in the future, and the record stays after it.
     assert cooldown.until(repo, now=NOW) == at(hours=166, minutes=54, seconds=51)
     assert cooldown.until(repo, now=NOW + timedelta(hours=167)) is None
@@ -76,7 +77,7 @@ def test_ac6_1_a_quota_outcome_starts_the_cooldown_and_review_clears_it(toy, cap
     quota = start_run(capsys, toy, "calc/03", scenario="quota")
     run = wait_for(toy, quota, "failed")
     assert run.reason == "quota"
-    record = json.loads(Repo.discover(toy).cooldown_file.read_text())
+    record = json.loads(Repo.discover(toy).cooldown_file.read_text())["agy"]
     ends = datetime.strptime(record["until"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
     assert record["step"] == 0
     # The fake reports `Resets in 1h0m0s`.
@@ -99,11 +100,45 @@ def test_ac2_2_refuses_during_cooldown(toy, capsys):
     assert run_cli(capsys, "--repo", toy, "dispatch", "calc/01") == (
         4,
         "",
-        f"chargehand: a quota cooldown runs until {ends}\n",
+        f"chargehand: a quota cooldown for agy runs until {ends}\n",
     )
     assert not repo.runs_dir.exists()
     # Once it has passed, dispatch works again; the record stays for the next quota outcome.
     state.write_json(repo.cooldown_file, {"until": "2020-01-01T00:00:00Z", "step": 0})
     run_id = start_run(capsys, toy, "calc/01", scenario="quota")
     wait_for(toy, run_id, "failed")
-    assert json.loads(repo.cooldown_file.read_text())["step"] == 1
+    assert json.loads(repo.cooldown_file.read_text())["agy"]["step"] == 1
+
+
+def test_ac6_1_each_agent_has_its_own_cooldown(repo):
+    assert cooldown.start(repo, "429", now=NOW, agent="codex") == at(5)
+    assert cooldown.until(repo, now=NOW, agent="codex") == at(5)
+    assert cooldown.until(repo, now=NOW) is None  # agy's, the default
+    assert cooldown.start(repo, "429", now=NOW, agent="codex") == at(10)
+    assert cooldown.start(repo, "429", now=NOW) == at(5)
+    cooldown.clear(repo, agent="codex")
+    assert cooldown.until(repo, now=NOW, agent="codex") is None
+    assert cooldown.until(repo, now=NOW) == at(5)
+    cooldown.clear(repo)
+    assert not repo.cooldown_file.exists()
+
+
+def test_ac6_1_an_old_cooldown_file_is_agys(repo):
+    repo.state_root.mkdir(parents=True)
+    state.write_json(repo.cooldown_file, {"until": at(30), "step": 2})
+    assert cooldown.until(repo, now=NOW) == at(30)
+    assert cooldown.until(repo, now=NOW, agent="codex") is None
+    assert cooldown.start(repo, "429", now=NOW) == at(40)  # step 3
+
+
+def test_ac6_1_dispatch_refuses_only_the_agent_in_cooldown(toy, capsys, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a key")
+    set_config(toy, agents={"claude": fake_agent("claude")["claude"]})
+    ends = cooldown.start(Repo.discover(toy), "429", agent="claude")
+    assert run_cli(capsys, "--repo", toy, "dispatch", "calc/01", "--agent", "claude") == (
+        4,
+        "",
+        f"chargehand: a quota cooldown for claude runs until {ends}\n",
+    )
+    run_id = start_run(capsys, toy, "calc/01")  # agy isn't in a cooldown
+    wait_for(toy, run_id, "review")

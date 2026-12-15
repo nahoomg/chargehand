@@ -288,8 +288,9 @@ class Supervisor:
         )
         if outcome.reason == "quota":  # before the run ends, so its end shows the cooldown
             error = str(result.get("error") or "") if result is not None else ""
-            ends = cooldown.start(self.repo, f"{error}\n{stderr}", lock_timeout=LOCK_TIMEOUT)
-            log(f"quota: dispatch waits until {ends}")
+            text = f"{error}\n{stderr}"
+            ends = cooldown.start(self.repo, text, lock_timeout=LOCK_TIMEOUT, agent=agent.name)
+            log(f"quota: dispatch waits for {agent.name} until {ends}")
         if outcome.reason is None and self.canceled():
             outcome = classify.Outcome("canceled", "canceled after the worker finished")
         if outcome.reason == "canceled":
@@ -328,7 +329,9 @@ class Supervisor:
             ]
             self.end("failed", reason="gate_failed", detail=detail, evidence=evidence, gates="fail")
         else:
-            cooldown.clear(self.repo, lock_timeout=LOCK_TIMEOUT)  # a run got through (AC6.1)
+            # A run of its agent got through (AC6.1).
+            agent = current.agent or config.WORKER_AGENT
+            cooldown.clear(self.repo, lock_timeout=LOCK_TIMEOUT, agent=agent)
             self.move("review", gates="pass")
 
     def started(self, pgid: int) -> None:
