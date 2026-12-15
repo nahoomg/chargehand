@@ -24,6 +24,7 @@ PRINT_TIMEOUT_MARGIN = 120  # seconds that agy's own timeout stays under the har
 PRINT_TIMEOUT_MIN = 60
 EVENTS_MAX = 1 << 24  # bytes of events.ndjson read when looking for agy's `json` envelope
 RESULT_FILE_MAX = 1 << 20  # bytes of a command agent's result file (SPEC §6.4.1)
+BRACE_SPANS = 64  # brace spans json_object tries, the last ones, so its time stays linear
 # Kinds whose own sandbox or approval rules keep a headless worker from committing (AC10.6).
 BWRAP_ONLY = frozenset({"codex", "gemini"})
 # The fixed variables each kind's worker gets on top of base_env (SPEC §6.4, §6.4.1).
@@ -453,19 +454,54 @@ def read_result_file(path: Path) -> dict | None:
 
 
 def json_object(text: str | None) -> dict | None:
-    """The last top-level JSON object in `text`, bare or in a ```json fence, or None."""
-    decoder = json.JSONDecoder()
-    found, i = None, 0
-    while text and (i := text.find("{", i)) != -1:
+    """The last JSON object in `text`, the end of a worker's answer, or None.
+
+    It tries the last fenced block first, as the brief asks gemini for, then the whole
+    text, as codex's answer is, then each top-level brace span, last first. A worker writes
+    the text, so each part is parsed once and the time stays linear in it.
+    """
+    if not text:
+        return None
+    text = text[-RESULT_FILE_MAX:]
+    fences = [match.start() for match in re.finditer("```", text)]
+    candidates = []
+    for start, end in zip(fences[0::2], fences[1::2], strict=False):
+        body = text[start + 3 : end]
+        candidates.append(body[body.find("\n") + 1 :])  # without the info string, ```json
+    candidates.reverse()
+    candidates.append(text)
+    candidates += [text[start:end] for start, end in _brace_spans(text)[:BRACE_SPANS]]
+    for candidate in candidates:
         try:
-            value, end = decoder.raw_decode(text, i)
-        except (ValueError, RecursionError):
-            i += 1
+            value = classify.loads(candidate)
+        except ValueError:
             continue
-        if isinstance(value, dict) and not classify.too_deep(value):
-            found = value
-        i = end
-    return found
+        if isinstance(value, dict):
+            return value
+    return None
+
+
+def _brace_spans(text: str) -> list[tuple[int, int]]:
+    """Each closed {...} in `text`, in one pass: the one that ends last first, and of those
+    ending together the outermost. Quotes count only inside a brace, so an apostrophe in
+    the prose around the answer does no harm, and an unclosed brace in it is skipped.
+    """
+    spans, opened, in_string, escaped = [], [], False, False
+    for index, char in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif opened and char == '"':
+            in_string = True
+        elif char == "{":
+            opened.append(index)
+        elif char == "}" and opened:
+            spans.append((opened.pop(), index + 1))
+    return sorted(spans, key=lambda span: (-span[1], span[0]))
 
 
 def _result(ok: bool, error: str, output: object, usage: dict, response: str) -> dict:

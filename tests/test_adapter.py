@@ -5,6 +5,7 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -542,3 +543,15 @@ def test_ac10_7_a_command_agent_in_bwrap(run_dir):
     assert (run_dir / "out" / "result.json").read_text() == "{}\n"  # out/ is writable
     assert (run_dir / "brief.md").read_text() == BRIEF  # the brief is read-only
     assert not (run_dir / "stray").exists()  # nothing else of the run directory is
+
+
+def test_json_object_takes_linear_time_on_a_workers_text():
+    # A worker writes this text, and it's read after the worker exits, past the watchdog.
+    start = time.monotonic()
+    assert adapter.json_object('{"a":' * 200_000) is None
+    assert adapter.json_object("``` " * 100_000) is None
+    assert time.monotonic() - start < 5
+    assert adapter.json_object('He said "hi.\n```json\n{"status": "done"}\n```\n') == {
+        "status": "done"
+    }
+    assert adapter.json_object('use { then {"b": 1}') == {"b": 1}
