@@ -289,12 +289,15 @@ def command_start(head: str, rest: list[str]) -> tuple[int, str | None]:
         if word.startswith("--"):
             if name in takes_value and not has_value:
                 value, i = (rest[i] if i < len(rest) else ""), i + 1
-        elif word[:2] in takes_value:  # a short option, its value attached or the next word
-            name = word[:2]
-            if len(word) > 2:
-                value = word[2:]
-            else:
-                value, i = (rest[i] if i < len(rest) else ""), i + 1
+        else:  # short options, alone or clustered like -iu USER: the first that takes a value
+            for j in range(1, len(word)):
+                if "-" + word[j] in takes_value:  # its value is the rest of the word, or the next
+                    name = "-" + word[j]
+                    if j + 1 < len(word):
+                        value = word[j + 1 :]
+                    else:
+                        value, i = (rest[i] if i < len(rest) else ""), i + 1
+                    break
         if head == "env" and name in ("-S", "--split-string"):
             split = value
     if head in ("env", "sudo"):

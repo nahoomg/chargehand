@@ -377,6 +377,11 @@ def test_ac9_1_guard_allows_chargehand_and_tools_behind_wrappers(kinds_repo, com
         ("flock -n /tmp/lock codex exec hi", "codex"),
         ("taskset -c 0-3 nice -n 5 claude -p hi", "claude"),
         ("stdbuf -oL xargs -I{} gemini -p {}", "gemini"),
+        ("sudo -iu bob codex exec hi", "codex"),  # clustered options, the last taking a value
+        ("sudo -Eu bob codex exec hi", "codex"),
+        ("env -iu FOO codex exec hi", "codex"),
+        ("timeout -vk 5 10 codex exec hi", "codex"),
+        ("env -iS 'codex exec hi'", "codex"),
     ],
 )
 def test_ac9_1_guard_blocks_agents_behind_wrappers(kinds_repo, command, shown):
