@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """PreToolUse guard for Chargehand lead sessions (AC9.1).
 
-Blocks `git push`, running `agy` directly (also behind `env`, `nohup`, `command`, `exec`
-and the like, or inside `sh -c`), `--dangerously-skip-permissions`, and edits to
-chargehand.toml. Exit 2 blocks the tool call and shows the message to Claude; exit 0
-allows it. It fails closed: input that isn't a JSON object with the expected fields
-blocks the call, and so does any error in the guard itself, since Claude Code treats a
-crash's exit 1 as allow. hooks.json's `"onFailure": "block"` (Claude Code 2.1.295 or
-later) covers a guard that can't start or times out. Set CHARGEHAND_ALLOW_CONFIG_EDIT=1
-when starting Claude Code to let the session edit chargehand.toml.
+Blocks `git push`, running `agy` or any agent binary that the repo's chargehand.toml
+configures directly (also behind `env`, `nohup`, `command`, `exec` and the like, or inside
+`sh -c`), `--dangerously-skip-permissions`, and edits to chargehand.toml. Exit 2 blocks
+the tool call and shows the message to Claude; exit 0 allows it. It fails closed: input
+that isn't a JSON object with the expected fields blocks the call, and so does any error
+in the guard itself, since Claude Code treats a crash's exit 1 as allow. hooks.json's
+`"onFailure": "block"` (Claude Code 2.1.295 or later) covers a guard that can't start or
+times out. Set CHARGEHAND_ALLOW_CONFIG_EDIT=1 when starting Claude Code to let the
+session edit chargehand.toml.
 
 It guards against mistakes, not against someone set on getting around it: a command
 built at run time, such as `$(echo agy)`, gets through. It runs under whatever `python3` is
@@ -22,6 +23,7 @@ import os
 import re
 import shlex
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 PUSH = re.compile(r"\bgit(\s+(-C\s+\S+|-c\s+\S+|--[\w-]+(=\S+)?))*\s+push\b")
@@ -51,12 +53,87 @@ GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--c
 SUBSTITUTION_START = re.compile(r"[$<>]\(")
 BACKQUOTED = re.compile(r"`([^`]*)`")
 MAX_DEPTH = 5  # nesting levels before the guard gives up and blocks
-# The fallback when the command doesn't split into words, as with a heredoc's apostrophe.
-AGY = re.compile(
-    r"(^|[;&|(`\n]|\$\()\s*"
-    rf"(({'|'.join(sorted(WRAPPERS | SHELLS))})\b[^;&|\n]*\s)?"
-    r"['\"]?(\S*/)?agy['\"]?(\s|$)"
-)
+AGY = ("agy",)
+# Each kind's default binary, all blocked when chargehand.toml can't be read (AC9.1).
+DEFAULT_BINARIES = (AGY, ("codex",), ("claude",), ("gemini",))
+CONFIG_TABLE = re.compile(r"\s*\[\s*([A-Za-z0-9_.-]+)\s*\]")
+CONFIG_KEY = re.compile(r"\s*(binary|kind)\s*=\s*[\"']([^\"']*)[\"']")
+
+
+def fallback(name: str) -> re.Pattern[str]:
+    """`name` run as a command, for when the command doesn't split into words, as with a
+    heredoc's apostrophe."""
+    return re.compile(
+        r"(^|[;&|(`\n]|\$\()\s*"
+        rf"(({'|'.join(sorted(WRAPPERS | SHELLS))})\b[^;&|\n]*\s)?"
+        rf"['\"]?(\S*/)?{re.escape(name)}['\"]?(\s|$)"
+    )
+
+
+def find_config(event: dict) -> Path | None:
+    """The repo's chargehand.toml, from the hook's cwd or CLAUDE_PROJECT_DIR upwards to the
+    repository's top."""
+    for start in (event.get("cwd"), os.environ.get("CLAUDE_PROJECT_DIR")):
+        if not isinstance(start, str) or not start:
+            continue
+        for folder in (Path(start), *Path(start).parents):
+            if (folder / "chargehand.toml").is_file():
+                return folder / "chargehand.toml"
+            if (folder / ".git").exists():
+                break
+    return None
+
+
+def agent_binaries(text: str) -> list[str]:
+    """Each agent's `binary` in chargehand.toml: [worker]'s, and each [agents.<name>]
+    table's, or its kind when it names none. tomllib reads the file where Python has it
+    (3.11 and later), and a line scan where it doesn't. Bad TOML raises ValueError."""
+    try:
+        import tomllib  # absent before Python 3.11
+    except ImportError:
+        tables: dict[str, dict[str, str]] = {}
+        current = None
+        for line in text.splitlines():
+            if match := CONFIG_TABLE.match(line):
+                worker_or_agent = match[1] == "worker" or match[1].startswith("agents.")
+                current = match[1] if worker_or_agent else None
+                tables.setdefault(current or "", {})
+            elif current and (match := CONFIG_KEY.match(line)):
+                tables[current][match[1]] = match[2]
+        tables.pop("", None)
+    else:
+        data = tomllib.loads(text)
+        agents = data.get("agents") if isinstance(data.get("agents"), dict) else {}
+        tables = {f"agents.{name}": table for name, table in agents.items()}
+        if isinstance(data.get("worker"), dict):
+            tables["worker"] = data["worker"]
+    found = []
+    for name, table in tables.items():
+        if isinstance(table, dict):
+            default = "agy" if name == "worker" else table.get("kind", "")
+            found.append(str(table.get("binary") or default))
+    return [binary for binary in found if binary]
+
+
+def configured_binaries(event: dict) -> list[tuple[str, ...]]:
+    """agy, and the words of each agent binary the repo's chargehand.toml configures. A file
+    that can't be read blocks every kind's default binary."""
+    path = find_config(event)
+    if path is None:
+        return [AGY]
+    try:
+        binaries = agent_binaries(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return list(DEFAULT_BINARIES)
+    found = [AGY]
+    for binary in binaries:
+        try:
+            words = tuple(shlex.split(binary))
+        except ValueError:
+            words = tuple(binary.split())
+        if words and words not in found:
+            found.append(words)
+    return found
 
 
 def block(message: str) -> None:
@@ -76,23 +153,25 @@ def words(command: str) -> list[str]:
     return list(lexer)
 
 
-def check(command: str, depth: int = 0) -> str | None:
-    """What `command` would run that the lead mustn't: "agy", "push", or None."""
+def check(command: str, depth: int = 0, binaries: Sequence[tuple[str, ...]] = (AGY,)) -> str | None:
+    """What `command` would run that the lead mustn't: "push", the agent binary it runs
+    (of `binaries`, each a list of words), or None."""
     if depth > MAX_DEPTH:
         return "agy"
     for inner in substitutions(command):
-        if found := check(inner, depth + 1):
+        if found := check(inner, depth + 1, binaries):
             return found
     try:
         found_words = words(command)
     except ValueError:
-        if AGY.search(command):
-            return "agy"
+        for binary in binaries:
+            if fallback(Path(binary[0]).name).search(command):
+                return " ".join(binary)
         return "push" if PUSH.search(" ".join(command.split())) else None
     simple: list[str] = []
     for word in [*found_words, ";"]:
         if word and set(word) <= set(";&|()"):
-            if found := check_simple(simple, depth):
+            if found := check_simple(simple, depth, binaries):
                 return found
             simple = []
         else:
@@ -100,7 +179,9 @@ def check(command: str, depth: int = 0) -> str | None:
     return None
 
 
-def check_simple(simple: list[str], depth: int) -> str | None:
+def check_simple(
+    simple: list[str], depth: int, binaries: Sequence[tuple[str, ...]] = (AGY,)
+) -> str | None:
     """What the simple command `simple` runs, itself or through a wrapper or a shell."""
     i = 0
     while i < len(simple):
@@ -117,8 +198,9 @@ def check_simple(simple: list[str], depth: int) -> str | None:
         return None
     head = Path(simple[i]).name
     rest = simple[i + 1 :]
-    if head == "agy":
-        return "agy"
+    for binary in binaries:  # its first word by name, the rest as they are
+        if head == Path(binary[0]).name and rest[: len(binary) - 1] == list(binary[1:]):
+            return " ".join(binary)
     if head == "git":
         return "push" if git_subcommand(rest) == "push" else None
     if head in COMMAND_STRING:
@@ -129,22 +211,22 @@ def check_simple(simple: list[str], depth: int) -> str | None:
                 given = rest[j + 1]
             else:
                 continue
-            if found := check(given, depth + 1):
+            if found := check(given, depth + 1, binaries):
                 return found
         if head not in WRAPPERS:  # flock also runs the words after its lock file
             return None
     if head == "find":
         for j, word in enumerate(rest):
-            if word in FIND_EXEC and (found := check_simple(rest[j + 1 :], depth)):
+            if word in FIND_EXEC and (found := check_simple(rest[j + 1 :], depth, binaries)):
                 return found
         return None
     if head == "eval":
-        return check(" ".join(rest), depth + 1)
+        return check(" ".join(rest), depth + 1, binaries)
     if head == "command" and rest[:1] in (["-v"], ["-V"]):
         return None  # a lookup, not a run
     if head in WRAPPERS:  # whatever follows may be the command: check each place it could start
         for j in range(len(rest)):
-            if found := check_simple(rest[j:], depth):
+            if found := check_simple(rest[j:], depth, binaries):
                 return found
     return None
 
@@ -191,13 +273,13 @@ def main() -> None:
         if not isinstance(command, str):
             block("the Bash call has no command.")
         flat = " ".join(command.split())
-        found = check(command)
+        found = check(command, binaries=configured_binaries(event))
         if found == "push" or PUSH.search(flat):
             block("the lead never pushes. Leave pushing to the human.")
         if SKIP.search(flat):
             block("--dangerously-skip-permissions is only for workers inside the sandbox.")
-        if found == "agy":
-            block("start workers with `chargehand dispatch`, not by running agy directly.")
+        if found is not None:
+            block(f"start workers with `chargehand dispatch`, not by running {found} directly.")
         if not allow_config and CONFIG.search(flat) and WRITES.search(flat):
             block("only the human edits chargehand.toml.")
     elif tool in EDIT_TOOLS:
