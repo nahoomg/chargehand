@@ -522,3 +522,23 @@ def test_ac10_4_codex_gets_a_strict_schema(run_dir, unwrapped):
     output = reader.result(run_dir)["structured_output"]
     assert "blocked_reason" not in output
     assert classify.validate(output, brief.SCHEMA) == []
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac10_7_a_command_agent_in_bwrap(run_dir):
+    (run_dir / "ws").mkdir()
+    argv = adapter.build(kind_settings("command"), "calc-01-a1", run_dir, "bwrap").argv
+    prefix = list(argv[: argv.index("--") + 1])
+    brief_md = shlex.quote(str(run_dir / "brief.md"))
+    result = shlex.quote(str(run_dir / "out" / "result.json"))
+    stray = shlex.quote(str(run_dir / "stray"))
+    script = (
+        f'grep -q "Ticket calc/01" {brief_md} && ! (echo x >> {brief_md}) 2>/dev/null '
+        f'&& echo "{{}}" > {result} && (touch {stray} 2>/dev/null; true)'
+    )
+    done = subprocess.run([*prefix, "sh", "-c", script], capture_output=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert (run_dir / "out" / "result.json").read_text() == "{}\n"  # out/ is writable
+    assert (run_dir / "brief.md").read_text() == BRIEF  # the brief is read-only
+    assert not (run_dir / "stray").exists()  # nothing else of the run directory is

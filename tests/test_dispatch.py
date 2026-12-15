@@ -440,3 +440,14 @@ def test_ac10_5_dispatch_refuses_a_missing_key(toy, capsys, monkeypatch):
         "",
         "chargehand: claude signs in with an API key, but ANTHROPIC_API_KEY isn't set\n",
     )
+
+
+@pytest.mark.parametrize("kind", ["codex", "gemini"])
+def test_ac10_6_codex_and_gemini_need_bwrap(toy, capsys, kind):
+    set_config(toy, agents=fake_agent(kind))
+    assert run_cli(capsys, "--repo", toy, "dispatch", "calc/01") == (
+        4,
+        "",
+        f"chargehand: {kind} is a {kind} agent, which needs bwrap mode, but the mode is "
+        '"scoped" ([sandbox] mode = "scoped")\n'.replace('"scoped" (', "scoped ("),
+    )
