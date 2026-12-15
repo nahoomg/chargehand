@@ -102,7 +102,7 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC10.4** Every kind runs in the run clone, with the sandbox, the watchdog and the gates.
   - Its adapter turns the CLI's output into one result (§6.4.1), so §6.3's rules, with the agent's own patterns, classify every kind.
   - Each kind has a fake (§9.2), with its output, quota and auth shapes.
-- **AC10.5** A `claude` agent needs `auth = "api_key"`; anything else is a config error. It runs with `--bare`, so no subscription sign-in can be used. `dispatch` refuses it (exit 4), and `doctor` reports an error, when its key's variable isn't set.
+- **AC10.5** A `claude` agent needs `auth = "api_key"`; anything else is a config error. It runs with `--bare`, so no subscription sign-in can be used. `dispatch` refuses it (exit 4), and `doctor` reports an error, when its key's variable isn't set. Any agent in `api_key` mode is refused the same way.
 - **AC10.6** `codex` and `gemini` agents need bwrap mode: inside their own sandboxes or approval modes, a headless worker can't commit (docs/SPIKE.md, Phase 6). `dispatch` refuses them in scoped mode (exit 4), and `doctor` reports an error.
 - **AC10.7** A `command` agent runs its `args` with `{prompt_file}`, `{result_file}` and `{schema_file}` filled in. Its result is the JSON object it writes to `{result_file}`.
 
@@ -491,7 +491,7 @@ The supervisor is the same package, started as `python -m chargehand _supervise 
 4. Cycles: depth-first search with colours. Report each cycle once, as its ticket ids in order. A ticket that can reach itself through its blockers but sits on none of the cycles the search found gets one more report, the shortest cycle through it, so every ticket in a cycle appears in a reported one.
 5. Derived states as in §4.4. The frontier is the `ready` tickets, sorted by feature, then number.
 6. The `/to-tickets` local template (mattpocock/skills, checked 2026-12-05) writes the label form and `# <NN>: <title>` headings; its issue template uses the heading form. Phase 1 captures one real `/to-tickets` output into `tests/fixtures/tickets/real/`. If it differs from steps 1–3, update this section and say so in PROGRESS.
-7. Agent: the first line outside code fences and front matter that starts with the label `Agent:` names the ticket's agent. The label may be in any case, bold or a list item, like `Blocked by:`. The name is the first word after it, matching `[a-z][a-z0-9-]*`. `dispatch` checks it against the configured agents (AC10.2).
+7. Agent: the first line outside code fences and front matter that holds the label `Agent:` and one name names the ticket's agent. The label may be in any case, bold or a list item, like `Blocked by:`, and the name may be in backquotes. The name matches `[a-z][a-z0-9-]*`, compared in lower case. A line with more words after the label is prose, not a label. `dispatch` checks the name against the configured agents (AC10.2).
 
 ### 6.2 Git environment and run clones
 

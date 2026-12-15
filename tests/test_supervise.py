@@ -643,10 +643,11 @@ def test_ac4_6_a_failed_gate_ends_the_run(toy, capsys):
         "command",
     ],
 )
-def test_ac10_4_every_kind_runs_to_review(tmp_path, capsys, kind):
+def test_ac10_4_every_kind_runs_to_review(tmp_path, capsys, monkeypatch, kind):
     mode = "bwrap" if kind in adapter.BWRAP_ONLY else "scoped"
     if mode == "bwrap" and not bwrap_works():
         pytest.skip(NO_BWRAP)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a key")  # claude signs in with a key only
     toy = copy_toyrepo(tmp_path / "toy", sandbox={"mode": mode}, agents=fake_agent(kind))
     run_id = start_run(capsys, toy, "calc/01")
     run = wait_for(toy, run_id, "review")

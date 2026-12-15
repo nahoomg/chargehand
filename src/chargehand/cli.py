@@ -104,6 +104,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("ticket", help="feature/NN, or NN with --feature")
     sub.add_argument("--feature", metavar="F")
     sub.add_argument("--note-file", type=Path, metavar="P", help="a note for the worker's brief")
+    sub.add_argument(
+        "--agent", metavar="A", help="the agent to run it (default: the ticket's, or the default)"
+    )
     command("status", cmd_status, "list runs, free slots and the cooldown")
     sub = command("wait", cmd_wait, "block until watched runs leave the active states")
     sub.add_argument(
@@ -320,7 +323,7 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
     repo = _repo(args)
     cfg = config.load(repo.root)
     note = None if args.note_file is None else _read_text(args.note_file, "note")
-    run_id, warnings = runs.dispatch(repo, cfg, args.ticket, args.feature, note)
+    run_id, warnings = runs.dispatch(repo, cfg, args.ticket, args.feature, note, args.agent)
     _warn(warnings)
     print(run_id)
     return 0
@@ -355,7 +358,7 @@ def _board(
             for r in finished
         ],
         "active": list(active),
-        "slots_free": max(0, cfg.worker.max_parallel - len(active)),
+        "slots_free": runs.free_slots(cfg, state.load_runs(repo)[0]),
         "cooldown_until": cooldown.until(repo),
     }
 
@@ -376,10 +379,18 @@ def cmd_status(args: argparse.Namespace) -> int:
     now = datetime.now(UTC)
     if shown:
         rows = [
-            (r.run_id, r.ticket, r.state, r.reason or "-", r.gates or "-", _age(r.created_at, now))
+            (
+                r.run_id,
+                r.ticket,
+                runs.run_agent(r),
+                r.state,
+                r.reason or "-",
+                r.gates or "-",
+                _age(r.created_at, now),
+            )
             for r in shown
         ]
-        _print_table(("RUN", "TICKET", "STATE", "REASON", "GATES", "AGE"), rows)
+        _print_table(("RUN", "TICKET", "AGENT", "STATE", "REASON", "GATES", "AGE"), rows)
     print(f"slots_free: {slots_free}")
     print(f"cooldown_until: {cooldown_until or '-'}")
     return 0

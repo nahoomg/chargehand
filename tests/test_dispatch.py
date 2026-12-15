@@ -8,6 +8,7 @@ import pytest
 from support import (
     commit,
     copy_toyrepo,
+    fake_agent,
     git,
     install_hook,
     run_cli,
@@ -93,8 +94,8 @@ def test_ac2_1_dispatch_creates_run(toy, capsys, parked):
     code, out, _ = run_cli(capsys, "--repo", toy, "status")
     assert code == 0
     assert re.fullmatch(
-        r"RUN +TICKET +STATE +REASON +GATES +AGE\n"
-        r"calc-01-a1 +calc/01 +preparing +- +- +\d+s\n"
+        r"RUN +TICKET +AGENT +STATE +REASON +GATES +AGE\n"
+        r"calc-01-a1 +calc/01 +agy +preparing +- +- +\d+s\n"
         r"slots_free: 1\ncooldown_until: -\n",
         out,
     )
@@ -170,7 +171,32 @@ def make_slots_full(toy, tmp_path, capsys):
     )
     dispatch(capsys, toy, "calc/01")
     run_cli(capsys, "--repo", toy, "mark-done", "calc/01")
-    return ["calc/02"], "no free slot: max_parallel is 1 and these runs are active: calc-01-a1"
+    return ["calc/02"], (
+        "no free slot for agy: its max_parallel is 1 and these runs of it are active: calc-01-a1"
+    )
+
+
+def make_overall_cap_full(toy, tmp_path, capsys):
+    set_config(toy, agents={"max_parallel": 1})
+    dispatch(capsys, toy, "calc/01")
+    run_cli(capsys, "--repo", toy, "mark-done", "calc/01")
+    return ["calc/02"], (
+        "no free slot: [agents] max_parallel is 1 and these runs are active: calc-01-a1"
+    )
+
+
+def make_unknown_label(toy, tmp_path, capsys):
+    ticket = toy / TICKET_01
+    ticket.write_text(ticket.read_text() + "\n**Agent:** nosuch\n")
+    return ["calc/01"], "calc/01 names agent 'nosuch', which chargehand.toml doesn't have"
+
+
+def make_codex_scoped(toy, tmp_path, capsys):
+    set_config(toy, agents=fake_agent("codex"))
+    return ["calc/01"], (
+        "codex is a codex agent, which needs bwrap mode, but the mode is scoped "
+        '([sandbox] mode = "scoped")'
+    )
 
 
 def make_cooldown(toy, tmp_path, capsys):
@@ -195,6 +221,9 @@ REFUSALS = {
     "review": make_review,
     "exhausted": make_exhausted,
     "slots_full": make_slots_full,
+    "overall_cap_full": make_overall_cap_full,
+    "unknown_label": make_unknown_label,
+    "codex_scoped": make_codex_scoped,
     "cooldown": make_cooldown,
     "checked_out": make_checked_out,
 }
@@ -345,4 +374,69 @@ def test_ac2_3_user_checkout_untouched(tmp_path, capsys, checkout_snapshot):
     assert (
         gitx.rev_parse(toy, "refs/heads/crew/integration/calc")
         == git(toy, "rev-parse", "main").strip()
+    )
+
+
+def agents_toy(toy, monkeypatch, **agents):
+    """The toy with a claude agent and a command agent besides agy, claude's key set."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a key")
+    table = {
+        "claude": {**fake_agent("claude")["claude"]},
+        "mine": {**fake_agent("command")["command"]},
+    }
+    set_config(toy, agents={**table, **agents})
+
+
+def test_ac10_2_dispatch_picks_the_agent(toy, capsys, monkeypatch):
+    agents_toy(toy, monkeypatch)
+    ticket = toy / ".scratch/calc/issues/02-add-mul.md"
+    ticket.write_text(ticket.read_text() + "\n- Agent: `mine`\n")
+    repo = Repo.discover(toy)
+    assert dispatch(capsys, toy, "calc/01") == "calc-01-a1"  # no label: the default, agy
+    run_cli(capsys, "--repo", toy, "mark-done", "calc/01")
+    dispatch(capsys, toy, "calc/02")  # its label
+    dispatch(capsys, toy, "calc/03", "--agent", "claude")
+    assert [state.read_run(repo.run_dir(r)).agent for r in ("calc-01-a1", "calc-02-a1")] == [
+        "agy",
+        "mine",
+    ]
+    run = state.read_run(repo.run_dir("calc-03-a1"))
+    assert (run.agent, run.auth) == ("claude", "api_key")
+    assert (
+        "out/result.json as one JSON object"
+        in (repo.run_dir("calc-02-a1") / "brief.md").read_text()
+    )
+    code, out, err = run_cli(capsys, "--repo", toy, "dispatch", "calc/03", "--agent", "nosuch")
+    assert (code, out) == (2, "")
+    assert "no agent 'nosuch' in chargehand.toml; its agents: agy, claude, mine" in err
+
+
+def test_ac10_3_each_agent_has_its_own_slots(toy, capsys, monkeypatch):
+    set_config(toy, worker={"max_parallel": 1})
+    agents_toy(toy, monkeypatch, claude={**fake_agent("claude")["claude"], "max_parallel": 1})
+    dispatch(capsys, toy, "calc/01")
+    run_cli(capsys, "--repo", toy, "mark-done", "calc/01")
+
+    def slots():
+        _, out, _ = run_cli(capsys, "--repo", toy, "--json", "status")
+        return json.loads(out)["slots_free"]
+
+    assert slots() == 1 + 2  # claude's one and mine's two; agy's one is taken
+    code, _, err = run_cli(capsys, "--repo", toy, "dispatch", "calc/02")
+    assert (code, err) == (
+        4,
+        "chargehand: no free slot for agy: its max_parallel is 1 and these runs of it are "
+        "active: calc-01-a1\n",
+    )
+    dispatch(capsys, toy, "calc/02", "--agent", "claude")
+    assert slots() == 2  # only mine's two are left
+
+
+def test_ac10_5_dispatch_refuses_a_missing_key(toy, capsys, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    set_config(toy, agents=fake_agent("claude"))
+    assert run_cli(capsys, "--repo", toy, "dispatch", "calc/01") == (
+        4,
+        "",
+        "chargehand: claude signs in with an API key, but ANTHROPIC_API_KEY isn't set\n",
     )
