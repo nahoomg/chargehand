@@ -365,7 +365,12 @@ def _live_agent(cfg: Config, agent: Agent, mode: str, stop: proc.Stop) -> Check:
     name = f"live {agent.name}"
     with tempfile.TemporaryDirectory(prefix="chargehand-doctor-") as tmp:
         run_dir = Path(tmp)
-        brief.write(run_dir, LIVE_PROMPT)
+        prompt = LIVE_PROMPT
+        if agent.kind == "command":  # it answers in a file, so the prompt names it (AC10.7)
+            prompt += (
+                f', written to {adapter.result_file(run_dir)} as the JSON object {{"answer": "ok"}}'
+            )
+        brief.write(run_dir, prompt)
         ws = run_dir / paths.WS
         ws.mkdir()
         address = sandbox.session_bus() if mode == "bwrap" and adapter.wants_bus(agent) else None

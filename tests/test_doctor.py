@@ -287,3 +287,15 @@ def test_ac8_4_doctor_suggests_the_keyring_when_sign_in_fails(toy, capsys):
         "auth: Error: 401 Unauthorized: not logged in, run codex login",
     )
     assert "set keyring = true in [agents.codex]" in detail
+
+
+def test_ac8_4_doctor_tells_a_command_agent_where_to_answer(toy, capsys, tmp_path):
+    set_config(toy, agents=agents("command"))
+    log_dir = tmp_path / "log"
+    log_dir.mkdir()
+    with fake_env("ok", log_dir=log_dir):
+        _, checks, _ = doctor(capsys, toy, "--live")
+    assert checks["live command"] == ("ok", "command answered in scoped mode (0 tokens)")
+    records = [json.loads(path.read_text()) for path in log_dir.glob("*.json")]
+    (record,) = [r for r in records if r["kind"] == "command"]
+    assert record["brief"].endswith('out/result.json as the JSON object {"answer": "ok"}')

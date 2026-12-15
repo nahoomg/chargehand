@@ -156,7 +156,7 @@ def main(kind: str, argv: list[str]) -> int:
         return 2
     brief, via = read_brief(kind, args, argv)
     fake = Fake(kind, args, scenario, brief, via)
-    if brief.strip() == DOCTOR_PROMPT and scenario == "ok":
+    if brief.strip().startswith(DOCTOR_PROMPT) and scenario == "ok":
         fake.finish({**fake.result("SUCCESS"), "response": "ok\n"})
         return 0
     return fake.run()
