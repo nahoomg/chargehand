@@ -396,6 +396,18 @@ Each `feat` commit includes the tests for what it adds.
 
 ---
 
+## Out of order: live 2.5D view (done 2026-12-16)
+The human asked for it ahead of Phase 8 (ADR 0005, docs/UI-PLAN.md). It's on its own branch, stacked on Phase 6.
+- [x] SPEC F13 and its acceptance criteria.
+- [x] `view.py`: a read-only snapshot and redactor. `lead.py`: the lead's activity log.
+- [x] `ui.py` and `chargehand ui`: a 127.0.0.1 server with a token, Host and Origin checks, a CSP and an event stream.
+- [x] `ui_static/`: the isometric board, animations, side panel, text view and `/text`, with no build step.
+- [x] `scripts/ui_demo.py` and `tests/test_ui.py`.
+
+Phase 8's `status --watch` should reuse `view.snapshot`.
+
+---
+
 ## Phase 8 (after 13 Jan): autopilot and live status
 **Rethink before starting:** see Phase 7.
 
