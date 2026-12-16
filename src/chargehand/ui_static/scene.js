@@ -119,14 +119,18 @@ export function drawBot(parent, { color, kind = "other", mood = "neutral", look 
   el("ellipse", { cx: 0, cy: 0, rx: 13, ry: 5, class: "shadow" }, bot);
   const limb = shade(color, -0.38);
   if (!seated) {
+    // Thigh, knee and shin, so a step lifts the foot instead of swinging a stick.
     for (const side of [-1, 1]) {
-      const hip = el("g", { transform: `translate(${side * 4.6},-9)` }, bot);
-      const swing = el("g", { class: `leg ${side < 0 ? "l" : "r"}` }, hip);
-      el("rect", { x: -2.3, y: 0, width: 4.6, height: 8.6, rx: 2.3, fill: limb }, swing);
-      el("ellipse", { cx: side * 0.8, cy: 8.4, rx: 3.2, ry: 1.9, fill: "#2a2b2e" }, swing);
+      const hip = el("g", { transform: `translate(${side * 4.4},-10)` }, bot);
+      const leg = el("g", { class: `leg ${side < 0 ? "l" : "r"}` }, hip);
+      el("rect", { x: -2.4, y: -1, width: 4.8, height: 6.2, rx: 2.4, fill: limb }, leg);
+      const knee = el("g", { transform: "translate(0,4.6)" }, leg);
+      const shin = el("g", { class: "shin" }, knee);
+      el("rect", { x: -2.2, y: -0.6, width: 4.4, height: 5.8, rx: 2.2, fill: shade(limb, -0.08) }, shin);
+      el("ellipse", { cx: side * 0.9, cy: 5.3, rx: 3.3, ry: 1.9, fill: "#2a2b2e" }, shin);
     }
   }
-  const lift = el("g", { transform: seated ? null : "translate(0,-7)" }, bot);
+  const lift = el("g", { transform: seated ? "translate(0,1)" : "translate(0,-8)" }, bot);
   const upper = el("g", { class: "upper" }, lift);
   const body = el("g", { class: "breathe" }, upper);
   el("rect", { x: -12, y: -29, width: 24, height: 26, rx: 11, fill: color }, body);
@@ -143,25 +147,29 @@ export function drawBot(parent, { color, kind = "other", mood = "neutral", look 
       opacity: 0.92,
     });
   }
-  // Arms hang from the shoulders; CSS turns them for each pose.
+  // Arms bend at the elbow; CSS sets the shoulder and the elbow for each pose.
   const skin = palette.skin || "#fbf7f1";
   const arms = {};
   for (const side of [-1, 1]) {
-    const shoulder = el("g", { transform: `translate(${side * 11},-23)` }, upper);
-    const swing = el("g", { class: `arm ${side < 0 ? "l" : "r"}` }, shoulder);
-    el("path", { d: "M 0 0 L 0 12", stroke: limb, "stroke-width": 4.6, "stroke-linecap": "round", fill: "none" }, swing);
-    el("circle", { cx: 0, cy: 13, r: 2.7, fill: skin, stroke: "rgba(0,0,0,0.15)", "stroke-width": 0.6 }, swing);
-    arms[side < 0 ? "l" : "r"] = swing;
+    const shoulder = el("g", { transform: `translate(${side * 10.6},-23)` }, upper);
+    const arm = el("g", { class: `arm ${side < 0 ? "l" : "r"}` }, shoulder);
+    el("path", { d: "M 0 0 L 0 7.4", stroke: limb, "stroke-width": 4.4, "stroke-linecap": "round", fill: "none" }, arm);
+    const elbow = el("g", { transform: "translate(0,7.4)" }, arm);
+    const fore = el("g", { class: "fore" }, elbow);
+    el("path", { d: "M 0 0 L 0 7", stroke: shade(limb, 0.06), "stroke-width": 4, "stroke-linecap": "round", fill: "none" }, fore);
+    el("circle", { cx: 0, cy: 8, r: 2.6, fill: skin, stroke: "rgba(0,0,0,0.15)", "stroke-width": 0.6 }, fore);
+    arms[side < 0 ? "l" : "r"] = fore;
   }
   if (pose === "sip") {
-    const mug = el("g", { transform: "translate(0,13)" }, arms.r);
+    const mug = el("g", { transform: "translate(0,8)" }, arms.r);
     el("rect", { x: -3.2, y: -5, width: 6.4, height: 7, rx: 1.4, fill: "#ffffff", stroke: "#9aa0a6", "stroke-width": 0.7 }, mug);
     el("path", { d: "M 3.2 -3.4 q 2.8 0.8 0 3.6", fill: "none", stroke: "#9aa0a6", "stroke-width": 0.8 }, mug);
   }
   if (pose === "read" || pose === "carry") {
-    const paper = el("g", { class: "paper" }, upper);
-    el("rect", { x: -8, y: -21, width: 16, height: 12, rx: 1.6, fill: "#ffffff", stroke: "#9aa0a6", "stroke-width": 0.7 }, paper);
-    el("path", { d: "M -5 -17.5 h 10 M -5 -14.5 h 7", stroke: "#bdc1c6", "stroke-width": 1, "stroke-linecap": "round" }, paper);
+    const paper = el("g", { class: "paper" });
+    upper.insertBefore(paper, body.nextSibling); // behind the hands that hold it
+    el("rect", { x: -8.5, y: -22, width: 17, height: 12.5, rx: 1.6, fill: "#ffffff", stroke: "#9aa0a6", "stroke-width": 0.7 }, paper);
+    el("path", { d: "M -5.5 -18.5 h 11 M -5.5 -15.5 h 8 M -5.5 -12.5 h 9", stroke: "#bdc1c6", "stroke-width": 1, "stroke-linecap": "round" }, paper);
   }
   el("circle", { cx: 0, cy: -40, r: 12.5, fill: skin, stroke: "rgba(0,0,0,0.12)", "stroke-width": 0.8 }, upper);
   const blush = mood === "happy" || mood === "hopeful" ? 0.75 : 0.3;
@@ -238,6 +246,8 @@ export function drawBot(parent, { color, kind = "other", mood = "neutral", look 
       eyes(2.4);
       line("M -2.2 -34.8 Q 0 -33.6 2.2 -34.8", 1.4);
   }
+  // A cup raised to the mouth passes in front of the face.
+  if (pose === "sip") upper.appendChild(arms.r.parentNode.parentNode.parentNode);
   if (pose === "lounge") {
     // Recharging after a rate limit: a battery that fills, and a ring that circles it.
     const charge = el("g", { class: "charge" }, el("g", { transform: "translate(0,-70)" }, upper));
@@ -295,7 +305,8 @@ const LEAD_POSE = {
   rejecting: "sit",
   idle: "chill",
 };
-const WALK_SPEED = 1.7; // tiles a second: a calm stroll
+const WALK_SPEED = 1.6; // tiles a second: a brisk office walk that matches the steps
+const BREAK_STATES = new Set(["gating", "review", "integrated"]);
 const LEAD_MOOD = {
   planning: "thinking",
   dispatching: "focused",
@@ -422,6 +433,8 @@ export class Scene {
       tower: [width + 1.7, 4.7],
       floor,
       spine: -0.85, // the lane down the left side, between the lounge and the pods
+      // Lanes that run front to back: the spine, between the two pod columns, and right of them.
+      aisles: [-0.85, ...(bays.length > 1 ? [widths[0] + 0.8] : []), width + 0.75],
       topLane: 3.35, // the lane between the offices and the first row of pods
       door: [-0.85, fy + floor[3] - 0.35],
       plants: [
@@ -701,9 +714,10 @@ export class Scene {
     desk.onclick = () => this.onSelect({ type: "lead" });
     desk.onpointerenter = () => this.onHover({ type: "lead", lead });
     desk.onpointerleave = () => this.onHover(null);
+    // The chair's seat sits where the lead does.
     const chair = this.keyed("desk:chair", "chair", dx + 1.5, dy - 0.6);
-    const [cx, cy] = this.iso(dx + 1.5, dy - 0.15);
-    const cu = el("g", { transform: `translate(${cx},${cy}) scale(1.3)` }, chair);
+    const [cx, cy] = this.iso(dx + 1.5, dy - 0.15 + 0.57 * 1.25);
+    const cu = el("g", { transform: `translate(${cx},${cy}) scale(1.25)` }, chair);
     this.drawChair(cu);
     this.glass(this.layout.office, "office-glass", dx + 1.5, dy + 2.2);
 
@@ -825,14 +839,30 @@ export class Scene {
     }
     this.noteTray = this.iso(dx + 2.24, dy + 0.55, 0.9 + Math.min(4, waiting) * 0.04);
     const chair = this.keyed("you:chair", "chair", dx + 1.3, dy - 0.6);
-    const [cx, cy] = this.iso(dx + 1.3, dy - 0.15);
+    const [cx, cy] = this.iso(dx + 1.3, dy - 0.15 + 0.57 * 1.2);
     const cu = el("g", { transform: `translate(${cx},${cy}) scale(1.2)` }, chair);
     this.drawChair(cu);
     const seat = this.keyed("you:bot", "you-bot", dx + 1.3, dy - 0.4);
-    const holder = el("g", { transform: `translate(${cx},${cy})` }, seat);
+    const [sx, sy] = this.iso(dx + 1.3, dy - 0.15);
+    const holder = el("g", { transform: `translate(${sx},${sy})` }, seat);
     drawBot(holder, { color: "#1a73e8", kind: "other", letter: "You", mood: waiting ? "hopeful" : "calm", pose: "type", scale: 1.2 });
-    this.youSpot = [dx + 1.95, dy + 1.75]; // where the lead stands to pick a note up
+    this.youSpot = [ux + uw / 2, dy + 1.55]; // in front of the desk, inside the door
     this.glass(this.layout.you, "you-glass", dx + 1.3, dy + 2.2);
+  }
+
+  loungeGoal(i) {
+    const at = this.loungeSpot(i);
+    return this.spotGoal(at, "lounge", "sleep", { via: [[at[0] + 0.85, at[1]]] });
+  }
+
+  pathLength(actor) {
+    let n = 0;
+    let last = actor.pos;
+    for (const q of actor.route) {
+      n += Math.hypot(q[0] - last[0], q[1] - last[1]);
+      last = q;
+    }
+    return n;
   }
 
   loungeSpot(i) {
@@ -860,18 +890,36 @@ export class Scene {
     this.prism(unit, -0.19, -0.8, 0.38, 0.06, 0.42, frame, { local: true, z0: 0.33, top: shade(frame, 0.15) });
   }
 
+  // A workstation: the desk, a PC tower beside it, and a monitor at the desk's end turned
+  // towards the chair, so the screen faces the worker and the viewer sees both.
   drawDesk(unit, color) {
     const bench = palette.dark ? "#4a4f57" : "#e3e7ee";
-    const desk = el("g", { class: "bench" }, unit);
+    const desk = el("g", { class: `bench${color ? " on" : ""}` }, unit);
+    this.prism(desk, 0.66, -0.16, 0.2, 0.42, 0.5, palette.dark ? "#2d3035" : "#3c4043", { local: true, top: "#5f6368" });
+    const [ledx, ledy] = P(0.86, 0.18, 0.4);
+    el("circle", { cx: ledx, cy: ledy, r: 1.3, class: color ? "pc-led on" : "pc-led" }, desk);
     this.prism(desk, -0.62, -0.22, 1.24, 0.7, 0.42, bench, { local: true });
-    // The monitor stands at the desk's side so the face behind it stays visible.
-    this.prism(desk, -0.58, -0.16, 0.1, 0.62, 0.52, "#3c4043", { local: true, z0: 0.42, top: "#5f6368" });
+    // The monitor: a stand, a thin panel, and its screen on the side facing the chair.
+    this.prism(desk, -0.56, 0.0, 0.18, 0.2, 0.02, "#3c4043", { local: true, z0: 0.42 });
+    this.prism(desk, -0.5, 0.07, 0.05, 0.06, 0.1, "#5f6368", { local: true, z0: 0.44 });
+    this.prism(desk, -0.56, -0.26, 0.07, 0.72, 0.52, "#202124", { local: true, z0: 0.52, top: "#3c4043" });
+    const face = (y0, y1, z0, z1) => pts([P(-0.488, y0, z0), P(-0.488, y1, z0), P(-0.488, y1, z1), P(-0.488, y0, z1)]);
+    el("polygon", { points: face(-0.23, 0.43, 0.56, 1.0), class: color ? "screen on" : "screen" }, desk);
     if (color) {
-      const glow = P(-0.53, 0.15, 0.98);
-      el("ellipse", { cx: glow[0], cy: glow[1] - 2, rx: 14, ry: 4, fill: color, class: "monitor-glow", opacity: 0.25 }, desk);
+      const code = el("g", { class: "code" }, desk);
+      [0.3, 0.42, 0.22, 0.36].forEach((len, i) => {
+        const z = 0.8 - i * 0.065;
+        const [ax, ay] = P(-0.486, -0.17 + (i % 2) * 0.06, z);
+        const [bx, by] = P(-0.486, -0.17 + (i % 2) * 0.06 + len, z);
+        const l = el("line", { x1: ax, y1: ay, x2: bx, y2: by, stroke: i === 0 ? color : "#8ab4f8" }, code);
+        l.style.animationDelay = `${-i * 0.45}s`;
+      });
     }
-    // A mug and a notebook make an empty desk look used.
-    this.prism(desk, 0.18, 0.02, 0.16, 0.16, 0.14, "#ffffff", { local: true, z0: 0.42, top: "#6d4c41" });
+    // Keyboard and mouse at the edge nearest the chair, under the worker's hands.
+    this.prism(desk, -0.2, -0.2, 0.48, 0.16, 0.025, palette.dark ? "#9aa0a6" : "#dadce0", { local: true, z0: 0.42, top: palette.dark ? "#bdc1c6" : "#f1f3f4" });
+    this.prism(desk, 0.36, -0.17, 0.08, 0.1, 0.025, palette.dark ? "#9aa0a6" : "#dadce0", { local: true, z0: 0.42 });
+    // A mug makes the desk look used.
+    this.prism(desk, 0.22, 0.12, 0.15, 0.15, 0.13, "#ffffff", { local: true, z0: 0.42, top: "#6d4c41" });
     return desk;
   }
 
@@ -929,10 +977,10 @@ export class Scene {
     g.replaceChildren();
     const unit = el("g", { class: "unit" }, g);
     const desk = this.drawDesk(unit, stateColor(run.state));
-    const [lx, ly] = P(-0.48, 0.15, 0.68);
+    const [lx, ly] = P(-0.485, 0.1, 0.91);
     const sticker = el("g", { transform: `translate(${lx},${ly}) matrix(1,-0.5,0,1,0,0)` }, desk);
-    el("rect", { x: -11, y: -6, width: 22, height: 11, rx: 2, fill: stateColor(run.state), class: "monitor-face" }, sticker);
-    text(sticker, 0, 2.6, run.ticket.split("/").pop(), { class: "monitor-text", "text-anchor": "middle" });
+    el("rect", { x: -9, y: -4.5, width: 18, height: 8, rx: 1.5, fill: stateColor(run.state), class: "monitor-face" }, sticker);
+    text(sticker, 0, 2.2, run.ticket.split("/").pop(), { class: "monitor-text", "text-anchor": "middle" });
     // Gate lights along the bench's front edge.
     const gates = (run.gates && run.gates.each) || [];
     const count = Math.max(6, gates.length);
@@ -949,15 +997,16 @@ export class Scene {
   // --- people: everyone walks the office ---
   // Each figure has a goal (a seat or a spot, a pose and a mood). When the goal moves, it
   // walks there along the lanes between the pods instead of sliding through desks.
+  // `via` leads from the goal out to a lane, around furniture and through doors.
   seatGoal(pad, pose, mood, extra = {}) {
-    return { at: [pad[0] + 0.05, pad[1] - 0.5], exit: [pad[0] + 0.95, pad[1] - 0.5], depth: this.depth(pad[0], pad[1]) - 0.45, pose, mood, key: `seat:${pad}`, ...extra };
+    return { at: [pad[0] + 0.05, pad[1] - 0.36], via: [[pad[0] + 1.05, pad[1] - 0.36]], depth: this.depth(pad[0], pad[1]) - 0.45, pose, mood, key: `seat:${pad}`, ...extra };
   }
   spotGoal(at, pose, mood, extra = {}) {
-    return { at, exit: at, depth: null, pose, mood, key: `spot:${at}`, ...extra };
+    return { at, via: [], depth: null, pose, mood, key: `spot:${at}`, ...extra };
   }
   coffeeSpot(i) {
     const [kx, ky] = this.layout.coffee;
-    return [kx + 1.3, ky + 0.45 + (i % 3) * 0.75];
+    return [kx + 1.15, ky + 0.45 + (i % 3) * 0.8];
   }
 
   laneOf([x, y]) {
@@ -967,17 +1016,25 @@ export class Scene {
     return y;
   }
 
-  route(from, fromExit, goal) {
+  route(from, fromVia, goal) {
     const L = this.layout;
+    const fromExit = fromVia.length ? fromVia[fromVia.length - 1] : from;
+    const exit = goal.via.length ? goal.via[goal.via.length - 1] : goal.at;
     const la = this.laneOf(fromExit);
-    const lb = this.laneOf(goal.exit);
-    const path = [fromExit, [fromExit[0], la]];
-    if (Math.abs(la - lb) > 0.01) path.push([L.spine, la], [L.spine, lb]);
-    path.push([goal.exit[0], lb], goal.exit, goal.at);
+    const lb = this.laneOf(exit);
+    // Each point is tagged: "out" leads out of a room, "lane" is on a lane, "in" leads into one.
+    const path = [...fromVia.map((q) => [q, "out"]), [[fromExit[0], la], "lane"]];
+    if (Math.abs(la - lb) > 0.01) {
+      // Cross between lane rows by the aisle that makes the shortest walk.
+      const cost = (c) => Math.abs(fromExit[0] - c) + Math.abs(c - exit[0]);
+      const aisle = L.aisles.reduce((best, c) => (cost(c) < cost(best) ? c : best));
+      path.push([[aisle, la], "lane"], [[aisle, lb], "lane"]);
+    }
+    path.push([[exit[0], lb], "lane"], ...[...goal.via].reverse().map((q) => [q, "in"]), [goal.at, "in"]);
     const out = [];
     let last = from;
-    for (const q of path) {
-      if (Math.hypot(q[0] - last[0], q[1] - last[1]) > 0.02) out.push(q);
+    for (const [q, kind] of path) {
+      if (Math.hypot(q[0] - last[0], q[1] - last[1]) > 0.02) out.push(Object.assign([...q], { kind }));
       last = q;
     }
     return out;
@@ -991,21 +1048,27 @@ export class Scene {
     const agentOf = (name) => view.agents.find((a) => a.name === name) || { name, kind: "other" };
     const cooling = (a) => a.cooldown_until && Date.parse(a.cooldown_until) > now;
     const look = (kind) => ({ kind, color: (KINDS[kind] || KINDS.other).color });
+    let cups = 0;
     for (const run of view.visible) {
       const pad = this.padOf(run.run);
       if (!pad) continue;
       const a = agentOf(run.agent);
       if (cooling(a) && FINAL.has(run.state)) continue; // gone to the lounge
-      want.set(`run:${run.run}`, { ...look(a.kind), agent: a.name, run: run.run, state: run.state, goal: this.seatGoal(pad, RUN_POSE[run.state] || "sit", stationMood(run, now)) });
+      const id = `run:${run.run}`;
+      const actor = this.actors.get(id);
+      // Waiting on the gates or a review, or done, a worker may fetch a coffee meanwhile.
+      const rest = BREAK_STATES.has(run.state);
+      const seat = this.seatGoal(pad, RUN_POSE[run.state] || "sit", stationMood(run, now));
+      const goal = rest && actor && actor.phase === "coffee" ? this.spotGoal(this.coffeeSpot(cups++), "sip", "happy") : seat;
+      want.set(id, { ...look(a.kind), agent: a.name, run: run.run, state: run.state, rest, goal });
     }
     let lounge = 0;
-    let cups = 0;
     for (const a of view.agents) {
       if (a.missing) continue;
       const mine = [...want.values()].filter((w) => w.agent === a.name);
       if (cooling(a)) {
         if (mine.some((w) => !FINAL.has(w.state))) continue;
-        want.set(`idle:${a.name}`, { ...look(a.kind), agent: a.name, goal: this.spotGoal(this.loungeSpot(lounge++ % 3), "lounge", "sleep", { depth: null }) });
+        want.set(`idle:${a.name}`, { ...look(a.kind), agent: a.name, goal: this.loungeGoal(lounge++ % 3) });
         continue;
       }
       if (mine.length) continue;
@@ -1023,7 +1086,7 @@ export class Scene {
     const lead = view.lead || { state: "idle", name: "lead" };
     const isClaude = (lead.name || "").toLowerCase() === "claude";
     const [dx, dy] = L.desk;
-    const seat = { at: [dx + 1.5, dy - 0.15], exit: [dx + 1.5, dy + 1.9], depth: null, key: "lead-seat" };
+    const seat = { at: [dx + 1.5, dy - 0.15], via: [[dx - 0.45, dy - 0.15], [dx - 0.45, dy + 1.6], [dx + 1.5, dy + 1.6]], depth: null, key: "lead-seat" };
     let goal = { ...seat, pose: LEAD_POSE[lead.state] || "sit", mood: LEAD_MOOD[lead.state] || "neutral" };
     const errand = this.errand;
     if (errand && errand.stage === "fetch" && this.youSpot) goal = this.spotGoal(this.youSpot, "stand", "hopeful", { key: "you-spot" });
@@ -1061,7 +1124,7 @@ export class Scene {
       }
       Object.assign(actor, { kind: w.kind, color: w.color, letter: w.letter || null, scale: w.scale || 1.15, agent: w.agent || null, run: w.run || null, state: w.state || null, rest: !!w.rest, lead: !!w.lead, leaving: false });
       // The lead keeps a goal at least a few seconds, so a quick change doesn't send it pacing.
-      const hold = actor.lead && !this.errand && actor.goal && actor.goal.key !== w.goal.key && t - actor.goalAt < 3500;
+      const hold = actor.lead && !this.errand && actor.goal && actor.goal.key !== w.goal.key && t - actor.goalAt < 6000;
       if (!hold) this.setGoal(actor, w.goal);
       else if (actor.goal.key === w.goal.key) Object.assign(actor.goal, { pose: w.goal.pose, mood: w.goal.mood });
     }
@@ -1071,7 +1134,9 @@ export class Scene {
     }
     // Agents at rest go for a coffee now and then.
     for (const actor of this.actors.values()) {
-      if (!actor.rest || actor.route.length || !actor.nextSwitch || t < actor.nextSwitch) continue;
+      if (!actor.rest || actor.route.length) continue;
+      if (!actor.nextSwitch) actor.nextSwitch = t + 3000 + Math.random() * 5000;
+      if (t < actor.nextSwitch) continue;
       actor.phase = actor.phase === "coffee" ? "desk" : "coffee";
       actor.nextSwitch = 0;
       this.syncActors();
@@ -1097,7 +1162,7 @@ export class Scene {
   }
 
   spawn(id, at) {
-    const g = el("g", { class: "actor", tabindex: 0, role: "button" }, this.objects);
+    const g = el("g", { class: "actor", "data-actor": id, tabindex: 0, role: "button" }, this.objects);
     const holder = el("g", {}, g);
     const actor = { id, g, holder, pos: [...at], route: [], goal: null, goalAt: 0, sig: "", phase: null, nextSwitch: 0 };
     g.addEventListener("click", () => this.pick(actor));
@@ -1119,7 +1184,8 @@ export class Scene {
 
   setGoal(actor, goal) {
     const same = actor.goal && actor.goal.key === goal.key;
-    const from = actor.route.length ? actor.pos : actor.goal ? actor.goal.exit : actor.pos;
+    // The way back out to a lane from where the figure is now (see `back` in frame_).
+    const fromVia = actor.route.length ? actor.back || [] : actor.goal ? actor.goal.via : [];
     actor.goal = goal;
     if (same) return;
     actor.goalAt = Date.now();
@@ -1129,7 +1195,11 @@ export class Scene {
       this.arrive(actor);
       return;
     }
-    actor.route = this.route(actor.pos, actor.route.length ? actor.pos : from, goal);
+    actor.route = this.route(actor.pos, fromVia, goal);
+    actor.back = [...fromVia];
+    actor.walked = 0;
+    actor.startT = performance.now();
+    actor.left = this.pathLength(actor);
     if (!actor.route.length) this.arrive(actor);
   }
 
@@ -1140,7 +1210,11 @@ export class Scene {
       setTimeout(() => actor.g.remove(), this.motion ? 500 : 0);
       return;
     }
-    if (actor.rest) actor.nextSwitch = Date.now() + (actor.phase === "coffee" ? 7000 : 11000 + Math.random() * 9000);
+    if (actor.rest) actor.nextSwitch = Date.now() + (actor.phase === "coffee" ? 6500 + Math.random() * 3000 : 4000 + Math.random() * 7000);
+    else {
+      actor.phase = null;
+      actor.nextSwitch = 0;
+    }
     const e = this.errand;
     if (actor.lead && e && e.stage === "fetch" && actor.goal.key === "you-spot") {
       // Pick the note up, then carry it back to the desk.
@@ -1199,19 +1273,32 @@ export class Scene {
   }
 
   frame_(t) {
-    const dt = Math.min(0.05, (t - this.lastT) / 1000);
+    const dt = Math.min(0.5, (t - this.lastT) / 1000); // a late frame catches up along the route
     this.lastT = t;
     let moving = false;
     for (const actor of [...this.actors.values()]) {
       if (!actor.route.length) continue;
       moving = true;
-      let left = WALK_SPEED * dt;
+      // Ease into the walk and out of it, so nobody starts or stops dead.
+      const since = (t - actor.startT) / 1000;
+      const ease = Math.min(1, 0.35 + since / 0.5, 0.3 + actor.left / 0.6);
+      let left = WALK_SPEED * ease * dt;
+      actor.walked += left;
+      actor.left = Math.max(0, actor.left - left);
       while (left > 0 && actor.route.length) {
         const [tx, ty] = actor.route[0];
         const d = Math.hypot(tx - actor.pos[0], ty - actor.pos[1]);
         if (d <= left) {
           actor.pos = [tx, ty];
-          actor.route.shift();
+          const passed = actor.route.shift();
+          // Keep the way out current, so a new goal mid-walk leaves rooms by their doors.
+          if (passed.kind === "out") {
+            const back = actor.back || [];
+            const i = back.findIndex((q) => Math.hypot(q[0] - tx, q[1] - ty) < 0.03);
+            actor.back = back.slice(i + 1);
+          }
+          else if (passed.kind === "lane") actor.back = [];
+          else actor.back = [[tx, ty], ...(actor.back || [])];
           left -= d;
         } else {
           actor.pos = [actor.pos[0] + ((tx - actor.pos[0]) * left) / d, actor.pos[1] + ((ty - actor.pos[1]) * left) / d];
@@ -1239,10 +1326,8 @@ export class Scene {
   placeBubble() {
     const b = this.bubbleEl;
     if (!b || !b.isConnected) return;
-    const lead = this.actors.get("lead");
-    const standing = lead && (lead.route.length || ["stand", "walk"].includes((lead.goal || {}).pose));
     const [x, y] = this.iso(...this.leadPos());
-    b.setAttribute("transform", `translate(${(x + 34).toFixed(1)},${(y - (standing ? 140 : 130)).toFixed(1)})`);
+    b.setAttribute("transform", `translate(${Math.round(x + 34)},${Math.round(y - 138)})`);
   }
 
   // A text that may change only after it has been shown a while, so it can be read.
@@ -1437,13 +1522,16 @@ export class Scene {
       else if (lead.ticket && lead.state === "dispatching") words += ` ${lead.ticket}`;
     }
     const iconName = state === "fetching" ? "note" : LEAD_ICON[state] || "hourglass";
-    const shown = this.held("lead", `${iconName}|${words}`, 2600);
+    const shown = this.held("lead", `${iconName}|${words}`, 6000);
     const [heldIcon, heldWords] = shown.value.split("|");
     words = heldWords;
     const g = el("g", { class: `bubble${lead.inferred ? " inferred" : ""}${shown.fresh ? " fresh" : ""}` }, o);
     this.bubbleEl = g;
     this.placeBubble();
-    const w = Math.max(96, words.length * 6.7 + 44);
+    // A steady size: it grows for a long message but doesn't shrink back and forth.
+    const need = Math.max(150, words.length * 6.7 + 44);
+    this.bubbleW = this.bubbleW && need <= this.bubbleW && need > this.bubbleW - 60 ? this.bubbleW : need;
+    const w = this.bubbleW;
     el("rect", { x: 0, y: -16, width: w, height: 32, rx: 16 }, g);
     el("path", { d: "M 6 10 L -6 22 L 18 14 Z", class: "tail" }, g);
     el("path", { d: PATHS[heldIcon], class: "ic", transform: "translate(12,-8) scale(0.66)" }, g);

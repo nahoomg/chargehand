@@ -266,7 +266,7 @@ kbd {
 .station.final .bench { opacity: 0.85; }
 .station.st-failed .bot, .station.st-canceled .bot { filter: grayscale(1); opacity: 0.7; }
 .station .monitor-face { transition: fill 0.4s var(--ease); }
-.station .monitor-text { font: 600 9.5px var(--mono); fill: #e8eaed; }
+.station .monitor-text { font: 700 7px var(--mono); fill: #ffffff; }
 .station .led { transition: fill 0.3s var(--ease), opacity 0.3s var(--ease); }
 .station .led.on { animation: ledon 0.45s var(--ease-out) both; }
 .station.st-running .typing { animation: typing 0.9s var(--ease) infinite; }
@@ -294,30 +294,52 @@ kbd {
 .lead.mood-dispatching .halo .spark { animation: pulse 0.9s var(--ease) infinite; }
 .lead.mood-accepting .bot { animation: hop 0.6s var(--ease-out) 2; }
 .lead.mood-rejecting .bot { animation: shake 0.6s var(--ease) 1; }
-.lead .halo { animation: float 3.2s var(--ease) infinite; }
+.lead .halo { animation: hover 5s var(--ease) infinite; }
+@keyframes hover { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-1.5px); } }
 
-/* People: limbs turn at the shoulder and hip for each pose. */
-.bot .arm, .bot .leg { transition: transform 0.45s var(--ease); }
-.bot .arm.l { transform: rotate(10deg); }
-.bot .arm.r { transform: rotate(-10deg); }
+/* People: each pose sets the shoulder (.arm) and the elbow (.fore); legs step with a knee. */
+.bot .arm, .bot .fore, .bot .leg, .bot .shin { transition: transform 0.5s var(--ease); }
 .bot .upper { transform-box: fill-box; transform-origin: bottom center; }
-.pose-type .arm.l { animation: type-l 0.46s ease-in-out infinite alternate; }
-.pose-type .arm.r { animation: type-r 0.46s ease-in-out -0.23s infinite alternate; }
+.bot .arm.l { transform: rotate(8deg); }
+.bot .arm.l .fore { transform: rotate(4deg); }
+.bot .arm.r { transform: rotate(-8deg); }
+.bot .arm.r .fore { transform: rotate(-4deg); }
+.pose-sit .arm.l { transform: rotate(-10deg); }
+.pose-sit .arm.l .fore { transform: rotate(-45deg); }
+.pose-sit .arm.r { transform: rotate(10deg); }
+.pose-sit .arm.r .fore { transform: rotate(45deg); }
+.pose-type .arm.l { transform: rotate(-18deg); }
+.pose-type .arm.r { transform: rotate(18deg); }
+.pose-type .arm.l .fore { animation: key-l 0.38s ease-in-out infinite alternate; }
+.pose-type .arm.r .fore { animation: key-r 0.38s ease-in-out -0.19s infinite alternate; }
+.pose-type .upper { animation: typing-sway 3.2s var(--ease) infinite; }
 .pose-chill .arm.l { animation: stretch-l 7s var(--ease) infinite; }
+.pose-chill .arm.l .fore { animation: stretch-lf 7s var(--ease) infinite; }
 .pose-chill .arm.r { animation: stretch-r 7s var(--ease) infinite; }
-.pose-chill .upper { animation: lean 6s var(--ease) infinite; }
-.pose-read .arm.l, .pose-carry .arm.l { transform: rotate(-40deg); }
-.pose-read .arm.r, .pose-carry .arm.r { transform: rotate(40deg); }
-.pose-read .paper { animation: float 3.4s var(--ease) infinite; }
-.pose-sip .arm.r { animation: sip 4.6s var(--ease) infinite; }
-.pose-walk .leg.l, .pose-carry .leg.l { animation: step 0.6s ease-in-out infinite alternate; }
-.pose-walk .leg.r, .pose-carry .leg.r { animation: step 0.6s ease-in-out infinite alternate-reverse; }
-.pose-walk .arm.l { animation: swing 0.6s ease-in-out infinite alternate-reverse; }
-.pose-walk .arm.r { animation: swing 0.6s ease-in-out infinite alternate; }
-.pose-walk .upper, .pose-carry .upper { animation: bob 0.3s ease-in-out infinite alternate; }
-.pose-lounge .upper { animation: snooze 4.8s var(--ease) infinite; }
-.pose-lounge .arm.l { transform: rotate(-24deg); }
-.pose-lounge .arm.r { transform: rotate(24deg); }
+.pose-chill .arm.r .fore { animation: stretch-rf 7s var(--ease) infinite; }
+.pose-chill .upper { animation: lean 7s var(--ease) infinite; }
+.pose-read .arm.l, .pose-carry .arm.l { transform: rotate(20deg); }
+.pose-read .arm.l .fore, .pose-carry .arm.l .fore { transform: rotate(-100deg); }
+.pose-read .arm.r, .pose-carry .arm.r { transform: rotate(-20deg); }
+.pose-read .arm.r .fore, .pose-carry .arm.r .fore { transform: rotate(100deg); }
+.pose-read .paper { animation: float 4s var(--ease) infinite; }
+.pose-read .pupils { animation: scan 2.6s var(--ease) infinite; }
+.pose-sip .arm.r { animation: sip-arm 5.2s var(--ease) infinite; }
+.pose-sip .arm.r .fore { animation: sip-fore 5.2s var(--ease) infinite; }
+.pose-walk .leg.l, .pose-carry .leg.l { animation: march 0.6s ease-in-out infinite; }
+.pose-walk .leg.r, .pose-carry .leg.r { animation: march 0.6s ease-in-out -0.3s infinite; }
+.pose-walk .leg.l .shin, .pose-carry .leg.l .shin { animation: knee 0.6s ease-in-out infinite; }
+.pose-walk .leg.r .shin, .pose-carry .leg.r .shin { animation: knee 0.6s ease-in-out -0.3s infinite; }
+.pose-walk .arm.l { animation: swing 0.6s ease-in-out -0.3s infinite; }
+.pose-walk .arm.r { animation: swing-r 0.6s ease-in-out infinite; }
+.pose-walk .arm.l .fore { transform: rotate(-14deg); }
+.pose-walk .arm.r .fore { transform: rotate(14deg); }
+.pose-walk .upper, .pose-carry .upper { animation: bob 0.3s ease-in-out infinite; }
+.pose-lounge .upper { animation: snooze 5.6s var(--ease) infinite; }
+.pose-lounge .arm.l { transform: rotate(-28deg); }
+.pose-lounge .arm.l .fore { transform: rotate(-55deg); }
+.pose-lounge .arm.r { transform: rotate(28deg); }
+.pose-lounge .arm.r .fore { transform: rotate(55deg); }
 .bot .zz.late { animation-delay: 1.3s; }
 .steam.late { animation-delay: 1.4s; }
 .charge { animation: float 3s var(--ease) infinite; }
@@ -587,15 +609,22 @@ body.textpage { overflow: auto; padding: 24px; }
 @keyframes sweat { 0% { transform: translateY(-2px); opacity: 0; } 30% { opacity: 1; } 100% { transform: translateY(6px); opacity: 0; } }
 @keyframes zz { 0% { transform: translate(0, 0); opacity: 0; } 30% { opacity: 1; } 100% { transform: translate(6px, -12px); opacity: 0; } }
 @keyframes think { 0%, 100% { opacity: 0.25; transform: translateY(0); } 50% { opacity: 1; transform: translateY(-2px); } }
-@keyframes type-l { from { transform: rotate(-42deg); } to { transform: rotate(-56deg); } }
-@keyframes type-r { from { transform: rotate(42deg); } to { transform: rotate(56deg); } }
-@keyframes stretch-l { 0%, 100% { transform: rotate(146deg); } 45%, 60% { transform: rotate(168deg); } }
-@keyframes stretch-r { 0%, 100% { transform: rotate(-146deg); } 45%, 60% { transform: rotate(-168deg); } }
+@keyframes key-l { from { transform: rotate(-34deg); } to { transform: rotate(-46deg); } }
+@keyframes key-r { from { transform: rotate(34deg); } to { transform: rotate(46deg); } }
+@keyframes typing-sway { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(1deg) translateY(0.4px); } }
+@keyframes stretch-l { 0%, 100% { transform: rotate(138deg); } 45%, 62% { transform: rotate(152deg); } }
+@keyframes stretch-lf { 0%, 100% { transform: rotate(84deg); } 45%, 62% { transform: rotate(70deg); } }
+@keyframes stretch-r { 0%, 100% { transform: rotate(-138deg); } 45%, 62% { transform: rotate(-152deg); } }
+@keyframes stretch-rf { 0%, 100% { transform: rotate(-84deg); } 45%, 62% { transform: rotate(-70deg); } }
+@keyframes sip-arm { 0%, 34%, 100% { transform: rotate(-10deg); } 46%, 72% { transform: rotate(135deg); } 84% { transform: rotate(-10deg); } }
+@keyframes sip-fore { 0%, 34%, 100% { transform: rotate(60deg); } 46%, 72% { transform: rotate(15deg); } 84% { transform: rotate(60deg); } }
+@keyframes march { 0%, 50%, 100% { transform: translateY(0) rotate(0deg); } 25% { transform: translateY(-2.6px) rotate(5deg); } }
+@keyframes knee { 0%, 50%, 100% { transform: translateY(0); } 25% { transform: translateY(-1.4px); } }
+@keyframes swing { 0%, 100% { transform: rotate(24deg); } 50% { transform: rotate(-10deg); } }
+@keyframes swing-r { 0%, 100% { transform: rotate(-24deg); } 50% { transform: rotate(10deg); } }
+@keyframes bob { 0%, 50%, 100% { transform: translateY(0); } 25%, 75% { transform: translateY(-1.5px); } }
+@keyframes scan { 0%, 100% { transform: translate(-1px, 1px); } 50% { transform: translate(1px, 1px); } }
 @keyframes lean { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(-3deg); } }
-@keyframes sip { 0%, 38%, 100% { transform: rotate(26deg); } 52%, 78% { transform: rotate(142deg); } }
-@keyframes step { from { transform: rotate(22deg); } to { transform: rotate(-22deg); } }
-@keyframes swing { from { transform: rotate(28deg); } to { transform: rotate(-28deg); } }
-@keyframes bob { from { transform: translateY(0); } to { transform: translateY(-1.8px); } }
 @keyframes snooze { 0%, 100% { transform: rotate(-7deg) translateY(1px); } 50% { transform: rotate(-9deg) translateY(2px); } }
 @keyframes charge { 0% { transform: scaleX(0.12); fill: #fbbc04; } 70%, 100% { transform: scaleX(1); fill: #34a853; } }
 @keyframes paperglow { 0%, 100% { filter: brightness(1); } 50% { filter: brightness(1.12) drop-shadow(0 0 4px #fbbc04); } }
@@ -641,3 +670,11 @@ body.nomotion *, body.nomotion *::before, body.nomotion *::after { animation: no
 .ship-bar { height: 8px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
 .ship-bar .bar-fill { display: block; height: 100%; width: var(--w); background: var(--tone); border-radius: 4px; animation: grow 0.9s var(--ease-out); transform-origin: left; }
 @keyframes grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+/* Workstations. */
+.screen { fill: #1b1f26; stroke: #3c4043; stroke-width: 0.6; }
+.screen.on { fill: #172033; }
+.code line { stroke-width: 1.6; stroke-linecap: round; opacity: 0.85; animation: code 2.4s steps(4) infinite; }
+.pc-led { fill: #5f6368; }
+.pc-led.on { fill: #34a853; animation: glow 1.8s var(--ease) infinite; }
+@keyframes code { 0% { opacity: 0.25; } 50% { opacity: 0.95; } 100% { opacity: 0.6; } }
