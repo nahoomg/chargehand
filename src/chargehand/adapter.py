@@ -301,7 +301,8 @@ class _Codex(Reader):
     def __init__(self) -> None:
         super().__init__()
         self.seen = self.completed = False
-        self.failures: list[str] = []
+        self.failures: list[str] = []  # turn.failed: the turn ended in an error
+        self.errors: list[str] = []  # error events, which codex also sends for a retry
         self.message: str | None = None
         self.usage = dict.fromkeys(("input", "cached", "output", "reasoning"), 0)
 
@@ -325,7 +326,7 @@ class _Codex(Reader):
             self.failures.append(_message(event.get("error")))
         elif kind == "error":
             self.seen = True
-            self.failures.append(_message(event))
+            self.errors.append(_message(event))
         elif kind == "item.completed":
             item = _object(event.get("item"))
             if item.get("type") == "agent_message" and isinstance(item.get("text"), str):
@@ -341,11 +342,14 @@ class _Codex(Reader):
             output_tokens=self.usage["output"],
             thinking_tokens=self.usage["reasoning"],
         )
+        # A completed turn decides: codex reports a stream it retries, such as
+        # "Reconnecting... 1/5", as an error event, and the turn may still finish.
         ok = self.completed and not self.failures
+        error = "" if ok else "; ".join([*self.failures, *self.errors])
         output = json_object(self.message)
         if output is not None:  # the strict schema's nulls stand for keys left out
             output = {key: value for key, value in output.items() if value is not None}
-        return _result(ok, "; ".join(self.failures), output, usage, self.message or "")
+        return _result(ok, error, output, usage, self.message or "")
 
 
 class _Claude(Reader):

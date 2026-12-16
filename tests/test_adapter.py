@@ -555,3 +555,28 @@ def test_json_object_takes_linear_time_on_a_workers_text():
         "status": "done"
     }
     assert adapter.json_object('use { then {"b": 1}') == {"b": 1}
+
+
+def test_ac10_4_codex_retry_errors_before_a_completed_turn_are_no_failure(run_dir):
+    # codex sends an `error` event for a stream it retries; the completed turn decides.
+    answer = {"status": "done", "summary": "s", "files_changed": [], "commits": [], "tests": "t"}
+    lines = [
+        {"type": "thread.started", "thread_id": "t"},
+        {"type": "turn.started"},
+        {"type": "error", "message": "Reconnecting... 1/5"},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(answer)}},
+        {"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 2}},
+    ]
+    reader = adapter.reader(adapter.default_agent(kind_settings("codex")))
+    for line in lines:
+        reader.feed(json.dumps(line))
+    result = reader.result(run_dir)
+    assert result["status"] == "SUCCESS"
+    assert "error" not in result
+
+    unfinished = adapter.reader(adapter.default_agent(kind_settings("codex")))
+    for line in lines[:3]:
+        unfinished.feed(json.dumps(line))
+    result = unfinished.result(run_dir)
+    assert result["status"] == "ERROR"
+    assert result["error"] == "Reconnecting... 1/5"
