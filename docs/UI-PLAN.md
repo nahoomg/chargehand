@@ -92,7 +92,7 @@ The page derives the lead's state from the newest lines:
 
 - `http.server.ThreadingHTTPServer` with a small handler, in a new module `ui.py`, which doesn't import `cli`. `cli` parses the options, prints the URL and maps errors to exit codes.
 - Routes:
-  - `GET /` and a fixed allowlist of static files: `index.html`, `app.js`, `scene.js`, `style.css` and `icons.svg`. Anything else is 404. Names are looked up, never joined into paths, so there's no traversal.
+  - `GET /` and a fixed allowlist of static files (`ui.STATIC`): the page, its stylesheet, its icon and its ES modules. Anything else is 404. Names are looked up, never joined into paths, so there's no traversal.
   - `POST /api/session` trades the token for an `HttpOnly`, `SameSite=Strict` cookie, because `EventSource` can't send headers.
   - `GET /api/snapshot`: the current snapshot as JSON.
   - `GET /api/stream`: Server-Sent Events. The server polls the state root every 500 ms, re-reads only the files whose mtime or size changed, and sends a full snapshot when anything changed, plus a heartbeat every 15 s. The client keeps the last snapshot and diffs it to drive the animations.
@@ -112,7 +112,20 @@ It can ship that way. The files live in `src/chargehand/ui_static/` as package d
 - no external fonts, scripts or images (the CSP forbids them anyway), and the system font stack only;
 - the scene is **SVG**, not Canvas or WebGL. A board of about twenty stations is small, and SVG gives each element hit-testing, `aria-label`s, CSS transitions and crisp zoom for free. Three.js or another engine would be a dependency, vendored or fetched, and 2.5D doesn't need one.
 
-No dependency is needed, runtime or dev. Rough size: `view.py` and `ui.py` about 450 lines, the JavaScript about 700, the CSS about 200.
+No dependency is needed, runtime or dev. The page's modules, each with one job:
+
+| File | What it does |
+| --- | --- |
+| `index.html` | The page's frame: header, rail, board, side panel and dialogs. |
+| `app.js` | Connects to the stream, diffs each snapshot into events, and drives the rail, lists, popups and keys. |
+| `scene.js` | The office: lays out the floor, draws the rooms, desks and furniture, moves the people, and owns the camera. |
+| `figures.js` | Draws one person: face, mood, arms, legs and pose. |
+| `vocab.js` | What each run state and lead state is called, and the pose, mood and icon it shows. |
+| `svg.js` | SVG and colour helpers, the isometric projection, and the theme's palette. |
+| `icons.js` | Icon paths, agent kinds and their avatars. |
+| `style.css` | Theme, layout, and every animation; motion turns off with M or `prefers-reduced-motion`. |
+
+A test checks that every module a script imports is in the server's allowlist.
 
 `make check` keeps working, since ruff covers the Python and the docs. JavaScript gets no linter unless the human approves one (open question 5).
 
@@ -229,13 +242,18 @@ Three levels, all from the same snapshot:
 
 ### 5.5 People and pace
 
-Everyone in the room is a small figure with arms and legs, and walks along the lanes between the pods rather than jumping:
-- A run's worker types at its desk while it runs, leans back while its gates run or it waits for review, and stretches when it's merged. When its run leaves the board, it walks out, unless its agent is now at rest.
-- An agent with no run sits at a free desk, relaxed, and now and then walks to the coffee machine for a cup.
+Everyone in the room is a small figure whose arms bend at the elbow and legs at the knee:
+- Each desk has a laptop. A run's worker sits at it and types while the run runs; the open lid's back shows the ticket in the run's state colour. A free desk's laptop is shut.
+- While its gates run, it waits for review, or it's merged, a worker leans back, and now and then gets up for a coffee at the machine. An agent with no run sits at a free desk and does the same.
 - An agent on a quota cooldown walks to the lounge and recharges on a beanbag, with a battery filling over its head and the time it's back.
-- The lead walks to a run it reviews, and back to its desk.
+- The lead walks to a run it reviews, but only once that worker is at its desk, and the worker skips its coffee meanwhile. While it waits for runs, it strolls over now and then to watch someone type.
 
-Text on the board changes calmly: a worker's latest step and the lead's bubble stay up at least 4 s and 2.6 s, and fade in when they change. The demo script runs at the same pace.
+How people move:
+- Every walk follows the lanes: out of a room through its door, along the lane in front of the pods, across rows by the nearest aisle, and in through the next door. Each route point is tagged as leading out of a room, along a lane, or into one, so a goal that changes mid-walk leads back out the way the figure came, never through a desk or a glass wall.
+- Walks ease in and out at about 1.6 tiles a second. The stride runs on one shared clock (the `--phase` CSS variable), so re-sorting figures by depth, which moves their nodes, never restarts a step. Depth sorting moves only the nodes out of place.
+- A figure is redrawn only when its pose, mood or facing changes.
+
+Text on the board changes calmly: a worker's latest step stays up at least 4 s and the lead's bubble 6 s. The bubble is one element that keeps its place and width; it is redrawn, with a short pop, only when its words change. The demo script runs at the same pace.
 
 ### 5.6 Your office: notes for the lead
 
