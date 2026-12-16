@@ -134,6 +134,7 @@ def test_ac13_3_ui_writes_nothing_and_marks_no_run_lost(repo):
             "/",
             "/app.js",
             "/scene.js",
+            "/icons.js",
             "/style.css",
             "/favicon.svg",
             "/api/snapshot",

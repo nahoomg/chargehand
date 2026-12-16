@@ -4,51 +4,109 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>Chargehand · live</title>
+  <meta name="color-scheme" content="light dark">
+  <title>Chargehand</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <header id="hud">
-    <div class="brand">
-      <img src="/favicon.svg" alt="" width="22" height="22">
-      <b>Chargehand</b>
-      <span id="repo" class="repo"></span>
-      <select id="feature" aria-label="Feature"></select>
-    </div>
-    <div id="stats" class="stats" aria-label="Totals"></div>
-    <div class="tools">
-      <span id="age" class="age"></span>
-      <span id="live" class="live" data-state="connecting">connecting</span>
-      <button id="btn-text" aria-pressed="false" title="Text view (T)">Text</button>
-      <button id="btn-motion" aria-pressed="true" title="Animations (M)">Motion</button>
-      <button id="btn-keep" aria-pressed="false" title="Keep finished runs on the board (K)">Keep</button>
-      <button id="btn-rotate" title="Turn the board (R)" aria-label="Turn the board">⟳</button>
-      <button id="btn-zoom-out" title="Zoom out (-)" aria-label="Zoom out">−</button>
-      <button id="btn-zoom-in" title="Zoom in (+)" aria-label="Zoom in">+</button>
-      <button id="btn-fit" title="Fit the board (0)">Fit</button>
-    </div>
-  </header>
-  <div id="agents" class="agents" aria-label="Agents"></div>
-  <main>
-    <svg id="scene" role="img" aria-label="The lead's desk and each agent's stations" xmlns="http://www.w3.org/2000/svg"></svg>
-    <section id="textview" class="textview" hidden></section>
-    <div id="feed" class="feed" aria-hidden="true"></div>
-    <aside id="panel" class="panel" hidden>
-      <div class="panel-head">
-        <h2 id="panel-title"></h2>
-        <button id="panel-close" aria-label="Close">✕</button>
+  <div class="app" id="app">
+    <header class="topbar">
+      <div class="brand">
+        <button class="icon-btn only-narrow" id="btn-rail" aria-label="Agents and totals" title="Agents and totals"></button>
+        <img src="/favicon.svg" alt="" width="28" height="28">
+        <span class="product">Chargehand</span>
+        <span class="divider" aria-hidden="true"></span>
+        <span id="repo" class="repo"></span>
+        <label class="select">
+          <span class="sr-only">Feature</span>
+          <select id="feature"></select>
+        </label>
       </div>
-      <div id="panel-body"></div>
+      <label class="search">
+        <span class="search-icon" id="search-icon"></span>
+        <input id="search" type="search" placeholder="Search runs and tickets" autocomplete="off" spellcheck="false" aria-label="Search runs and tickets">
+        <kbd>/</kbd>
+      </label>
+      <div class="actions">
+        <span id="live" class="status" data-state="connecting"><i></i><span>Connecting</span></span>
+        <button class="icon-btn" id="btn-view" aria-pressed="false" title="Text view (T)" aria-label="Text view"></button>
+        <button class="icon-btn" id="btn-motion" aria-pressed="true" title="Animations (M)" aria-label="Animations"></button>
+        <button class="icon-btn" id="btn-theme" title="Theme" aria-label="Switch theme"></button>
+        <button class="icon-btn" id="btn-help" title="Shortcuts (?)" aria-label="Keyboard shortcuts"></button>
+        <button class="icon-btn only-narrow" id="btn-side" aria-label="Activity, runs and tickets" title="Activity, runs and tickets"></button>
+      </div>
+    </header>
+
+    <aside class="rail" id="rail" aria-label="Overview">
+      <section>
+        <h2 class="label">Overview</h2>
+        <div class="metrics" id="metrics"></div>
+      </section>
+      <section>
+        <h2 class="label">Agents</h2>
+        <div class="agent-list" id="agents"></div>
+      </section>
+      <section class="lead-card" id="lead-card"></section>
     </aside>
-    <div id="banner" class="banner" hidden>Worker text is visible on this page. It's redacted, not vetted.</div>
-    <div id="gate" class="gate" hidden>
-      <h2>This page needs its link</h2>
-      <p>Open the URL that <code>chargehand ui</code> printed. It carries the token that lets this tab read the board.</p>
+
+    <main class="stage" id="stage">
+      <svg id="scene" role="img" aria-label="Board: the lead's desk and each agent's runs" xmlns="http://www.w3.org/2000/svg"></svg>
+      <section id="textview" class="textview" hidden></section>
+      <div class="controls" role="toolbar" aria-label="Board controls">
+        <button class="icon-btn" id="btn-zoom-in" title="Zoom in (+)" aria-label="Zoom in"></button>
+        <button class="icon-btn" id="btn-zoom-out" title="Zoom out (-)" aria-label="Zoom out"></button>
+        <span class="sep"></span>
+        <button class="icon-btn" id="btn-fit" title="Fit (0)" aria-label="Fit the board"></button>
+        <button class="icon-btn" id="btn-rotate" title="Turn (R)" aria-label="Turn the board"></button>
+        <button class="icon-btn" id="btn-keep" aria-pressed="false" title="Keep finished runs (K)" aria-label="Keep finished runs"></button>
+      </div>
+      <div class="empty" id="empty" hidden>
+        <h2>No runs yet</h2>
+        <p>Runs appear here as soon as the lead dispatches a ticket.</p>
+      </div>
+      <div id="banner" class="banner" hidden>Worker text is shown, redacted but not reviewed.</div>
+    </main>
+
+    <aside class="side" id="side" aria-label="Activity, runs and tickets">
+      <div class="tabs" role="tablist" id="tabs">
+        <button role="tab" data-tab="activity" aria-selected="true">Activity</button>
+        <button role="tab" data-tab="runs" aria-selected="false">Runs <span class="count" id="count-runs"></span></button>
+        <button role="tab" data-tab="tickets" aria-selected="false">Tickets <span class="count" id="count-tickets"></span></button>
+      </div>
+      <div class="tabpanel" id="tab-activity" role="tabpanel"></div>
+      <div class="tabpanel" id="tab-runs" role="tabpanel" hidden></div>
+      <div class="tabpanel" id="tab-tickets" role="tabpanel" hidden></div>
+      <div class="detail" id="detail" hidden></div>
+    </aside>
+  </div>
+
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <div id="gate" class="scrim" hidden>
+    <div class="dialog">
+      <h2>Open the link from your terminal</h2>
+      <p><code>chargehand ui</code> printed a URL with a token. Open that URL to let this tab read the board.</p>
     </div>
-    <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
-  </main>
+  </div>
+  <div id="help" class="scrim" hidden>
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="help-title">
+      <h2 id="help-title">Keyboard shortcuts</h2>
+      <dl class="keys">
+        <dt><kbd>/</kbd></dt><dd>Search runs and tickets</dd>
+        <dt><kbd>Enter</kbd></dt><dd>Open the first match</dd>
+        <dt><kbd>Esc</kbd></dt><dd>Close the details or this dialog</dd>
+        <dt><kbd>T</kbd></dt><dd>Board or text view</dd>
+        <dt><kbd>M</kbd></dt><dd>Animations on or off</dd>
+        <dt><kbd>K</kbd></dt><dd>Keep finished runs on the board</dd>
+        <dt><kbd>R</kbd></dt><dd>Turn the board</dd>
+        <dt><kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd></dt><dd>Zoom in, out, fit</dd>
+        <dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Move through a list; Enter opens</dd>
+      </dl>
+      <div class="dialog-actions"><button class="text-btn" id="help-close">Close</button></div>
+    </div>
+  </div>
   <div id="announce" class="sr-only" aria-live="polite"></div>
   <noscript><p class="noscript">This view needs JavaScript. <a href="/text">The plain text view</a> works without it.</p></noscript>
 </body>
