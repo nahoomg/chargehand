@@ -355,13 +355,14 @@ Writes are atomic: write a temp file in the same directory, fsync, then rename.
   ],
   "active": ["calc-02-a1"],
   "slots_free": 1,
-  "cooldown_until": null
+  "cooldown_until": null,
+  "cooldowns": {}
 }
 ```
 
 `status --json` uses the same shape, with every run in `finished` (newest first, at most 50) and `active` filled. For `wait`, `finished` holds the watched runs that left the active states. In both, `active` lists every active run of the repository.
 
-`slots_free` is how many more runs `dispatch` could start: the agents' free slots added up, but no more than `[agents] max_parallel` leaves. `cooldown_until` is the cooldown of the default agent's account (AC6.1).
+`slots_free` is how many more runs `dispatch` could start: the agents' free slots added up, but no more than `[agents] max_parallel` leaves. `cooldown_until` is the cooldown of the default agent's account (AC6.1). `cooldowns` maps each configured agent's account to the end of its cooldown, for the accounts that have one running. `status` prints the ones that end at another time than `cooldown_until` on a `cooldowns:` line.
 
 ### 4.7 Worker brief (`brief.md`) and result schema (`schema.json`)
 
