@@ -36,6 +36,7 @@ export const PATHS = {
   pin: "M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z",
   list: "M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z",
   bolt: "M7 2v11h3v9l7-12h-4l4-8z",
+  popout: "M19 11h-8v6h8v-6zm4 8V4.98C23 3.88 22.1 3 21 3H3c-1.1 0-2 .88-2 1.98V19c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2zm-2 .02H3V4.97h18v14.05z",
 };
 
 export function icon(name, size = 20, cls = "") {
@@ -94,8 +95,20 @@ export function sparkInto(parent, cx, cy, r, color = CLAUDE_COLOR) {
 export const KINDS = {
   agy: { color: "#4285F4", letter: "A", label: "Antigravity" },
   codex: { color: "#10A37F", letter: "C", label: "Codex" },
-  claude: { color: CLAUDE_COLOR, letter: "", label: "Claude" },
-  gemini: { color: "#7B6CF6", letter: "G", label: "Gemini" },
+  claude: { color: CLAUDE_COLOR, letter: "", label: "Claude Code" },
+  gemini: { color: "#7B6CF6", letter: "G", label: "Gemini CLI" },
+  cursor: { color: "#3A3A40", letter: "Cu", label: "Cursor" },
+  grok: { color: "#2B2B33", letter: "X", label: "Grok" },
+  copilot: { color: "#8957E5", letter: "Cp", label: "GitHub Copilot" },
+  aider: { color: "#14A86B", letter: "Ai", label: "Aider" },
+  opencode: { color: "#E8710A", letter: "Oc", label: "opencode" },
+  amp: { color: "#E5484D", letter: "Am", label: "Amp" },
+  qwen: { color: "#615CED", letter: "Qw", label: "Qwen Code" },
+  goose: { color: "#0B8FD6", letter: "Go", label: "Goose" },
+  crush: { color: "#D946EF", letter: "Cr", label: "Crush" },
+  kiro: { color: "#7C3AED", letter: "Ki", label: "Kiro" },
+  droid: { color: "#F97316", letter: "Dr", label: "Droid" },
+  cline: { color: "#5A67D8", letter: "Cl", label: "Cline" },
   command: { color: "#E8A10C", letter: ">", label: "Command" },
   other: { color: "#80868B", letter: "?", label: "Unknown" },
 };
@@ -107,6 +120,9 @@ export function avatar(kind, size = 32) {
   node.style.setProperty("--kind", info.color);
   node.style.width = node.style.height = `${size}px`;
   if (kind === "claude") node.appendChild(icon("claude", Math.round(size * 0.7)));
-  else node.textContent = info.letter;
+  else {
+    node.textContent = info.letter;
+    if (info.letter.length > 1) node.classList.add("two");
+  }
   return node;
 }

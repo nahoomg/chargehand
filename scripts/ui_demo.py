@@ -48,10 +48,19 @@ auth = "api_key"
 model = "sonnet"
 max_parallel = 1
 
-[agents.gemini]
-kind = "gemini"
+[agents.cursor]
+kind = "command"
+binary = "cursor-agent"
+args = ["-p", "{prompt_file}", "--output-format", "stream-json"]
 max_parallel = 1
 skills = ["image", "code"]
+
+# Configured but never given a ticket, so the view keeps it out of the way.
+[agents.opencode]
+kind = "command"
+binary = "opencode"
+args = ["run", "{prompt_file}"]
+max_parallel = 1
 
 [pricing]
 input_per_mtok = 1.25
@@ -61,7 +70,7 @@ STEPS = {
     "agy": ("step_update", ["read_file", "edit_file", "run_command", "grep_search", "write_file"]),
     "codex": ("item.completed", ["command_execution", "file_change", "reasoning", "agent_message"]),
     "claude": ("assistant", ["Read", "Edit", "Bash", "Grep", "Write"]),
-    "gemini": ("tool_use", ["read_file", "replace", "run_shell_command", "glob"]),
+    "cursor": ("tool_use", ["read_file", "edit_file", "run_terminal_cmd", "codebase_search"]),
 }
 GATES = ["commits", "scope", "tests_not_weakened", "secrets", "verify", "extra"]
 FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -80,7 +89,7 @@ def make_repo(root: Path) -> Path:
         if blockers:
             body += f"**Blocked by:** {', '.join(blockers)}\n\n"
         if number == "09":
-            body += "Agent: gemini\n\n"
+            body += "Agent: cursor\n\n"
         body += "## What to build\n\nA demo ticket.\n"
         (issues / f"{number}-{slug}.md").write_text(body)
     (repo / "chargehand.toml").write_text(CONFIG)
@@ -129,7 +138,7 @@ class Sim:
 
     def free_agent(self, ticket: str) -> str | None:
         active = [p["agent"] for p in self.runs.values() if p["phase"] in ("prep", "run", "gate")]
-        names = ["gemini"] if ticket.endswith("09") else ["agy", "codex", "claude"]
+        names = ["cursor"] if ticket.endswith("09") else ["agy", "codex", "claude"]
         for name in names:
             agent = self.cfg.agents.get(name)
             if name == "codex" and time.time() < self.cooldown_until:

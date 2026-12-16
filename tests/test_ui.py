@@ -178,6 +178,25 @@ def test_ac13_4_snapshot_holds_no_prompts_logs_paths_or_pids(repo):
     assert snap["repo"] == "shop repo"
 
 
+def test_ac13_4_snapshot_names_each_agents_product_not_its_program(repo):
+    (repo.root / "chargehand.toml").write_text(
+        "[agents.cursor]\n"
+        'kind = "command"\n'
+        'binary = "/opt/tools/cursor-agent"\n'
+        'args = ["-p", "{prompt_file}"]\n'
+        "\n[agents.mine]\n"
+        'kind = "command"\n'
+        'binary = "/opt/tools/my-runner"\n'
+        'args = ["{prompt_file}"]\n'
+        "\n[agents.codex]\n"
+        'kind = "codex"\n'
+    )
+    text = json.dumps(view.snapshot(repo, config.load(repo.root), now=NOW))
+    products = {a["name"]: a["product"] for a in json.loads(text)["agents"]}
+    assert products == {"cursor": "cursor", "mine": "command", "codex": "codex"}
+    assert "/opt/tools" not in text
+
+
 def test_ac13_5_redactor_masks_secrets_and_paths(repo):
     redact = view.Redactor.for_repo(repo)
     samples = [

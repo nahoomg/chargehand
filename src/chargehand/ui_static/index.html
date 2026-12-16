@@ -61,11 +61,14 @@
         <button class="icon-btn" id="btn-fit" title="Fit (0)" aria-label="Fit the board"></button>
         <button class="icon-btn" id="btn-rotate" title="Turn (R)" aria-label="Turn the board"></button>
         <button class="icon-btn" id="btn-keep" aria-pressed="false" title="Keep finished runs (K)" aria-label="Keep finished runs"></button>
+        <span class="sep"></span>
+        <button class="icon-btn" id="btn-popout" aria-pressed="false" title="Pop out the room (P)" aria-label="Pop out the room into its own window"></button>
       </div>
       <div class="empty" id="empty" hidden>
         <h2>No runs yet</h2>
         <p>Runs appear here as soon as the lead dispatches a ticket.</p>
       </div>
+      <div id="pop" class="pop" role="dialog" aria-label="Details on the board" hidden></div>
       <div id="banner" class="banner" hidden>Worker text is shown, redacted but not reviewed.</div>
     </main>
 
@@ -102,6 +105,7 @@
         <dt><kbd>K</kbd></dt><dd>Keep finished runs on the board</dd>
         <dt><kbd>R</kbd></dt><dd>Turn the board</dd>
         <dt><kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd></dt><dd>Zoom in, out, fit</dd>
+        <dt><kbd>P</kbd></dt><dd>Pop the room out into its own window</dd>
         <dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Move through a list; Enter opens</dd>
       </dl>
       <div class="dialog-actions"><button class="text-btn" id="help-close">Close</button></div>

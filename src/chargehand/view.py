@@ -13,10 +13,10 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from chargehand import cooldown, lead, paths, state, supervise, tickets, usage
-from chargehand.config import Config, account_of
+from chargehand.config import Agent, Config, account_of
 from chargehand.errors import ChargehandError
 from chargehand.paths import Repo
 
@@ -26,6 +26,32 @@ EVENT_TAIL = 8192  # bytes read from the end of events.ndjson
 LINE_MAX = 160  # characters of output text shown with show_output
 TEXT_MAX = 600  # characters of a summary or detail
 _FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+# The product an agent runs, for its icon: a named kind, or a command agent's program.
+_PRODUCTS = {
+    "cursor-agent": "cursor",
+    "cursor": "cursor",
+    "grok": "grok",
+    "aider": "aider",
+    "opencode": "opencode",
+    "copilot": "copilot",
+    "amp": "amp",
+    "qwen": "qwen",
+    "goose": "goose",
+    "crush": "crush",
+    "kiro-cli": "kiro",
+    "droid": "droid",
+    "cline": "cline",
+}
+
+
+def product_of(agent: Agent) -> str:
+    """The agent's product: its kind, or for a command agent the program it runs if it's known."""
+    if agent.kind != "command":
+        return agent.kind
+    name = PurePath(agent.binary or "").name.lower()
+    return _PRODUCTS.get(name.removesuffix(".exe"), "command")
+
+
 _STEP_KEYS = ("tool_name", "tool", "name", "step_type", "kind", "type", "status")
 _TEXT_KEYS = ("text", "message", "content", "response", "output", "command", "delta", "summary")
 
@@ -242,6 +268,7 @@ def snapshot(
             {
                 "name": agent.name,
                 "kind": agent.kind,
+                "product": product_of(agent),
                 "default": agent.name == cfg.agents.default,
                 "max_parallel": agent.max_parallel,
                 "busy": sum(1 for r in active if (r.agent or cfg.agents.default) == agent.name),

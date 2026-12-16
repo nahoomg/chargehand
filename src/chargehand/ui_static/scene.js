@@ -118,10 +118,11 @@ export function drawBot(parent, { color, kind = "other", mood = "neutral", look 
   if (kind === "claude") {
     sparkInto(body, 0, -16, 6.4, "#fff8f1");
   } else {
-    text(body, 0, -12.5, letter ?? (KINDS[kind] || KINDS.other).letter, {
+    const mark = letter ?? (KINDS[kind] || KINDS.other).letter;
+    text(body, 0, -12.5, mark, {
       "text-anchor": "middle",
       fill: "#fff",
-      "font-size": 10,
+      "font-size": mark.length > 1 ? 8 : 10,
       "font-weight": 700,
       opacity: 0.92,
     });
@@ -340,7 +341,7 @@ export class Scene {
       plants: [
         [fx + 0.6, bottom + 0.3],
         [width + 3.0, bottom + 0.3],
-        [width + 3.0, 3.4],
+        [width + 3.0, 5.4],
       ],
       center: [width / 2, bottom / 2],
     };
@@ -466,6 +467,7 @@ export class Scene {
       }
       g.addEventListener("pointerenter", () => this.onHover({ type: "agent", agent: bay.agent }));
       g.addEventListener("pointerleave", () => this.onHover(null));
+      g.addEventListener("click", () => this.onSelect({ type: "agent", agent: bay.agent.name }));
     }
   }
 
@@ -547,8 +549,11 @@ export class Scene {
     el("circle", { cx: ccx, cy: ccy, r: 1.2, fill: "#ea4335" }, decor);
 
     // The backlog: ticket cards pinned to a corkboard.
-    quad(left, 0.35, 0.71, 0.9, 2.32, { fill: palette.dark ? "#6d5136" : "#a7774d" }, decor);
-    quad(left, 0.36, 0.7, 0.96, 2.26, { fill: palette.dark ? "#8a6a4b" : "#d4a878" }, decor);
+    const board = el("g", { class: "corkboard", role: "button", tabindex: 0, "aria-label": "The backlog board" }, decor);
+    board.addEventListener("click", () => this.onSelect({ type: "backlog" }));
+    board.addEventListener("keydown", (ev) => (ev.key === "Enter" || ev.key === " ") && this.onSelect({ type: "backlog" }));
+    quad(left, 0.35, 0.71, 0.9, 2.32, { fill: palette.dark ? "#6d5136" : "#a7774d" }, board);
+    quad(left, 0.36, 0.7, 0.96, 2.26, { fill: palette.dark ? "#8a6a4b" : "#d4a878" }, board);
     const waiting = this.view.tickets.filter((x) => ["ready", "blocked", "exhausted"].includes(x.state));
     waiting.slice(0, 12).forEach((ticket, i) => {
       const col = i % 4;
@@ -558,17 +563,21 @@ export class Scene {
       const z2 = 2.17 - row * 0.4;
       const z1 = z2 - 0.29;
       const fill = ticket.state === "ready" ? "#ffffff" : ticket.state === "blocked" ? "#dadce0" : "#fad2cf";
-      const card = el("g", { class: `pinned t-${ticket.state}` }, decor);
+      const card = el("g", { class: `pinned t-${ticket.state}` }, board);
       quad(left, t1, t2, z1, z2, { fill, stroke: "rgba(0,0,0,0.12)", "stroke-width": 0.6 }, card);
       if (ticket.state === "ready") quad(left, t1, t2, z2 - 0.07, z2, { fill: stateColor("running") }, card);
       const [px, py] = wp(left, (t1 + t2) / 2, z2 - 0.03);
       el("circle", { cx: px, cy: py, r: 1.8, fill: ticket.state === "exhausted" ? "#202124" : "#ea4335" }, card);
       card.addEventListener("pointerenter", () => this.onHover({ type: "ticket", ticket }));
       card.addEventListener("pointerleave", () => this.onHover(null));
-      card.addEventListener("click", () => this.onSelect({ type: "ticket", ticket: ticket.ticket }));
+      card.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        this.onSelect({ type: "backlog", ticket: ticket.ticket });
+      });
     });
     this.shelfCount = waiting.length;
     this.boardAnchor = wp(left, 0.53, 1.6);
+    this.boardBounds = [wp(left, 0.35, 0.9), wp(left, 0.71, 0.9), wp(left, 0.71, 2.32), wp(left, 0.35, 2.32)];
     this.boardLabel = wp(left, 0.53, 0.55);
   }
 
@@ -878,26 +887,42 @@ export class Scene {
     text(g, 0, 0, words, { "text-anchor": "middle", class: cls });
   }
 
+  // The pod's tag is painted on its own floor, along its front edge, so it can't read as a neighbour's.
   baySign(o, bay, now) {
     const info = KINDS[bay.agent.kind] || KINDS.other;
-    // The tag hangs off the bay's front edge, clear of the run labels above the pads.
-    const [x, y] = this.iso(bay.x0 + 0.6, bay.y0 + bay.d + 0.35, 0);
-    const g = el("g", { class: "sign", transform: `translate(${x},${y + 22})` }, o);
+    const rect = [bay.x0, bay.y0, bay.w, bay.d];
+    let best = null;
+    for (const e of this.edges(rect).filter((x) => !x.back)) {
+      const [ax, ay] = this.iso(...e.a);
+      const [bx, by] = this.iso(...e.b);
+      const len = Math.hypot(bx - ax, by - ay);
+      if (!best || len > best.len) best = { e, len };
+    }
+    const { e } = best;
+    let [a, b] = [e.a, e.b];
+    if (this.iso(...a)[0] > this.iso(...b)[0]) [a, b] = [b, a];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const [ux, uy] = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+    const start = [a[0] + ux * 0.35 - e.n[0] * 0.4, a[1] + uy * 0.35 - e.n[1] * 0.4];
+    const [sx, sy] = this.iso(start[0], start[1], 0.02);
+    const [ex, ey] = this.iso(start[0] + ux, start[1] + uy, 0.02);
+    const k = (ey - sy) / (ex - sx);
+    const g = el("g", { class: "sign floor-sign", transform: `translate(${sx},${sy}) matrix(1,${k.toFixed(3)},0,1,0,0)` }, o);
     const busy = bay.agent.busy || 0;
     const words = bay.agent.name;
     const cooling = bay.agent.cooldown_until && Date.parse(bay.agent.cooldown_until) > now;
     const sub = bay.agent.missing ? "not configured" : `${busy}/${bay.agent.max_parallel}${cooling ? " · on a break" : ""}`;
-    const w = 44 + words.length * 7 + sub.length * 6.2;
-    el("rect", { x: -w / 2, y: -26, width: w, height: 24, rx: 12 }, g);
+    const w = 40 + words.length * 7 + sub.length * 6.2;
+    el("rect", { x: 0, y: -11, width: w, height: 22, rx: 11 }, g);
     if (bay.agent.kind === "claude") {
-      el("circle", { cx: -w / 2 + 13, cy: -14, r: 8, fill: palette.dark ? "#3a2a23" : "#fbeee8" }, g);
-      sparkInto(g, -w / 2 + 13, -14, 6.4);
+      el("circle", { cx: 12, cy: 0, r: 7.5, fill: palette.dark ? "#3a2a23" : "#fbeee8" }, g);
+      sparkInto(g, 12, 0, 6);
     } else {
-      el("circle", { cx: -w / 2 + 13, cy: -14, r: 8, fill: info.color }, g);
-      text(g, -w / 2 + 13, -10.6, info.letter, { "text-anchor": "middle", fill: "#fff", "font-size": 9.5, "font-weight": 700 });
+      el("circle", { cx: 12, cy: 0, r: 7.5, fill: info.color }, g);
+      text(g, 12, 3.2, info.letter, { "text-anchor": "middle", fill: "#fff", "font-size": info.letter.length > 1 ? 7 : 9, "font-weight": 700 });
     }
-    text(g, -w / 2 + 27, -10, words);
-    text(g, w / 2 - 10, -10, sub, { "text-anchor": "end", class: "sub" });
+    text(g, 25, 4, words);
+    text(g, w - 10, 4, sub, { "text-anchor": "end", class: "sub" });
   }
 
   runLabel(o, run, pad, now) {
@@ -1107,6 +1132,26 @@ export class Scene {
     this.frame({ x: Math.min(...xs) - 60, y: Math.min(...ys) - 150, w: Math.max(...xs) - Math.min(...xs) + 120, h: Math.max(...ys) - Math.min(...ys) + 190 }, true);
   }
 
+  focusBoard() {
+    const c = this.boardBounds;
+    if (!c) return;
+    const xs = c.map((q) => q[0]);
+    const ys = c.map((q) => q[1]);
+    this.frame({ x: Math.min(...xs) - 140, y: Math.min(...ys) - 60, w: Math.max(...xs) - Math.min(...xs) + 280, h: Math.max(...ys) - Math.min(...ys) + 160 }, true);
+  }
+
+  // Where a board point is on the screen, for popups that point at it.
+  toScreen([x, y]) {
+    const m = this.svg.getScreenCTM();
+    if (!m) return null;
+    return [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f];
+  }
+
+  podTop(agentName) {
+    const bay = this.layout && this.layout.bays.find((b) => b.agent.name === agentName);
+    return bay ? this.iso(bay.x0 + bay.w / 2, bay.y0 + bay.d / 2, 2.2) : null;
+  }
+
   focusLead() {
     const at = this.anchor("desk");
     if (at) this.frame({ x: at[0] - 240, y: at[1] - 200, w: 480, h: 300 }, true);
@@ -1140,6 +1185,7 @@ export class Scene {
   applyViewBox() {
     const v = this.viewBox;
     this.svg.setAttribute("viewBox", `${v.x} ${v.y} ${v.w} ${v.h}`);
+    if (this.onPan) this.onPan();
   }
 
   zoom(factor, cx = 0.5, cy = 0.5, animate = true) {
@@ -1174,27 +1220,33 @@ export class Scene {
     svg.addEventListener("pointerdown", (e) => {
       if (!this.viewBox || e.button !== 0) return;
       if (this.anim) cancelAnimationFrame(this.anim);
-      this.dragging = { x: e.clientX, y: e.clientY, v: { ...this.viewBox }, moved: false };
+      this.dragging = { id: e.pointerId, x: e.clientX, y: e.clientY, v: { ...this.viewBox }, moved: false };
     });
-    window.addEventListener("pointermove", (e) => {
+    svg.addEventListener("pointermove", (e) => {
       const d = this.dragging;
-      if (!d) return;
-      const box = svg.getBoundingClientRect();
-      const scale = d.v.w / box.width;
-      if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) > 4) d.moved = true;
+      if (!d || e.pointerId !== d.id) return;
+      if (!d.moved && Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) > 4) {
+        d.moved = true;
+        svg.setPointerCapture(e.pointerId);
+        svg.classList.add("panning");
+      }
       if (!d.moved) return;
-      svg.classList.add("panning");
+      const scale = d.v.w / svg.getBoundingClientRect().width;
       this.viewBox = { ...this.viewBox, x: d.v.x - (e.clientX - d.x) * scale, y: d.v.y - (e.clientY - d.y) * scale };
       this.applyViewBox();
     });
-    window.addEventListener("pointerup", () => {
-      if (this.dragging && this.dragging.moved) {
+    const end = (e) => {
+      const d = this.dragging;
+      if (!d || e.pointerId !== d.id) return;
+      if (d.moved) {
         const stop = (ev) => ev.stopPropagation();
         svg.addEventListener("click", stop, { capture: true, once: true });
         setTimeout(() => svg.removeEventListener("click", stop, { capture: true }), 0);
       }
       this.dragging = null;
       svg.classList.remove("panning");
-    });
+    };
+    svg.addEventListener("pointerup", end);
+    svg.addEventListener("pointercancel", end);
   }
 }

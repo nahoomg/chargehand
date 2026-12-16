@@ -18,6 +18,11 @@ const ui = {
   keep: store.get("keep") === "on",
   theme: store.get("theme", matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"),
   tab: "activity",
+  allAgents: store.get("allAgents") === "on",
+  room: new URLSearchParams(location.search).get("view") === "room",
+  pop: null, // the open popup: {type: "agent", agent} or {type: "backlog", ticket?}
+  openTickets: new Set(),
+  drafts: new Map(),
   query: "",
   selected: null, // {type: "run"|"lead"|"ticket", ...}
   activity: [],
@@ -77,6 +82,7 @@ const ICONS = {
   "btn-fit": "fit",
   "btn-rotate": "rotate",
   "btn-keep": "pin",
+  "btn-popout": "popout",
   "search-icon": "search",
 };
 for (const [id, name] of Object.entries(ICONS)) $(id).replaceChildren(icon(name, 20));
@@ -89,6 +95,19 @@ const scene = new Scene($("scene"), {
   },
   onHover: (what) => hover(what),
 });
+
+const pip = { win: null, scene: null };
+function fx(fn) {
+  for (const s of [scene, pip.scene]) if (s) fn(s, (kind, key) => s.anchor(kind, key));
+}
+let popFrame = 0;
+scene.onPan = () => {
+  if (popFrame) return;
+  popFrame = requestAnimationFrame(() => {
+    popFrame = 0;
+    placePop();
+  });
+};
 
 // --- connection ---
 async function connect() {
@@ -133,6 +152,14 @@ function visibleRuns(snap) {
     return t - (r.ended_at ? Date.parse(r.ended_at) : 0) < LINGER_MS;
   });
 }
+// An agent shows when it's in use: the default, busy, cooling down, or with runs on record.
+function inUse(snap, a) {
+  return a.default || a.busy > 0 || (a.cooldown_until && Date.parse(a.cooldown_until) > now()) || snap.runs.some((r) => r.agent === a.name);
+}
+function shownAgents(snap) {
+  return snap.agents.filter((a) => ui.allAgents || inUse(snap, a));
+}
+
 function viewModel(snap) {
   const integration = snap.integration || {};
   let merged = [];
@@ -142,7 +169,7 @@ function viewModel(snap) {
     merged = merged.concat(entry.merged);
     branch = ui.feature || Object.keys(integration).length === 1 ? entry.branch : null;
   }
-  return { agents: snap.agents, visible: visibleRuns(snap), tickets: snap.tickets.filter(inFeature), merged, branch, lead: snap.lead, now: now() };
+  return { agents: shownAgents(snap), visible: visibleRuns(snap), tickets: snap.tickets.filter(inFeature), merged, branch, lead: snap.lead, now: now() };
 }
 
 function onSnapshot(snap) {
@@ -153,12 +180,18 @@ function onSnapshot(snap) {
   ui.offset = Date.parse(snap.at) - Date.now();
   ui.lastSeen = Date.now();
   setLive("live");
+  for (const a of snap.agents) {
+    a.adapter = a.kind;
+    a.kind = a.product || a.kind;
+  }
   const prev = ui.snap;
   ui.snap = snap;
   fillFeatures(snap);
   $("repo").textContent = snap.repo;
   $("banner").hidden = !(snap.options.show_output || snap.options.show_prompts);
-  scene.render(viewModel(snap));
+  const model = viewModel(snap);
+  scene.render(model);
+  if (pip.scene) pip.scene.render({ ...model });
   if (prev) diff(prev, snap);
   else seedActivity(snap);
   renderRail(snap, prev);
@@ -166,6 +199,7 @@ function onSnapshot(snap) {
   $("empty").hidden = snap.runs.some(inFeature);
   if (ui.textView) renderText(snap);
   if (ui.selected) renderDetail(true);
+  if (ui.pop) renderPop(true);
 }
 
 // --- what changed: motion, activity and toasts ---
@@ -176,8 +210,10 @@ function diff(before, after) {
     const was = old.get(run.run);
     if (!was) {
       log("send", `Dispatched ${run.ticket} to ${run.agent}`, run.state, run.run);
-      scene.flash(run.run, "rising", 900);
-      scene.flyCard([scene.anchor("shelf"), scene.anchor("desk"), scene.anchor("run", run.run)], stateColor("running"), run.ticket);
+      fx((s, at) => {
+        s.flash(run.run, "rising", 900);
+        s.flyCard([at("shelf"), at("desk"), at("run", run.run)], stateColor("running"), run.ticket);
+      });
       continue;
     }
     if (was.state !== run.state) transition(run);
@@ -205,7 +241,6 @@ function diff(before, after) {
 }
 
 function transition(run) {
-  const at = (kind, key) => scene.anchor(kind, key);
   const id = run.run;
   switch (run.state) {
     case "running":
@@ -216,32 +251,38 @@ function transition(run) {
       break;
     case "review":
       log("search", `${run.ticket} is ready for review${run.gates ? ` · gates ${run.gates.overall}` : ""}`, "review", id);
-      scene.flyCard([at("run", id), at("desk")], stateColor("review"), run.ticket);
+      fx((s, at) => s.flyCard([at("run", id), at("desk")], stateColor("review"), run.ticket));
       break;
     case "integrated":
       log("merge", `${run.ticket} merged`, "integrated", id);
       toast(`${run.ticket} merged into the integration branch`, "integrated", "merge", id);
-      scene.sparkle(id, stateColor("integrated"));
-      scene.flash(id, "celebrate", 1500);
-      setTimeout(() => scene.flyCard([at("run", id), at("tower")], stateColor("integrated"), run.ticket), 450);
+      fx((s, at) => {
+        s.sparkle(id, stateColor("integrated"));
+        s.flash(id, "celebrate", 1500);
+        setTimeout(() => s.flyCard([at("run", id), at("tower")], stateColor("integrated"), run.ticket), 450);
+      });
       break;
     case "changes_requested":
     case "conflict":
       log("undo", `${run.ticket}: ${STATE_LABEL[run.state].toLowerCase()}`, run.state, id);
-      scene.flash(id, "sad", 1300);
-      scene.flyCard([at("run", id), at("desk"), at("shelf")], stateColor(run.state), run.ticket);
+      fx((s, at) => {
+        s.flash(id, "sad", 1300);
+        s.flyCard([at("run", id), at("desk"), at("shelf")], stateColor(run.state), run.ticket);
+      });
       break;
     case "failed": {
       const why = run.reason ? ` (${run.reason.replace(/_/g, " ")})` : "";
       log("error", `${run.ticket} failed${why}`, "failed", id);
       toast(`${run.ticket} failed${why}`, "failed", "error", id);
-      scene.puff(id);
-      scene.flash(id, "sad", 1300);
+      fx((s) => {
+        s.puff(id);
+        s.flash(id, "sad", 1300);
+      });
       break;
     }
     case "canceled":
       log("stop", `${run.ticket} was canceled`, "canceled", id);
-      scene.flash(id, "sinking", 1100);
+      fx((s) => s.flash(id, "sinking", 1100));
       break;
   }
 }
@@ -308,9 +349,10 @@ function renderRail(snap) {
     }),
   );
 
-  const max = Math.max(1, ...snap.agents.map((a) => a.usage_today.total_tokens || 0));
+  const shown = shownAgents(snap);
+  const max = Math.max(1, ...shown.map((a) => a.usage_today.total_tokens || 0));
   $("agents").replaceChildren(
-    ...snap.agents.map((agent) => {
+    ...shown.map((agent) => {
       const info = KINDS[agent.kind] || KINDS.other;
       const card = h("button", { class: "agent", type: "button", "aria-label": `${agent.name}: ${agent.busy} of ${agent.max_parallel} busy` });
       card.style.setProperty("--kind", info.color);
@@ -328,7 +370,7 @@ function renderRail(snap) {
         h("div", { class: "cool", "data-until": agent.cooldown_until || "" }),
       );
       card.addEventListener("click", () => {
-        scene.focusBay(agent.name);
+        select({ type: "agent", agent: agent.name });
         closeDrawers();
       });
       card.addEventListener("pointerenter", () => hover({ type: "agent", agent }));
@@ -336,6 +378,17 @@ function renderRail(snap) {
       return card;
     }),
   );
+  const unused = snap.agents.filter((a) => !inUse(snap, a)).length;
+  if (unused) {
+    const words = ui.allAgents ? "Hide agents not in use" : `Show ${unused} more configured agent${unused === 1 ? "" : "s"}`;
+    $("agents").append(
+      h("button", { class: "text-btn more-agents", type: "button", title: "Agents with no runs yet stay out of the way", onclick: () => {
+        ui.allAgents = !ui.allAgents;
+        store.set("allAgents", ui.allAgents ? "on" : "off");
+        onSnapshot(ui.snap);
+      } }, words),
+    );
+  }
 
   const lead = snap.lead || { state: "idle", name: "lead" };
   const isClaude = (lead.name || "").toLowerCase() === "claude";
@@ -441,15 +494,15 @@ function renderLists() {
     $("tab-runs").replaceChildren(...(nodes.length ? nodes : [h("div", { class: "nothing", text: ui.query ? "No run matches." : "No runs yet." })]));
   } else {
     const shown = tickets.filter(ticketMatches);
-    const order = ["running", "review", "ready", "blocked", "exhausted", "done"];
-    const words = { running: "In progress", review: "In review", ready: "Ready", blocked: "Blocked", exhausted: "Out of attempts", done: "Done" };
+    const order = ["active", "review", "ready", "blocked", "exhausted", "done"];
+    const words = { active: "In progress", review: "In review", ready: "Ready", blocked: "Blocked", exhausted: "Out of attempts", done: "Done" };
     const nodes = [];
     for (const state of [...order, ...new Set(shown.map((t) => t.state).filter((s) => !order.includes(s)))]) {
       const list = shown.filter((t) => t.state === state);
       if (!list.length) continue;
       nodes.push(h("div", { class: "group-title", text: `${words[state] || state} · ${list.length}` }));
       for (const t of list) {
-        const toneState = { done: "integrated", ready: "running", blocked: "preparing", exhausted: "failed", running: "running", review: "review" }[t.state] || "preparing";
+        const toneState = { done: "integrated", ready: "running", blocked: "preparing", exhausted: "failed", active: "running", review: "review" }[t.state] || "preparing";
         const ic = h("span", { class: "lead-ic tone" }, icon(t.state === "done" ? "check" : t.state === "blocked" ? "hourglass" : t.state === "exhausted" ? "error" : "list", 18));
         ic.style.setProperty("--tone", stateColor(toneState));
         const sub = t.waiting_on && t.waiting_on.length ? `Waits on ${t.waiting_on.join(", ")}` : `${t.attempts} attempt${t.attempts === 1 ? "" : "s"} used${t.agent ? ` · ${t.agent}` : ""}`;
@@ -471,6 +524,8 @@ function renderLists() {
 
 // --- selection and the detail sheet ---
 function select(what, focus = false) {
+  $("tooltip").hidden = true;
+  if (what.type === "agent" || what.type === "backlog") return openPop(what);
   ui.selected = what;
   scene.select(what.type === "run" ? what.run : null);
   if (focus) {
@@ -700,6 +755,247 @@ function renderText(snap) {
   );
 }
 
+// --- popups on the board ---
+function openPop(what) {
+  ui.pop = what;
+  if (what.type === "backlog" && what.ticket) ui.openTickets.add(what.ticket);
+  if (what.type === "agent") scene.focusBay(what.agent);
+  else scene.focusBoard();
+  closeDrawers();
+  renderPop();
+}
+
+function closePop() {
+  ui.pop = null;
+  $("pop").hidden = true;
+}
+
+function placePop() {
+  const pop = $("pop");
+  if (!ui.pop || pop.hidden) return;
+  if (matchMedia("(max-width: 700px)").matches) {
+    pop.classList.add("docked");
+    return;
+  }
+  pop.classList.remove("docked");
+  const at = ui.pop.type === "agent" ? scene.podTop(ui.pop.agent) : scene.boardAnchor;
+  const p = at && scene.toScreen(at);
+  const stage = $("stage").getBoundingClientRect();
+  if (!p) return;
+  const w = pop.offsetWidth;
+  const hgt = pop.offsetHeight;
+  const right = p[0] + 28 + w < stage.right - 8;
+  const left = right ? p[0] + 28 : Math.max(stage.left + 8, p[0] - 28 - w);
+  const top = Math.min(Math.max(stage.top + 8, p[1] - 60), stage.bottom - hgt - 8);
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+  pop.dataset.side = right ? "right" : "left";
+  pop.style.setProperty("--arrow-y", `${Math.min(Math.max(16, p[1] - top), hgt - 16)}px`);
+}
+
+function statTile(value, label) {
+  return h("div", { class: "stat" }, h("b", { text: value }), h("span", { text: label }));
+}
+
+function miniRun(run) {
+  const meta = ACTIVE.has(run.state) ? duration(elapsedOf(run)) : run.ended_at ? clock(run.ended_at) : "";
+  const line = run.last_line || {};
+  const step = ACTIVE.has(run.state) ? line.text || line.step || "" : run.summary || "";
+  return h(
+    "button",
+    { class: "mini-run", type: "button", onclick: () => select({ type: "run", run: run.run }, true) },
+    h("span", { class: "mini-title", text: `${run.ticket}${run.title ? ` · ${run.title}` : ""}` }),
+    h("span", { class: "mini-meta", text: meta }),
+    h("span", { class: "mini-sub" }, chipFor(run.state), step ? h("span", { class: "mini-step", text: step }) : null),
+  );
+}
+
+function agentPop(name) {
+  const snap = ui.snap;
+  const a = snap.agents.find((x) => x.name === name);
+  if (!a) return null;
+  const info = KINDS[a.kind] || KINDS.other;
+  const runs = snap.runs.filter((r) => r.agent === name);
+  const active = runs.filter((r) => ACTIVE.has(r.state));
+  const review = runs.filter((r) => r.state === "review");
+  const finished = runs.filter((r) => !ACTIVE.has(r.state) && r.state !== "review");
+  const merged = finished.filter((r) => r.state === "integrated").length;
+  const times = finished.filter((r) => r.started_at && r.ended_at).map((r) => (Date.parse(r.ended_at) - Date.parse(r.started_at)) / 1000);
+  const until = a.cooldown_until ? Date.parse(a.cooldown_until) - now() : 0;
+  const status = until > 0 ? `On a break: back in ${duration(until / 1000)}` : a.busy ? `Working on ${a.busy} of ${a.max_parallel} slots` : "Free: waiting for a ticket";
+  const body = [
+    h("div", { class: `pop-status ${until > 0 ? "cool" : a.busy ? "busy" : "free"}` }, icon(until > 0 ? "snow" : a.busy ? "bolt" : "checkCircle", 16), status),
+    h(
+      "div",
+      { class: "stats" },
+      statTile(tokens(a.usage_today.total_tokens), "tokens today"),
+      statTile(a.usage_today.cost !== null && a.usage_today.cost !== undefined ? `$${a.usage_today.cost.toFixed(2)}` : "–", "cost today"),
+      statTile(finished.length ? `${Math.round((merged / finished.length) * 100)}%` : "–", `merged (${merged}/${finished.length})`),
+      statTile(times.length ? duration(times.reduce((x, y) => x + y, 0) / times.length) : "–", "average run"),
+    ),
+  ];
+  const section = (title, list) => (list.length ? [h("div", { class: "pop-section", text: title }), ...list.map(miniRun)] : []);
+  body.push(...section("Working on", active), ...section("Waiting for your review", review), ...section("Recently", finished.slice(0, 4)));
+  if (!active.length && !review.length && !finished.length) body.push(h("p", { class: "pop-note", text: "No runs yet." }));
+  if (a.skills && a.skills.length) body.push(h("div", { class: "pop-section", text: "Skills" }), h("div", { class: "skills" }, ...a.skills.map((x) => h("span", { class: "skill", text: x }))));
+  const ready = snap.tickets.filter((t) => inFeature(t) && t.state === "ready");
+  if (ready.length && a.busy < a.max_parallel && until <= 0) {
+    body.push(h("div", { class: "pop-section", text: `Give it ${ready[0].ticket}` }), command(`chargehand dispatch ${ready[0].ticket} --agent ${a.name}`));
+  }
+  body.push(
+    h(
+      "div",
+      { class: "pop-actions" },
+      h("button", { class: "tonal-btn", type: "button", onclick: () => {
+        $("search").value = a.name;
+        ui.query = a.name;
+        setTab("runs");
+        $("app").classList.add("side-open");
+      } }, icon("list", 18), "All its runs"),
+    ),
+  );
+  return {
+    head: [avatar(a.kind, 40), h("div", { class: "pop-titles" }, h("b", { text: a.name }), h("span", { text: `${info.label}${a.model ? ` · ${a.model}` : ""}${a.default ? " · default" : ""}` }))],
+    body,
+  };
+}
+
+const TICKET_TONE = { done: "integrated", ready: "running", blocked: "preparing", exhausted: "failed", active: "running", review: "review" };
+const TICKET_WORDS = { active: "In progress", review: "In review", ready: "Ready", blocked: "Blocked", exhausted: "Out of attempts", done: "Done" };
+
+function ticketItem(t) {
+  const item = h("details", { class: "ticket", "data-ticket": t.ticket });
+  item.open = ui.openTickets.has(t.ticket);
+  item.addEventListener("toggle", () => (item.open ? ui.openTickets.add(t.ticket) : ui.openTickets.delete(t.ticket)));
+  const dot = h("i", { class: "tdot" });
+  dot.style.setProperty("--tone", stateColor(TICKET_TONE[t.state] || "preparing"));
+  item.append(h("summary", {}, dot, h("span", { class: "tname", text: t.ticket }), h("span", { class: "ttitle", text: t.title })));
+  const dl = h("dl", { class: "facts small" });
+  fact(dl, "State", TICKET_WORDS[t.state] || t.state);
+  fact(dl, "Waits on", t.waiting_on && t.waiting_on.length ? t.waiting_on.join(", ") : null);
+  fact(dl, "Attempts", t.attempts);
+  fact(dl, "Agent", t.agent);
+  item.append(dl);
+  const runs = ui.snap.runs.filter((r) => r.ticket === t.ticket);
+  if (runs.length) item.append(...runs.slice(0, 3).map(miniRun));
+  if (t.state === "ready") item.append(command(`chargehand dispatch ${t.ticket}`));
+  if (t.state !== "done") {
+    const area = h("textarea", { rows: 2, placeholder: "Ask for a change: split it, reword it, add a check, raise its priority…", "aria-label": `Change to ask for on ${t.ticket}` });
+    area.value = ui.drafts.get(t.ticket) || "";
+    area.addEventListener("input", () => ui.drafts.set(t.ticket, area.value));
+    const send = h("button", { class: "tonal-btn", type: "button" }, icon("copy", 16), "Copy request for Claude");
+    send.addEventListener("click", () => {
+      const ask = area.value.trim();
+      if (!ask) {
+        area.focus();
+        return;
+      }
+      const words = `Please change Chargehand ticket ${t.ticket} ("${t.title}"): ${ask}\nEdit its ticket file, then run \`chargehand tickets\` to check that it still parses.`;
+      navigator.clipboard?.writeText(words).then(() => {
+        toast("Request copied. Paste it into your Claude Code session.", "integrated", "check");
+        ui.drafts.delete(t.ticket);
+        area.value = "";
+      });
+    });
+    item.append(h("div", { class: "ask" }, area, send));
+  }
+  return item;
+}
+
+function backlogPop() {
+  const tickets = ui.snap.tickets.filter(inFeature);
+  const count = (st) => tickets.filter((t) => t.state === st).length;
+  const order = ["ready", "blocked", "exhausted", "active", "review", "done"];
+  const body = [
+    h(
+      "div",
+      { class: "stats" },
+      statTile(String(count("ready")), "ready"),
+      statTile(String(count("blocked")), "blocked"),
+      statTile(String(count("active") + count("review")), "in progress"),
+      statTile(String(count("done")), "done"),
+    ),
+  ];
+  for (const st of order) {
+    const list = tickets.filter((t) => t.state === st);
+    if (!list.length) continue;
+    body.push(h("div", { class: "pop-section", text: `${st === "ready" ? "Pinned, ready to go" : TICKET_WORDS[st]} · ${list.length}` }));
+    if (st === "done") body.push(h("p", { class: "pop-note", text: list.map((t) => t.ticket).join(", ") }));
+    else body.push(...list.map(ticketItem));
+  }
+  if (!tickets.length) body.push(h("p", { class: "pop-note", text: "No tickets for this feature." }));
+  body.push(h("p", { class: "pop-note", text: "The board is read-only. Claude, your lead, edits the ticket files, so a change goes to it as a request." }));
+  return {
+    head: [h("span", { class: "pop-icon" }, icon("pin", 22)), h("div", { class: "pop-titles" }, h("b", { text: "Backlog board" }), h("span", { text: `${tickets.filter((t) => t.state !== "done").length} planned · ${count("done")} done` }))],
+    body,
+  };
+}
+
+function renderPop(refresh = false) {
+  const pop = $("pop");
+  if (!ui.snap || !ui.pop) return;
+  if (refresh && pop.contains(document.activeElement)) return placePop();
+  const content = ui.pop.type === "agent" ? agentPop(ui.pop.agent) : backlogPop();
+  if (!content) return closePop();
+  const scroll = pop.querySelector(".pop-body")?.scrollTop || 0;
+  const close = h("button", { class: "icon-btn", "aria-label": "Close", title: "Close (Esc)", onclick: closePop }, icon("close", 20));
+  const body = h("div", { class: "pop-body" }, ...content.body);
+  pop.replaceChildren(h("div", { class: "pop-head" }, ...content.head, close), body);
+  const fresh = pop.hidden;
+  pop.hidden = false;
+  if (fresh) pop.classList.remove("in");
+  body.scrollTop = scroll;
+  placePop();
+  if (fresh) {
+    void pop.offsetWidth;
+    pop.classList.add("in");
+    if (ui.pop.ticket) pop.querySelector(`[data-ticket="${CSS.escape(ui.pop.ticket)}"]`)?.scrollIntoView({ block: "center" });
+  }
+}
+
+// --- pop the room out into its own small window ---
+async function popOut() {
+  if (pip.win) {
+    pip.win.close();
+    return;
+  }
+  if (!window.documentPictureInPicture) {
+    window.open("/?view=room", "chargehand-room", "popup,width=900,height=620");
+    return;
+  }
+  const win = await documentPictureInPicture.requestWindow({ width: 820, height: 560 });
+  const doc = win.document;
+  doc.documentElement.dataset.theme = ui.theme;
+  const link = doc.createElement("link");
+  link.rel = "stylesheet";
+  link.href = new URL("/style.css", location.href).href;
+  doc.head.append(link);
+  doc.title = "Chargehand room";
+  doc.body.className = "pip";
+  const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "pip-scene");
+  doc.body.append(svg);
+  pip.win = win;
+  pip.scene = new Scene(svg, {
+    onSelect: (what) => {
+      window.focus();
+      select(what, true);
+    },
+    onHover: () => {},
+  });
+  pip.scene.motion = ui.motion;
+  pip.scene.rotation = scene.rotation;
+  link.addEventListener("load", () => ui.snap && pip.scene && pip.scene.render(viewModel(ui.snap)));
+  if (ui.snap) pip.scene.render(viewModel(ui.snap));
+  win.addEventListener("resize", () => pip.scene && pip.scene.fit(false));
+  win.addEventListener("pagehide", () => {
+    pip.win = null;
+    pip.scene = null;
+    $("btn-popout").setAttribute("aria-pressed", "false");
+  });
+  $("btn-popout").setAttribute("aria-pressed", "true");
+}
+
 // --- controls ---
 function setText(on) {
   ui.textView = on;
@@ -733,6 +1029,8 @@ function setTheme(theme) {
   $("btn-theme").title = theme === "dark" ? "Light theme" : "Dark theme";
   store.set("theme", theme);
   readPalette();
+  if (pip.win) pip.win.document.documentElement.dataset.theme = theme;
+  if (pip.scene) pip.scene.repaint();
   if (ui.snap) {
     scene.repaint();
     renderRail(ui.snap);
@@ -758,6 +1056,7 @@ $("btn-rotate").addEventListener("click", () => scene.rotate());
 $("btn-zoom-in").addEventListener("click", () => scene.zoom(1.3));
 $("btn-zoom-out").addEventListener("click", () => scene.zoom(1 / 1.3));
 $("btn-fit").addEventListener("click", () => scene.fit());
+$("btn-popout").addEventListener("click", () => popOut().catch((e) => toast(`Can't pop out the room: ${e.message}`, "failed", "error")));
 $("btn-rail").addEventListener("click", () => {
   $("app").classList.toggle("rail-open");
   $("app").classList.remove("side-open");
@@ -814,6 +1113,7 @@ window.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === "Escape") {
     if (!$("help").hidden) return setHelp(false);
+    if (ui.pop) return closePop();
     if (ui.selected) return closeDetail();
     return closeDrawers();
   }
@@ -829,6 +1129,7 @@ window.addEventListener("keydown", (e) => {
     "=": () => scene.zoom(1.3),
     "-": () => scene.zoom(1 / 1.3),
     0: () => scene.fit(),
+    p: () => $("btn-popout").click(),
   };
   const action = keys[e.key];
   if (action) {
@@ -845,6 +1146,10 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
   if (!localStorage.getItem("ch.theme")) setTheme(e.matches ? "dark" : "light");
 });
 
+if (ui.room) {
+  document.body.classList.add("room-only");
+  document.title = "Chargehand room";
+}
 setTheme(ui.theme);
 setText(ui.textView);
 setMotion(ui.motion);
@@ -858,6 +1163,12 @@ setInterval(() => {
     scene.tick(model.now);
   }
   tickRail();
+  if (pip.scene && pip.scene.view) {
+    pip.scene.view.now = model.now;
+    if (model.visible.length !== pip.scene.view.visible.length) pip.scene.render({ ...model });
+    else pip.scene.tick(model.now);
+  }
+  if (ui.pop) renderPop(true);
   if (ui.tab !== "tickets" && !$("side").contains(document.activeElement)) renderLists();
   if (ui.selected && ui.selected.type === "run") renderDetail(true);
 }, 1000);

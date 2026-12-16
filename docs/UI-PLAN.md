@@ -247,6 +247,7 @@ Three levels, all from the same snapshot:
     {
       "name": "agy",
       "kind": "agy",
+      "product": "agy",
       "max_parallel": 2,
       "busy": 1,
       "account": "agy",
@@ -283,7 +284,7 @@ Three levels, all from the same snapshot:
 }
 ```
 
-`last_line.text` is `null` unless `--show-output`. Gate names are whatever `gates.json` records, so Phase 7's cross-review fits in later.
+`product` is the agent's kind, or for a command agent the known product its program is (cursor, grok, aider, opencode, copilot and others), else `command`; the program's path isn't sent. The page shows only agents in use (the default, busy, cooling down or with runs). `last_line.text` is `null` unless `--show-output`. Gate names are whatever `gates.json` records, so Phase 7's cross-review fits in later.
 
 ## 7. Where it fits
 
