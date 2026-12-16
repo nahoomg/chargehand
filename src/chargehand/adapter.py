@@ -44,6 +44,7 @@ class WorkerCommand:
     stdin: str  # "devnull" or "pty"
     input_text: str | None  # the stream-json event for stdin, when prompt_via = "stream"
     binary_dirs: tuple[Path, ...]  # where the binary lives, which the sandbox ro-binds
+    watched: tuple[Path, ...] = ()  # guarded paths absent at the start: planted if made
 
 
 def agent_named(config: Config, name: str) -> Agent:
@@ -106,10 +107,29 @@ def build(
         brief=run_dir / paths.BRIEF if agent.kind == "command" else None,
         out=out,
         hidden=hidden_state_dirs(config, agent),
+        guarded=guarded_paths(agent),
     )
     argv = sandbox.wrap(mode, config.sandbox, [*prefix, *argv], run_dir / paths.WS, binds)
     env = worker_env(config, run_id, agent)
-    return WorkerCommand(tuple(argv), env, agent.stdin_mode, input_text, binary_dirs)
+    watched = ()
+    if mode == "bwrap":  # what the sandbox could only leave writable
+        watched = tuple(p for p in (*binds.hidden, *binds.guarded) if not os.path.lexists(p))
+    return WorkerCommand(tuple(argv), env, agent.stdin_mode, input_text, binary_dirs, watched)
+
+
+# The files and directories in a kind's state directory that its CLI loads as config,
+# instructions or code: a worker that wrote them would run unsandboxed in the human's next
+# session (SPEC §6.5).
+CONFIG_FILES = {
+    "codex": ("config.toml", "AGENTS.md", "AGENTS.override.md", "prompts", "rules"),
+    "gemini": ("settings.json", "GEMINI.md", ".env", "extensions", "commands"),
+}
+
+
+def guarded_paths(agent: Agent) -> tuple[Path, ...]:
+    """The config paths of `agent`'s kind in each of its state directories (CONFIG_FILES)."""
+    names = CONFIG_FILES.get(agent.kind, ())
+    return tuple(state / name for state in agent.state_dirs for name in names)
 
 
 def hidden_state_dirs(config: Config, agent: Agent) -> tuple[Path, ...]:

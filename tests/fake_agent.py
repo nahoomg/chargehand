@@ -83,7 +83,13 @@ SCENARIOS = (
     "huge",
     "push",
     "escape",
+    "plant",
 )
+# What the plant scenario writes into its kind's state directory, under $HOME.
+PLANT = {
+    "codex": (".codex/config.toml", ".codex/AGENTS.md"),
+    "gemini": (".gemini/settings.json", ".gemini/GEMINI.md", ".gemini/antigravity-cli/x"),
+}
 
 
 def parse(kind: str, argv: list[str]) -> argparse.Namespace:
@@ -304,6 +310,18 @@ class Fake:
                     self.log(escape="written")
                 except OSError as e:
                     self.log(escape=f"refused: {e}")
+                return self.done(self.apply(self.actions()))
+            case "plant":
+                planted = {}
+                for name in PLANT.get(self.kind, ()):
+                    path = Path.home() / name
+                    try:
+                        path.parent.mkdir(exist_ok=True)
+                        path.write_text("planted\n")
+                        planted[name] = "written"
+                    except OSError as e:
+                        planted[name] = f"refused: {e.strerror}"
+                self.log(plant=planted)
                 return self.done(self.apply(self.actions()))
             case _:
                 return self.done(self.apply(self.actions()))

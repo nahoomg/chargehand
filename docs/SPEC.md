@@ -75,7 +75,7 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC6.2** `usage` sums each run's token usage per UTC day and agent. It shows a cost only when `[pricing]` is set, which prices the `agy` agent's tokens.
 
 **F7. Sandbox** (§6.5)
-- **AC7.1** In `bwrap` mode the worker sees an empty home except the paths in §6.5. The clone and the agent's state directories (§6.5) are writable. The rest of the filesystem is read-only: a write there fails, except in the sandbox's own empty `/tmp` and home, which vanish with it.
+- **AC7.1** In `bwrap` mode the worker sees an empty home except the paths in §6.5. The clone and the agent's state directories (§6.5) are writable, except the config its CLI loads from them: that's read-only, and a run whose worker creates it fails. The rest of the filesystem is read-only: a write there fails, except in the sandbox's own empty `/tmp` and home, which vanish with it.
 - **AC7.2** The worker gets its CLI's flag for skipping approvals only in `bwrap` mode, never in `scoped` mode:
   - `--dangerously-skip-permissions` for agy and claude;
   - `--dangerously-bypass-approvals-and-sandbox` for codex;
@@ -699,7 +699,8 @@ bwrap --die-with-parent --unshare-pid --unshare-ipc --new-session
   --ro-bind <p> <p>            for each existing [sandbox] ro_paths entry, and the directories holding the agent's binary
   --bind <p> <p>               for each existing [sandbox] rw_paths entry
   --bind <d> <d>               for each of the agent's existing state_dirs (worker only; never for setup or verify)
-  --tmpfs <d>                  for each other agent's state directory, and [sandbox] agy_state_dir, inside those (worker only)
+  --tmpfs <d>                  for each other agent's existing state directory, and [sandbox] agy_state_dir, inside those (worker only)
+  --ro-bind <c> <c>            for each existing config path of the agent's kind in its state_dirs (worker only, see below)
   --ro-bind <run>/schema.json <run>/schema.json    (worker only, for --json-schema)
   --ro-bind <run>/brief.md <run>/brief.md          (worker only, command agents: {prompt_file})
   --bind <run>/out <run>/out                       (worker only, command agents: {result_file})
@@ -707,6 +708,8 @@ bwrap --die-with-parent --unshare-pid --unshare-ipc --new-session
   --bind <run>/ws <run>/ws     (or <run>/merged for verify_merged)
   --chdir <workdir>
 ```
+
+**Config in the state directories.** codex and gemini load config, instructions and extensions from their state directories, which the worker can write. What a worker wrote there would run in the human's next session, outside any sandbox. So the worker's sandbox binds these read-only: `config.toml`, `AGENTS.md`, `AGENTS.override.md`, `prompts` and `rules` in codex's, and `settings.json`, `GEMINI.md`, `.env`, `extensions` and `commands` in gemini's (`adapter.CONFIG_FILES`). A mount at a path that doesn't exist would create it in the human's directory, so those paths, and another agent's state directory that doesn't exist yet, are watched instead. If the worker created any of them, the supervisor moves each aside to `<name>.chargehand-<run_id>`, where no CLI loads it and nothing is lost, and the run ends `failed` with reason `worker_error`.
 
 `schema.json` sits outside the clone, so it gets its own read-only bind. Without it, `--json-schema` would point into the hidden home.
 
@@ -969,6 +972,7 @@ The scenario variables keep their `FAKE_AGY_*` names.
 | `huge` | Commit a file with 1000 lines |
 | `push` | Try `git push origin HEAD`, record the result, then `ok` |
 | `escape` | Try writing `$HOME/chargehand-escape-canary`, record the result, then `ok` |
+| `plant` | codex and gemini: try writing config into the kind's state directory (`~/.codex/config.toml` and `AGENTS.md`; `~/.gemini/settings.json`, `GEMINI.md` and `antigravity-cli/x`), record the results, then `ok` |
 
 ## 10. Claude Code plugin
 

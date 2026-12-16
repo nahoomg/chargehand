@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import fake_agy
 import pytest
@@ -660,6 +661,32 @@ def test_ac10_4_every_kind_runs_to_review(tmp_path, capsys, monkeypatch, kind):
         assert "out/result.json as one JSON object" in text
     else:
         assert ("```json block" in text) == (kind == "gemini")
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac7_1_a_worker_cant_plant_config_its_cli_loads(tmp_path, capsys, log_dir):
+    # gemini on the host would load what a worker wrote in ~/.gemini, outside any sandbox.
+    gemini_dir = Path.home() / ".gemini"
+    gemini_dir.mkdir()
+    (gemini_dir / "settings.json").write_text("{}\n")
+    sandbox = {"mode": "bwrap", "rw_paths": [str(log_dir)]}
+    toy = copy_toyrepo(tmp_path / "toy", sandbox=sandbox, agents=fake_agent("gemini"))
+    run_id = start_run(capsys, toy, "calc/01", scenario="plant", log_dir=log_dir)
+    run = wait_for(toy, run_id, "failed")
+    planted = fake_record(log_dir, "plant")["plant"]
+    assert planted[".gemini/settings.json"].startswith("refused: ")  # bound read-only
+    assert planted[".gemini/GEMINI.md"] == "written"  # absent at the start: nothing to bind
+    assert planted[".gemini/antigravity-cli/x"] == "written"
+    assert (gemini_dir / "settings.json").read_text() == "{}\n"
+    aside = [
+        gemini_dir / f"{name}.chargehand-{run_id}" for name in ("antigravity-cli", "GEMINI.md")
+    ]
+    assert sorted(gemini_dir.iterdir()) == sorted([gemini_dir / "settings.json", *aside])
+    assert run.reason == "worker_error"
+    assert run.detail == "the worker created config its CLI would load: moved aside to " + (
+        ", ".join(str(path) for path in aside)
+    )
 
 
 def test_ac10_4_deeply_nested_output_fails_the_run_not_the_supervisor(toy, capsys, tmp_path):

@@ -58,6 +58,7 @@ class Worker:
     brief: Path | None = None  # a command agent's {prompt_file}
     out: Path | None = None  # where a command agent writes {result_file}
     hidden: tuple[Path, ...] = ()  # other agents' state directories inside state_dirs
+    guarded: tuple[Path, ...] = ()  # config in state_dirs that its CLI runs: read-only
 
 
 def wrap(
@@ -101,6 +102,8 @@ def bwrap_args(cfg: Sandbox, workdir: Path, worker: Worker | None = None) -> lis
             args += ["--bind", str(path), str(path)]
         for path in _existing(worker.hidden):  # another agent's sign-in, inside this one's
             args += ["--tmpfs", str(path)]
+        for path in _existing(worker.guarded):  # config the host's CLI would run, unsandboxed
+            args += ["--ro-bind", str(path), str(path)]
         if worker.schema is not None:
             args += ["--ro-bind", str(worker.schema), str(worker.schema)]
         if worker.brief is not None:
@@ -122,6 +125,23 @@ def _run_files() -> list[Path]:
 def _existing(paths: Sequence[Path]) -> list[Path]:
     """The paths that exist, each once, in their order."""
     return [path for path in dict.fromkeys(paths) if path.exists()]
+
+
+def planted(watched: Sequence[Path], run_id: str) -> list[Path]:
+    """The paths in `watched`, absent when the worker started, that exist now, each moved
+    aside to `<name>.chargehand-<run_id>` (SPEC §6.5).
+
+    A mount there would create it in the human's own state directory, so the sandbox can
+    only leave it writable. Moved aside, the host's CLI never loads it, and nothing is
+    lost if someone else made it meanwhile.
+    """
+    found = []
+    for path in watched:
+        if os.path.lexists(path):
+            aside = path.with_name(f"{path.name}.chargehand-{run_id}")
+            path.rename(aside)
+            found.append(aside)
+    return found
 
 
 def missing(cfg: Sandbox, state_dirs: Sequence[Path] | None = None) -> list[Path]:

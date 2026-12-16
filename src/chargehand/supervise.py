@@ -254,10 +254,14 @@ class Supervisor:
                 )
             except ProcError as e:  # it couldn't start, or its group wouldn't die
                 fetch_back_quietly(self.repo, current)
-                self.end("failed", reason="worker_error", detail=str(e))
+                self.end("failed", reason="worker_error", detail=self.planted(command) or str(e))
                 return
         killed = f", stopped for {finished.killed}" if finished.killed else ""
         log(f"worker exited {finished.returncode}{killed} after {finished.seconds:.1f}s")
+        if planted := self.planted(command):
+            fetch_back_quietly(self.repo, current)
+            self.end("failed", reason="worker_error", detail=planted)
+            return
         result = reader.result(self.run_dir)
         if result is not None:
             state.write_json(self.run_dir / paths.RESULT, result)
@@ -304,6 +308,20 @@ class Supervisor:
             return
         current = self.move("gating", **changes)
         self.gate(cfg, agent, current, git_changes, outcome.output)
+
+    def planted(self, command: adapter.WorkerCommand) -> str | None:
+        """Why the run fails if the worker created config its CLI would load on the host,
+        which is then moved aside (SPEC §6.5), else None."""
+        try:
+            moved = sandbox.planted(command.watched, self.run_id)
+        except OSError as e:
+            return f"the worker created config outside its sandbox, which can't be moved: {e}"
+        if not moved:
+            return None
+        log(f"moved aside what the worker created in its state directories: {moved}")
+        return "the worker created config its CLI would load: moved aside to " + ", ".join(
+            str(path) for path in moved
+        )
 
     def gate(
         self,
