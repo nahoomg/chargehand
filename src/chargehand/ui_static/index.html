@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Chargehand · live</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header id="hud">
+    <div class="brand">
+      <img src="/favicon.svg" alt="" width="22" height="22">
+      <b>Chargehand</b>
+      <span id="repo" class="repo"></span>
+      <select id="feature" aria-label="Feature"></select>
+    </div>
+    <div id="stats" class="stats" aria-label="Totals"></div>
+    <div class="tools">
+      <span id="age" class="age"></span>
+      <span id="live" class="live" data-state="connecting">connecting</span>
+      <button id="btn-text" aria-pressed="false" title="Text view (T)">Text</button>
+      <button id="btn-motion" aria-pressed="true" title="Animations (M)">Motion</button>
+      <button id="btn-keep" aria-pressed="false" title="Keep finished runs on the board (K)">Keep</button>
+      <button id="btn-rotate" title="Turn the board (R)" aria-label="Turn the board">⟳</button>
+      <button id="btn-zoom-out" title="Zoom out (-)" aria-label="Zoom out">−</button>
+      <button id="btn-zoom-in" title="Zoom in (+)" aria-label="Zoom in">+</button>
+      <button id="btn-fit" title="Fit the board (0)">Fit</button>
+    </div>
+  </header>
+  <div id="agents" class="agents" aria-label="Agents"></div>
+  <main>
+    <svg id="scene" role="img" aria-label="The lead's desk and each agent's stations" xmlns="http://www.w3.org/2000/svg"></svg>
+    <section id="textview" class="textview" hidden></section>
+    <div id="feed" class="feed" aria-hidden="true"></div>
+    <aside id="panel" class="panel" hidden>
+      <div class="panel-head">
+        <h2 id="panel-title"></h2>
+        <button id="panel-close" aria-label="Close">✕</button>
+      </div>
+      <div id="panel-body"></div>
+    </aside>
+    <div id="banner" class="banner" hidden>Worker text is visible on this page. It's redacted, not vetted.</div>
+    <div id="gate" class="gate" hidden>
+      <h2>This page needs its link</h2>
+      <p>Open the URL that <code>chargehand ui</code> printed. It carries the token that lets this tab read the board.</p>
+    </div>
+    <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  </main>
+  <div id="announce" class="sr-only" aria-live="polite"></div>
+  <noscript><p class="noscript">This view needs JavaScript. <a href="/text">The plain text view</a> works without it.</p></noscript>
+</body>
+</html>
