@@ -30,6 +30,12 @@ CONFIG = re.compile(r"chargehand\.toml")
 WRITES = re.compile(
     r"(>|\btee\b|\bsed\b[^;&|]*\s-i|\bperl\b[^;&|]*\s-i|\bmv\b|\bcp\b|\brm\b|\btruncate\b)"
 )
+# Redirections that write no file: a duplicated descriptor such as 2>&1, or /dev/null.
+NO_FILE_REDIRECT = re.compile(r"\d*(>&\s*(\d+|-)|&?>>?\s*/dev/null)")
+# Commands that write or remove every file they name, and those that write only the last.
+WRITE_ANY = {"tee", "mv", "rm", "truncate", "shred", "unlink"}
+WRITE_LAST = {"cp", "install", "ln", "rsync"}
+IN_PLACE = {"sed": re.compile(r"-[A-Za-z]*i.*|--in-place.*"), "perl": re.compile(r"-[A-Za-z]*i.*")}
 EDIT_TOOLS = ("Edit", "Write", "NotebookEdit")
 
 # Commands that run the words after them as a command.
@@ -149,6 +155,60 @@ def check_simple(simple: list[str], depth: int) -> str | None:
     return None
 
 
+def writes_config(command: str, depth: int = 0) -> bool:
+    """Whether `command` writes, moves or removes chargehand.toml: a redirection into it, or
+    a command that writes the files it names. Merely naming the file, as `grep x
+    chargehand.toml 2>/dev/null` or a heredoc that mentions it does, is no write."""
+    if depth > MAX_DEPTH:
+        return True
+    if not CONFIG.search(command):
+        return False
+    if any(writes_config(inner, depth + 1) for inner in substitutions(command)):
+        return True
+    try:
+        found_words = words(command)
+    except ValueError:  # no words to go by: any write in a command that names the file
+        return bool(WRITES.search(NO_FILE_REDIRECT.sub(" ", " ".join(command.split()))))
+    simple: list[str] = []
+    for word in [*found_words, ";"]:
+        if word and set(word) <= set(";&|()"):
+            if simple_writes_config(simple, depth):
+                return True
+            simple = []
+        else:
+            simple.append(word)
+    return False
+
+
+def simple_writes_config(simple: list[str], depth: int) -> bool:
+    """Whether the simple command `simple` writes chargehand.toml."""
+    for i in range(len(simple) - 1):  # a redirection into the file
+        if ">" in simple[i] and set(simple[i]) <= set("<>&|") and CONFIG.search(simple[i + 1]):
+            return True
+    names = [word for word in simple if not (word and set(word) <= set("<>&|"))]
+    for i, word in enumerate(names):
+        head, rest = Path(word).name, names[i + 1 :]
+        if head in WRITE_ANY and any(CONFIG.search(arg) for arg in rest):
+            return True
+        if head in WRITE_LAST and rest and CONFIG.search(rest[-1]):
+            return True
+        in_place = head in IN_PLACE and any(IN_PLACE[head].fullmatch(arg) for arg in rest)
+        if in_place and any(CONFIG.search(arg) for arg in rest):
+            return True
+        if head == "dd" and any(arg.startswith("of=") and CONFIG.search(arg) for arg in rest):
+            return True
+        if head in COMMAND_STRING:
+            for j, arg in enumerate(rest):
+                given = None
+                if arg.startswith("--command="):
+                    given = arg.partition("=")[2]
+                elif SHELL_COMMAND.fullmatch(arg) and j + 1 < len(rest):
+                    given = rest[j + 1]
+                if given is not None and writes_config(given, depth + 1):
+                    return True
+    return False
+
+
 def substitutions(command: str) -> list[str]:
     """The text inside each `$(...)`, `<(...)`, `>(...)` and backquoted part of `command`.
 
@@ -198,7 +258,7 @@ def main() -> None:
             block("--dangerously-skip-permissions is only for workers inside the sandbox.")
         if found == "agy":
             block("start workers with `chargehand dispatch`, not by running agy directly.")
-        if not allow_config and CONFIG.search(flat) and WRITES.search(flat):
+        if not allow_config and writes_config(command):
             block("only the human edits chargehand.toml.")
     elif tool in EDIT_TOOLS:
         path = tool_input.get("file_path", tool_input.get("notebook_path"))
