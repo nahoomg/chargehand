@@ -606,10 +606,10 @@ Each worker runs as follows:
 - The environment is the one above, with the kind's own fixed variables instead of agy's.
 - The result has `status` `SUCCESS` or `ERROR`.
 
-Each kind's `binary` and `extra_args` can't carry these flags, in any spelling with or without `=`:
-- codex: `--dangerously-bypass-approvals-and-sandbox`, `--yolo`, `--sandbox` and `-s`;
-- claude: `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions` and `--permission-mode`;
-- gemini: `--yolo`, `-y` and `--approval-mode`.
+Each kind's `binary` and `extra_args` can't carry these flags, in any spelling with or without `=`, because Chargehand sets them or they widen what a worker may do without asking:
+- codex: `--dangerously-bypass-approvals-and-sandbox`, `--yolo`, `--sandbox`, `-s`, `--full-auto`, `--ask-for-approval` and `-a`, and a `-c`/`--config` override of `approval_policy`, `sandbox_mode` or `sandbox_workspace_write`, its value the next word or joined to the flag;
+- claude: `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--permission-mode`, `--allowedTools`, `--allowed-tools`, `--disallowedTools`, `--disallowed-tools`, `--settings`, `--permission-prompt-tool`, `--add-dir` and `--mcp-config`;
+- gemini: `--yolo`, `-y`, `--approval-mode` and `--allowed-tools`.
 
 **codex**
 ```text

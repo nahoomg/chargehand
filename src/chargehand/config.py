@@ -6,7 +6,7 @@ The defaults are the template that `chargehand init` writes, so the two can't dr
 import re
 import shlex
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -519,13 +519,38 @@ _KIND_DEFAULTS: dict[str, dict[str, object]] = {
         ],
     },
 }
-# The approval and sandbox flags Chargehand sets itself, which no config may pass (AC7.2).
+# The approval and sandbox flags Chargehand sets itself, and the ones that widen what a
+# worker may do without asking, which no config may pass (AC7.2).
 _KIND_FLAGS = {
     "agy": _SKIP_PERMISSIONS,
-    "codex": re.compile(r"--(dangerously-bypass-approvals-and-sandbox|yolo|sandbox)(=.*)?|-s.*"),
-    "claude": re.compile(r"--(allow-)?dangerously-skip-permissions(=.*)?|--permission-mode(=.*)?"),
-    "gemini": re.compile(r"--(yolo|approval-mode)(=.*)?|-y"),
+    "codex": re.compile(
+        r"--(dangerously-bypass-approvals-and-sandbox|yolo|sandbox|full-auto|ask-for-approval)"
+        r"(=.*)?|-[sa].*"
+    ),
+    "claude": re.compile(
+        r"--((allow-)?dangerously-skip-permissions|permission-mode|allowedTools|allowed-tools"
+        r"|disallowedTools|disallowed-tools|settings|permission-prompt-tool|add-dir|mcp-config)"
+        r"(=.*)?"
+    ),
+    "gemini": re.compile(r"--(yolo|approval-mode|allowed-tools)(=.*)?|-y"),
 }
+# codex's -c/--config: a `key=value` override, the value as the next word or joined to it.
+_CODEX_CONFIG = re.compile(r"(-c|--config)(=?(?P<value>.+))?")
+_CODEX_CONFIG_KEY = re.compile(r"\s*(approval_policy|sandbox_mode|sandbox_workspace_write)\b")
+
+
+def _kind_flag(kind: str, words: Sequence[str]) -> str | None:
+    """The first of `words` that passes one of `kind`'s approval flags (_KIND_FLAGS), or a
+    codex config override of its approval or sandbox settings."""
+    flags = _KIND_FLAGS.get(kind)
+    for i, word in enumerate(words):
+        if flags is not None and flags.fullmatch(word):
+            return word
+        if kind == "codex" and (match := _CODEX_CONFIG.fullmatch(word)):
+            value = match["value"] or (words[i + 1] if i + 1 < len(words) else "")
+            if _CODEX_CONFIG_KEY.match(value):
+                return f"{word} {value}" if match["value"] is None else word
+    return None
 
 
 def _cap(where: str, value: object) -> int:
@@ -692,13 +717,11 @@ def _agent(name: str, values: dict, raw: dict, source: str) -> Agent:
         words = shlex.split(agent.binary)
     except ValueError as e:
         raise ConfigError(f"{where} binary doesn't split into words: {e}") from None
-    flags = _KIND_FLAGS.get(kind)
-    for word in (*words, *agent.extra_args):
-        if flags is not None and flags.fullmatch(word):
-            raise ConfigError(
-                f"{where} binary and extra_args can't pass {word!r}; Chargehand sets the "
-                f"{kind} approval flags itself, in bwrap mode only (AC7.2)"
-            )
+    if (word := _kind_flag(kind, (*words, *agent.extra_args))) is not None:
+        raise ConfigError(
+            f"{where} binary and extra_args can't pass {word!r}; Chargehand sets the "
+            f"{kind} approval flags itself, in bwrap mode only (AC7.2)"
+        )
     if agent.prompt_via == "stream" and agent.stdin_mode == "pty":
         raise ConfigError(f'{where} prompt_via = "stream" needs stdin_mode = "devnull"')
     if kind == "command":
