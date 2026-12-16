@@ -106,13 +106,26 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC10.6** `codex` and `gemini` agents need bwrap mode: inside their own sandboxes or approval modes, a headless worker can't commit (docs/SPIKE.md, Phase 6). `dispatch` refuses them in scoped mode (exit 4), and `doctor` reports an error.
 - **AC10.7** A `command` agent runs its `args` with `{prompt_file}`, `{result_file}` and `{schema_file}` filled in. Its result is the JSON object it writes to `{result_file}`.
 
+**F13. Live 2.5D view** (docs/UI-PLAN.md; ADR 0005)
+
+`chargehand ui` serves a page on 127.0.0.1 that draws the lead's desk, a bay per agent with a station per run, the backlog and the integration branch on an isometric board, and animates each state change. It also has a text view, and `/text` works without JavaScript. The page only reads.
+- **AC13.1** `ui` binds 127.0.0.1 only (there's no option for another address), and prints one line to stdout: the URL, with a random 32-hex-digit token after `#t=`.
+- **AC13.2** A request whose `Host` isn't `127.0.0.1:<port>` or `localhost:<port>`, or whose `Origin` is another site's, or a data route without the token (`Authorization: Bearer`) or the cookie `POST /api/session` sets, gets 403. `/text` also takes the token as `?t=`. Methods other than `GET`, apart from `POST /api/session`, get 405. Paths outside the static allowlist and the data routes get 404. Every response carries a `default-src 'self'` Content-Security-Policy.
+- **AC13.3** Serving every route leaves the state root byte for byte unchanged. The view takes no lock, marks no run lost and kills nothing: an active run whose supervisor is gone shows as `"supervisor": "gone"`.
+- **AC13.4** By default the snapshot holds no brief, note, feedback, review notes, log text or worker output text, no absolute path of the state root, the repo or the home directory, and no process id. An event shows only its kind and step.
+- **AC13.5** Strings from runs pass a redactor that masks common API-key and token shapes, PEM private keys and `NAME=value` where the name ends in KEY, TOKEN, SECRET or PASSWORD, and replaces the state root, the repo and home paths with `<state>`, `<repo>` and `~`. `--show-output` adds the output text and `--show-prompts` the brief and note, both redacted.
+- **AC13.6** The event stream (`/api/stream`) sends a new snapshot within 1.5 s of a change to a run's files.
+- **AC13.7** Each lead command (`tickets`, `frontier`, `dispatch`, `show`, `review`, `accept`, `reject`, `cancel`, `mark-done`, and `wait` at its start and end) appends a line to `lead.ndjson` once the state root exists, holding the time, the lead's name, the command, the run, the ticket and the `show` view, never file contents. The lead's name is `CHARGEHAND_LEAD` (`other` when it isn't `[a-z][a-z0-9-]*`), else `claude` inside Claude Code, else `human`. The view derives the lead's state from it by docs/UI-PLAN.md §2.3's rules, and marks a state it guessed from the runs as inferred.
+- **AC13.8** Ctrl-C, SIGTERM or SIGHUP stops the server and its threads, and `ui` exits 0.
+- **AC13.9** `/text` lists the agents, runs and tickets of the snapshot as escaped HTML with no script.
+
 ### 3.3 Non-goals
 - Several accounts of one provider, account switching, or pooling quota (ADR 0001, ADR 0004).
 - Reading, copying or forwarding any provider's credentials, or calling its endpoints directly. A worker in API-key mode gets only the one variable named by `api_key_env`.
 - Pushing, opening PRs, or touching remotes.
 - Workers other than the official CLIs of §6.4 (`agy`, `codex`, `claude` with an API key only, and `gemini`) and `command` agents the human configures (ADR 0004).
 - Ticket sources other than the local markdown tracker (no GitHub or Linear issues in v0.1).
-- A web UI. `status`, `wait` and `show` are the interface. Phase 8 adds a live view in the terminal, `status --watch`.
+- A web UI that acts. `chargehand ui` (F13, ADR 0005) is a read-only live view on 127.0.0.1; `status`, `wait` and `show` stay the lead's interface. Phase 8 adds a live view in the terminal, `status --watch`.
 - Windows. v0.1 is Linux only; Phase 9 adds macOS.
 
 ### 3.4 Cut line (if behind schedule)
@@ -140,6 +153,7 @@ Cut in this order: `usage` (F6.2), `verify_merged` (AC5.5, default it to false),
 | `cancel <run>` | Stops an active run (§6.3) and prints the state it ended in. Exit 4 when the run isn't active. |
 | `clean [--run R \| --finished] [--purge]` | Removes run clones (AC8.3). Without `--run` it takes every run in a final state. |
 | `usage [--since YYYY-MM-DD]` | Token totals per day and agent, plus cost if `[pricing]` is set. |
+| `ui [--port N] [--no-open] [--show-output] [--show-prompts]` | Serves the live 2.5D view on 127.0.0.1 until Ctrl-C (F13). Prints the URL with its token, and opens it unless `--no-open`. |
 | `doctor [--live]` | Checks the setup: git 2.38 or later; Python 3.12 or later; for each agent: its binary found, with its version (agy 1.5.17 or later, from docs/SPIKE.md), and its auth. A `claude` agent, or any agent in `api_key` mode, whose key's variable isn't set is an error, and so is a `codex` or `gemini` agent when the mode chosen is scoped; `chargehand.toml` valid and verify commands set (warn if empty); sandbox mode and probe; gitleaks 8.16 or later if `required`; tickets parse; the integration branch isn't checked out; `.agents/skills/tdd/SKILL.md` present (warn). In scoped mode it warns that setup and verify run unsandboxed. In bwrap mode it lists configured paths that don't exist, warns when Landlock scopes are missing, and notes the keyring exposure (ADR 0003). Each `--version` runs with that agent's worker environment. `--live` sends each agent a real "reply ok" prompt in its worker's sandbox, and checks the result its adapter reads (§6.4). A command agent's prompt also names the file for its JSON answer. |
 
 Durations are written `90s`, `15m` or `1h`. Ticket arguments accept `feature/NN`, or `NN` together with `--feature`.
@@ -271,6 +285,7 @@ Rules:
   lock                      flock'd by dispatch, accept and the state transitions that change slots
   cooldown.json             {"<account>": {"until": "<iso8601>", "step": <int>}}, each kept until a run on that account reaches review (§6.8)
   done.json                 mark-done records: {"<ticket>": {"at": "<iso8601>"}}
+  lead.ndjson               one line per lead command, for the live view (AC13.7); moved to lead.ndjson.1 past 1 MiB
   runs/<run-id>/
     .chargehand-run         marker file containing the run id
     run.json                §4.5
@@ -478,6 +493,10 @@ src/chargehand/
   cooldown.py   quota backoff
   usage.py      token totals
   doctor.py     setup checks
+  lead.py       the lead's activity log, lead.ndjson, and the lead state the view derives (AC13.7)
+  view.py       the live view's read-only snapshot and redactor (F13)
+  ui.py         `chargehand ui`: the loopback server, token checks and event stream (F13)
+  ui_static/    the page: HTML, CSS and ES modules, with no build step
 ```
 
 The supervisor is the same package, started as `python -m chargehand _supervise <run-id> --repo <path>` with `start_new_session=True`, in the run directory, with stdin from `/dev/null` and its output going to `supervisor.log`.

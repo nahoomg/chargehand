@@ -1,6 +1,6 @@
 # 0005: A live 2.5D view as a local web page, beside the terminal view
 
-- **Status:** proposed
+- **Status:** accepted (the human asked for it to be built on 2026-12-16)
 - **Date:** 2026-12-16
 
 ## Context

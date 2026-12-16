@@ -1,6 +1,12 @@
 # Chargehand: live 2.5D view, design plan
 
-- **Status:** draft for the human's review. Nothing here is built yet.
+- **Status:** built on 2026-12-16, at the human's request, ahead of Phase 8 (SPEC F13). Differences from the draft below:
+  - `view.py` uses `supervise.is_alive`, a read of `/proc`, for the "supervisor gone" flag. It still calls nothing that writes or kills.
+  - With no `CHARGEHAND_LEAD`, the lead's name is `claude` inside Claude Code (`CLAUDECODE=1`) and `human` elsewhere, so the plugin needed no change.
+  - `cli` logs most commands after they run, so `dispatch` logs the ticket but not the new run id.
+  - `/text` also takes the token as `?t=`, since a page with no JavaScript can't trade it for a cookie.
+  - `scripts/ui_demo.py` simulates a feature on four agents, to watch the board without spending quota.
+  - Open questions 1 to 6 took the recommended answers, except that the page went in now rather than in its own later phase.
 - **Date:** 2026-12-16
 - **Decision record:** ADR 0005 (proposed).
 
