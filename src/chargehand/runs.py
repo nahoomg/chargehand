@@ -14,6 +14,7 @@ from pathlib import Path
 from chargehand import (
     brief,
     cooldown,
+    gates,
     gitx,
     paths,
     proc,
@@ -279,8 +280,15 @@ VIEWS = ("brief", "result", "gates", "diff", "events", "stderr", "review")
 SHOW_LINES = 200  # the default --max-lines (AC8.2)
 
 
-def show(repo: Repo, run_id: str, view: str, max_lines: int = SHOW_LINES) -> str:
-    """One view of a run, cut to `max_lines` lines (SPEC §4.1, AC8.2)."""
+def show(
+    repo: Repo,
+    run_id: str,
+    view: str,
+    max_lines: int = SHOW_LINES,
+    lockfiles: Sequence[str] = (),
+) -> str:
+    """One view of a run, cut to `max_lines` lines (SPEC §4.1, AC8.2). The diff view leaves
+    out the patches of files that `lockfiles` names (AC8.5)."""
     run = find_run(repo, run_id)
     run_dir = repo.run_dir(run_id)
     match view:
@@ -295,12 +303,24 @@ def show(repo: Repo, run_id: str, view: str, max_lines: int = SHOW_LINES) -> str
             if gitx.rev_parse(repo.root, run.run_ref) is None:
                 text = f"{run_id} has no commits fetched back into {run.run_ref}\n"
             else:
-                text = gitx.diff_patch(repo.root, run.base_sha, run.run_ref)
+                text = _diff_view(repo, run, lockfiles)
         case "review":
             text = _review_view(run, run_dir)
         case _:
             raise ValueError(f"no view {view!r}")
     return truncate(text, max_lines)
+
+
+def _diff_view(repo: Repo, run: state.Run, lockfiles: Sequence[str]) -> str:
+    """The stat of every changed path, then the patch without lockfiles, which are long and
+    rarely worth a reviewer's reading (AC8.5)."""
+    changed = gitx.diff_numstat(repo.root, run.base_sha, run.run_ref)
+    locked = [c.path for c in changed if gates.is_lockfile(c.path, lockfiles)]
+    text = gitx.diff_patch(repo.root, run.base_sha, run.run_ref, locked)
+    if locked:
+        command = f"git diff {run.base_sha[:12]} {run.run_ref} -- {' '.join(locked)}"
+        text += f"[lockfile patches left out: {', '.join(locked)}; see `{command}`]\n"
+    return text
 
 
 def truncate(text: str, max_lines: int) -> str:
