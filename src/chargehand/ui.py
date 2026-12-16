@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from urllib.parse import parse_qs
 
-from chargehand import config, view
+from chargehand import config, notes, view
 from chargehand.config import Config
 from chargehand.errors import ChargehandError
 from chargehand.paths import RUN_ID, Repo
@@ -30,6 +30,7 @@ HOST = "127.0.0.1"
 COOKIE = "chargehand_ui"
 POLL = 0.5  # seconds between looks at the state root
 REFRESH = 5.0  # seconds after which a snapshot is rebuilt even when no file changed
+NOTE_BYTES = 16384  # the largest note body the page may post
 BEAT = 15.0  # seconds between keep-alive comments on a quiet stream
 MAX_STREAMS = 8
 STATIC = {
@@ -263,6 +264,8 @@ def _handler(app: App) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:
             if not self._host_ok():
                 return self._refuse(HTTPStatus.FORBIDDEN)
+            if self.path == "/api/notes":
+                return self._note()
             if self.path != "/api/session":
                 return self._refuse(HTTPStatus.METHOD_NOT_ALLOWED)
             given = self.headers.get("Authorization", "")
@@ -270,6 +273,35 @@ def _handler(app: App) -> type[BaseHTTPRequestHandler]:
                 return self._refuse(HTTPStatus.FORBIDDEN)
             cookie = f"{COOKIE}={app.token}; HttpOnly; SameSite=Strict; Path=/"
             self._send(HTTPStatus.NO_CONTENT, extra={"Set-Cookie": cookie})
+
+        def _note(self) -> None:
+            """Store a note for the lead (UI-PLAN §5.6): the one route that writes."""
+            if not app.authorized(self):
+                return self._refuse(HTTPStatus.FORBIDDEN)
+            # A JSON body can't come from a plain cross-site form, and Origin was checked.
+            if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+                return self._refuse(HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+            try:
+                size = int(self.headers.get("Content-Length", "-1"))
+            except ValueError:
+                size = -1
+            if not 0 < size <= NOTE_BYTES:
+                return self._refuse(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+            try:
+                body = json.loads(self.rfile.read(size))
+                text = body["text"] if isinstance(body, dict) else None
+                if not isinstance(text, str):
+                    raise ValueError
+                note = notes.add(app.repo, text)
+            except (ValueError, KeyError):
+                return self._refuse(HTTPStatus.BAD_REQUEST)
+            except ChargehandError as e:
+                return self._send(HTTPStatus.UNPROCESSABLE_ENTITY, f"{e}\n".encode())
+            except OSError:
+                return self._refuse(HTTPStatus.INTERNAL_SERVER_ERROR)
+            app.hub.refresh()
+            reply = json.dumps({"id": note["id"], "status": note["status"]}).encode()
+            self._send(HTTPStatus.CREATED, reply, "application/json")
 
         def _not_allowed(self) -> None:
             self._refuse(HTTPStatus.METHOD_NOT_ALLOWED)

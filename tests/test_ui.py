@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from support import make_repo, new_run, run_cli
 
-from chargehand import config, lead, paths, state, ui, view
+from chargehand import config, lead, notes, paths, state, ui, view
 from chargehand.paths import Repo
 
 SECRET = "sk-ant-api03-" + "x" * 30
@@ -317,3 +317,46 @@ def test_ac13_9_text_page_lists_the_runs(repo, server):
     assert "shop-01-a1" in page and "running" in page
     assert "<b>bold</b>" not in page and "&lt;b&gt;bold&lt;/b&gt;" in page
     assert "<script" not in page
+
+
+def post_note(srv, body, **kw):
+    headers = {"Content-Type": "application/json", **kw.pop("headers", {})}
+    return request(srv, "POST", "/api/notes", body=body, headers=headers, **kw)
+
+
+def test_ac13_10_notes_route_stores_a_note_and_refuses_the_rest(repo, server):
+    status, _, data = post_note(server, json.dumps({"text": f"  Please do 02 next {SECRET} "}))
+    assert status == 201
+    note_id = json.loads(data)["id"]
+    stored = json.loads((repo.state_root / "notes" / f"{note_id}.json").read_text())
+    assert (stored["text"], stored["status"]) == (f"Please do 02 next {SECRET}", "waiting")
+    snap = json.loads(request(server, "GET", "/api/snapshot")[2])
+    assert snap["notes"][0]["id"] == note_id and SECRET not in json.dumps(snap)
+    # No token, another site, a form body, bad JSON, an empty or a huge note: refused.
+    assert post_note(server, '{"text": "x"}', token=False)[0] == 403
+    evil = {"Origin": "http://evil.example"}
+    assert post_note(server, '{"text": "x"}', headers=evil)[0] == 403
+    form = {"Content-Type": "application/x-www-form-urlencoded"}
+    assert request(server, "POST", "/api/notes", body="text=x", headers=form)[0] == 415
+    assert post_note(server, "{nope")[0] == 400
+    assert post_note(server, '{"text": "   "}')[0] == 422
+    assert post_note(server, json.dumps({"text": "x" * 20000}))[0] == 413
+    assert len(list((repo.state_root / "notes").iterdir())) == 1
+
+
+def test_ac13_11_notes_take_hands_over_waiting_notes_once(repo, capsys, monkeypatch):
+    monkeypatch.setenv("CHARGEHAND_LEAD", "claude")
+    notes.add(repo, "Ship the cart first")
+    code, out, _ = run_cli(capsys, "--repo", repo.root, "notes", "--take", "--json")
+    assert code == 0
+    (taken,) = json.loads(out)["notes"]
+    assert (taken["text"], taken["status"]) == ("Ship the cart first", "read")
+    assert json.loads(run_cli(capsys, "--repo", repo.root, "notes", "--take", "--json")[1]) == {
+        "notes": []
+    }
+    code, out, _ = run_cli(capsys, "--repo", repo.root, "notes")
+    assert code == 0 and "read" in out
+    entries = lead.read_tail(repo.state_root)
+    assert entries[0]["view"] == "take"
+    now = datetime.now(UTC)
+    assert lead.derive(entries[:1], {}, 0, now)["state"] == "reading"

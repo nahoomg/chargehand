@@ -424,3 +424,41 @@ def test_ac9_1_guard_matches_launchers_by_their_words(launcher_repo, command, sh
         message = f"start workers with `chargehand dispatch`, not by running {shown} directly."
         assert (code, err) == (2, f"Blocked by the Chargehand guard: {message}\n")
 
+
+def test_ac13_11_notes_hook_hands_notes_to_claude(tmp_path):
+    hook = PLUGIN / "hooks" / "notes.py"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "chargehand"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'echo "$@" >> "$0.calls"\n'
+        'echo \'{"notes": [{"at": "2027-01-20T09:30:00Z", "text": "Do 02 next"}]}\'\n'
+    )
+    fake.chmod(0o755)
+
+    def run(event, path):
+        done = subprocess.run(
+            [sys.executable, str(hook)],
+            input=json.dumps({**event, "cwd": str(tmp_path)}).encode(),
+            capture_output=True,
+            timeout=30,
+            env={"PATH": path},
+            check=False,
+        )
+        assert done.returncode == 0
+        return json.loads(done.stdout) if done.stdout.strip() else None
+
+    path = f"{bin_dir}:{os.environ['PATH']}"
+    stop = run({"hook_event_name": "Stop"}, path)
+    assert stop["decision"] == "block" and "Do 02 next" in stop["reason"]
+    prompt = run({"hook_event_name": "UserPromptSubmit"}, path)
+    assert "Do 02 next" in prompt["hookSpecificOutput"]["additionalContext"]
+    # After a Bash call that didn't run chargehand, it doesn't even look.
+    calls = (bin_dir / "chargehand.calls").read_text().count("--take")
+    assert run({"hook_event_name": "PostToolUse", **bash("ls")}, path) is None
+    assert (bin_dir / "chargehand.calls").read_text().count("--take") == calls
+    used = run({"hook_event_name": "PostToolUse", **bash("chargehand wait")}, path)
+    assert used["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+    # Without chargehand on PATH, or with input it can't read, it stays out of the way.
+    assert run({"hook_event_name": "Stop"}, os.environ["PATH"].replace(str(bin_dir), "")) is None

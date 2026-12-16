@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePath
 
-from chargehand import cooldown, lead, paths, state, supervise, tickets, usage
+from chargehand import cooldown, lead, notes, paths, state, supervise, tickets, usage
 from chargehand.config import Agent, Config, account_of
 from chargehand.errors import ChargehandError
 from chargehand.paths import Repo
@@ -377,6 +377,16 @@ def snapshot(
         "runs": run_views,
         "tickets": ticket_views,
         "integration": integration,
+        "notes": [
+            {
+                "id": n["id"],
+                "at": n.get("at"),
+                "status": n["status"],
+                "read_at": n.get("read_at"),
+                "text": redact(n["text"], one_line=False, limit=notes.MAX_CHARS),
+            }
+            for n in notes.recent(repo)
+        ],
         "warnings": [redact(w) for w in warnings][:20],
         "options": {"show_output": show_output, "show_prompts": show_prompts},
     }
@@ -430,6 +440,7 @@ def fingerprint(repo: Repo, cfg: Config) -> tuple:
         repo.root / "chargehand.toml",
     ):
         mark(path)
+    marks.append(("notes", notes.fingerprint(repo)))
     try:
         run_dirs = sorted(repo.runs_dir.iterdir())
     except OSError:

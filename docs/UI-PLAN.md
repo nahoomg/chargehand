@@ -227,6 +227,22 @@ Three levels, all from the same snapshot:
 - **Without JavaScript:** `/text` serves the table as plain server-rendered HTML, with `<meta http-equiv="refresh" content="2">`. It needs the session cookie, so the page links to it once the session is set.
 - **In the terminal:** Phase 8's `status --watch` stays, on the same snapshot (§7). It works over SSH, where the page doesn't.
 
+### 5.5 People and pace
+
+Everyone in the room is a small figure with arms and legs, and walks along the lanes between the pods rather than jumping:
+- A run's worker types at its desk while it runs, leans back while its gates run or it waits for review, and stretches when it's merged. When its run leaves the board, it walks out, unless its agent is now at rest.
+- An agent with no run sits at a free desk, relaxed, and now and then walks to the coffee machine for a cup.
+- An agent on a quota cooldown walks to the lounge and recharges on a beanbag, with a battery filling over its head and the time it's back.
+- The lead walks to a run it reviews, and back to its desk.
+
+Text on the board changes calmly: a worker's latest step and the lead's bubble stay up at least 4 s and 2.6 s, and fade in when they change. The demo script runs at the same pace.
+
+### 5.6 Your office: notes for the lead
+
+The human's office sits beside the lead's. Clicking it (or N) opens a note pad: the note goes to `POST /api/notes`, the one route that writes (AC13.10), and lands in a tray on the desk. When the lead takes it (`chargehand notes --take`, which the plugin's notes hook runs at Claude's next step), the lead gets up, walks over, picks the note up, carries it back and reads it, and the bubble says so. A note is the human's message to the lead: it's never put in a worker's brief.
+
+The route accepts only JSON with the token or cookie and a same-origin `Origin`, so a page on another site can't post one. Notes are their own files, so writing one takes no lock and leaves runs alone.
+
 ## 6. Snapshot shape (schema 1)
 
 ```json

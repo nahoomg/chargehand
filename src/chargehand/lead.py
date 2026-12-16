@@ -31,6 +31,7 @@ COMMANDS = frozenset(
         "reject",
         "cancel",
         "mark-done",
+        "notes",
     }
 )
 _NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
@@ -40,6 +41,7 @@ _FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 # How long a command keeps the lead in its state, in seconds.
 DISPATCH_FOR = 10
 DECIDE_FOR = 10
+READ_FOR = 30
 REVIEW_FOR = 180
 PLAN_FOR = 60
 WAIT_STALE = 20 * 60  # a wait older than this without its end is taken as gone
@@ -171,6 +173,8 @@ def derive(
             return state("reviewing", last)
         if cmd == "dispatch" and age < DISPATCH_FOR:
             return state("dispatching", last)
+        if cmd == "notes" and last.get("view") == "take" and age < READ_FOR:
+            return state("reading", last)
     if open_wait is not None:
         return state("waiting", open_wait)
     if last is not None:

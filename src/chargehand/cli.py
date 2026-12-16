@@ -23,6 +23,7 @@ from chargehand import (
     doctor,
     integrate,
     lead,
+    notes,
     paths,
     review,
     runs,
@@ -171,6 +172,10 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="keep only run.json and feedback.md, and delete the run ref",
     )
+    sub = command("notes", cmd_notes, "list the notes the human left on the live view")
+    sub.add_argument(
+        "--take", action="store_true", help="print only the waiting notes and mark them read"
+    )
     sub = command("ui", cmd_ui, "serve the live 2.5D view on 127.0.0.1")
     sub.add_argument("--port", type=int, default=0, metavar="N", help="port (default: any free)")
     sub.add_argument("--no-open", action="store_true", help="don't open a browser")
@@ -227,7 +232,11 @@ def _log_lead(args: argparse.Namespace, code: int) -> None:
         args.command,
         run=getattr(args, "run", None) if isinstance(getattr(args, "run", None), str) else None,
         ticket=getattr(args, "ticket", None),
-        view=getattr(args, "view", None) if args.command == "show" else None,
+        view=(
+            getattr(args, "view", None)
+            if args.command == "show"
+            else ("take" if args.command == "notes" and args.take else None)
+        ),
         ok=code == 0,
     )
 
@@ -525,6 +534,25 @@ def cmd_usage(args: argparse.Namespace) -> int:
             row.append("-" if spent is None else f"{spent:.4f}")
         rows.append(row)
     _print_table([*header, "COST"] if priced else header, rows)
+    return 0
+
+
+def cmd_notes(args: argparse.Namespace) -> int:
+    """List notes from the live view; with --take, hand over the waiting ones (UI-PLAN §5.6)."""
+    repo = _repo(args)
+    found = notes.take(repo) if args.take else notes.recent(repo)
+    if args.json:
+        _print_json({"notes": found})
+        return 0
+    if args.take:
+        if found:
+            print(notes.as_text(found))
+        return 0
+    if found:
+        _print_table(
+            ("NOTE", "AT", "STATUS", "TEXT"),
+            [(n["id"], n["at"], n["status"], " ".join(n["text"].split())[:60]) for n in found],
+        )
     return 0
 
 
