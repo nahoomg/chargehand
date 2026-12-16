@@ -265,12 +265,13 @@ kbd {
 .station.dim { opacity: 0.28; }
 .station.final .bench { opacity: 0.85; }
 .station.st-failed .bot, .station.st-canceled .bot { filter: grayscale(1); opacity: 0.7; }
-.station .monitor-face { transition: fill 0.4s var(--ease); }
-.station .monitor-text { font: 700 7px var(--mono); fill: #ffffff; }
+.lid-sticker { stroke: rgba(255, 255, 255, 0.55); stroke-width: 0.6; }
+.lid-text { font: 700 7px var(--mono); fill: #ffffff; }
+.station.st-running .lid-sticker { animation: lit 2.6s var(--ease) infinite; }
+@keyframes lit { 0%, 100% { opacity: 1; } 50% { opacity: 0.78; } }
 .station .led { transition: fill 0.3s var(--ease), opacity 0.3s var(--ease); }
 .station .led.on { animation: ledon 0.45s var(--ease-out) both; }
 .station.st-running .typing { animation: typing 0.9s var(--ease) infinite; }
-.station.st-running .monitor-glow { animation: glow 2.6s var(--ease) infinite; }
 .station .held { animation: float 2.4s var(--ease) infinite; }
 .station.rising .unit { animation: rise 0.8s var(--ease-out); }
 .station.sinking .unit { animation: sink 1.1s var(--ease-in) forwards; }
@@ -297,7 +298,8 @@ kbd {
 .lead .halo { animation: hover 5s var(--ease) infinite; }
 @keyframes hover { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-1.5px); } }
 
-/* People: each pose sets the shoulder (.arm) and the elbow (.fore); legs step with a knee. */
+/* People: each pose sets the shoulder (.arm) and the elbow (.fore); legs step with a knee.
+   --phase keeps the stride on one shared clock, so re-sorting a walker doesn't restart it. */
 .bot .arm, .bot .fore, .bot .leg, .bot .shin { transition: transform 0.5s var(--ease); }
 .bot .upper { transform-box: fill-box; transform-origin: bottom center; }
 .bot .arm.l { transform: rotate(8deg); }
@@ -326,15 +328,15 @@ kbd {
 .pose-read .pupils { animation: scan 2.6s var(--ease) infinite; }
 .pose-sip .arm.r { animation: sip-arm 5.2s var(--ease) infinite; }
 .pose-sip .arm.r .fore { animation: sip-fore 5.2s var(--ease) infinite; }
-.pose-walk .leg.l, .pose-carry .leg.l { animation: march 0.6s ease-in-out infinite; }
-.pose-walk .leg.r, .pose-carry .leg.r { animation: march 0.6s ease-in-out -0.3s infinite; }
-.pose-walk .leg.l .shin, .pose-carry .leg.l .shin { animation: knee 0.6s ease-in-out infinite; }
-.pose-walk .leg.r .shin, .pose-carry .leg.r .shin { animation: knee 0.6s ease-in-out -0.3s infinite; }
-.pose-walk .arm.l { animation: swing 0.6s ease-in-out -0.3s infinite; }
-.pose-walk .arm.r { animation: swing-r 0.6s ease-in-out infinite; }
+.pose-walk .leg.l, .pose-carry .leg.l { animation: stride 0.6s ease-in-out var(--phase, 0s) infinite; }
+.pose-walk .leg.r, .pose-carry .leg.r { animation: stride 0.6s ease-in-out calc(var(--phase, 0s) - 0.3s) infinite; }
+.pose-walk .leg.l .shin, .pose-carry .leg.l .shin { animation: knee 0.6s ease-in-out var(--phase, 0s) infinite; }
+.pose-walk .leg.r .shin, .pose-carry .leg.r .shin { animation: knee 0.6s ease-in-out calc(var(--phase, 0s) - 0.3s) infinite; }
+.pose-walk .arm.l { animation: swing 0.6s ease-in-out calc(var(--phase, 0s) - 0.3s) infinite; }
+.pose-walk .arm.r { animation: swing-r 0.6s ease-in-out var(--phase, 0s) infinite; }
 .pose-walk .arm.l .fore { transform: rotate(-14deg); }
 .pose-walk .arm.r .fore { transform: rotate(14deg); }
-.pose-walk .upper, .pose-carry .upper { animation: bob 0.3s ease-in-out infinite; }
+.pose-walk .upper, .pose-carry .upper { animation: bob 0.3s ease-in-out var(--phase, 0s) infinite; }
 .pose-lounge .upper { animation: snooze 5.6s var(--ease) infinite; }
 .pose-lounge .arm.l { transform: rotate(-28deg); }
 .pose-lounge .arm.l .fore { transform: rotate(-55deg); }
@@ -358,7 +360,7 @@ kbd {
 .actor.selected .shadow { fill: color-mix(in srgb, var(--primary) 50%, transparent); }
 .actor:hover .bot, .actor:focus-visible .bot { filter: brightness(1.06) drop-shadow(0 0 3px color-mix(in srgb, var(--primary) 45%, transparent)); }
 .actor:focus-visible { outline: none; }
-.step.fresh, .bubble.fresh { animation: fadein 0.7s var(--ease-out); }
+.step.fresh { animation: fadein 0.7s var(--ease-out); }
 
 .you-desk, .tower { cursor: pointer; }
 .you-desk:hover .deskbox .face-t, .tower:hover .face-t { filter: brightness(1.06); }
@@ -385,15 +387,13 @@ kbd {
 .bubble .ic { fill: var(--primary); }
 .bubble.inferred rect { stroke-dasharray: 4 3; }
 .bubble .inferred-tag { font: 400 10px var(--font); fill: var(--on-variant); }
-.bubble { animation: pop 0.35s var(--ease-out); }
-.beam { fill: none; stroke: var(--s-review); stroke-width: 1.6; stroke-dasharray: 5 6; opacity: 0.75; animation: march 0.9s linear infinite; }
+.bubble.fresh { animation: pop 0.35s var(--ease-out); }
 .overlay, .fx { pointer-events: none; }
 .chip-cool rect { fill: rgba(31, 135, 189, 0.92); }
 .chip-cool text { font: 500 11px var(--font); fill: #fff; }
 .flycard rect { fill: var(--label-bg); stroke: var(--outline); filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.2)); }
 .flycard text { font: 600 10.5px var(--mono); fill: var(--label-ink); }
 .flycard .stripe { stroke: none; }
-.spark-burst { pointer-events: none; }
 
 /* --- right side --- */
 .side { grid-area: side; background: var(--surface); border-left: 1px solid var(--outline); display: flex; flex-direction: column; min-height: 0; position: relative; }
@@ -618,7 +618,7 @@ body.textpage { overflow: auto; padding: 24px; }
 @keyframes stretch-rf { 0%, 100% { transform: rotate(-84deg); } 45%, 62% { transform: rotate(-70deg); } }
 @keyframes sip-arm { 0%, 34%, 100% { transform: rotate(-10deg); } 46%, 72% { transform: rotate(135deg); } 84% { transform: rotate(-10deg); } }
 @keyframes sip-fore { 0%, 34%, 100% { transform: rotate(60deg); } 46%, 72% { transform: rotate(15deg); } 84% { transform: rotate(60deg); } }
-@keyframes march { 0%, 50%, 100% { transform: translateY(0) rotate(0deg); } 25% { transform: translateY(-2.6px) rotate(5deg); } }
+@keyframes stride { 0%, 50%, 100% { transform: translateY(0) rotate(0deg); } 25% { transform: translateY(-2.6px) rotate(5deg); } }
 @keyframes knee { 0%, 50%, 100% { transform: translateY(0); } 25% { transform: translateY(-1.4px); } }
 @keyframes swing { 0%, 100% { transform: rotate(24deg); } 50% { transform: rotate(-10deg); } }
 @keyframes swing-r { 0%, 100% { transform: rotate(-24deg); } 50% { transform: rotate(10deg); } }
@@ -636,14 +636,12 @@ body.textpage { overflow: auto; padding: 24px; }
 @keyframes steam { 0% { opacity: 0; transform: translateY(2px); } 40% { opacity: 1; } 100% { opacity: 0; transform: translateY(-6px); } }
 @keyframes sway { 0%, 100% { transform: rotate(-2deg); } 50% { transform: rotate(2deg); } }
 @keyframes drift { to { transform: translateX(8px); } }
-@keyframes march { to { stroke-dashoffset: -11; } }
 @keyframes pop { from { transform: scale(0.85) translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes slidein { from { transform: translateY(-6px); opacity: 0; } }
 @keyframes sheetin { from { transform: translateX(24px); opacity: 0; } }
 @keyframes toastin { from { transform: translateY(16px); opacity: 0; } }
 @keyframes toastout { to { transform: translateY(16px); opacity: 0; } }
 @keyframes dialogin { from { transform: scale(0.94); opacity: 0; } }
-@keyframes fadein { from { opacity: 0; } }
 body.nomotion *, body.nomotion *::before, body.nomotion *::after { animation: none !important; transition: none !important; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
@@ -671,10 +669,3 @@ body.nomotion *, body.nomotion *::before, body.nomotion *::after { animation: no
 .ship-bar .bar-fill { display: block; height: 100%; width: var(--w); background: var(--tone); border-radius: 4px; animation: grow 0.9s var(--ease-out); transform-origin: left; }
 @keyframes grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 
-/* Workstations. */
-.screen { fill: #1b1f26; stroke: #3c4043; stroke-width: 0.6; }
-.screen.on { fill: #172033; }
-.code line { stroke-width: 1.6; stroke-linecap: round; opacity: 0.85; animation: code 2.4s steps(4) infinite; }
-.pc-led { fill: #5f6368; }
-.pc-led.on { fill: #34a853; animation: glow 1.8s var(--ease) infinite; }
-@keyframes code { 0% { opacity: 0.25; } 50% { opacity: 0.95; } 100% { opacity: 0.6; } }

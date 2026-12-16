@@ -122,6 +122,16 @@ def test_ac13_2_ui_refuses_wrong_host_origin_token_method_and_path(server):
     assert request(server, "GET", f"/text?t={server.app.token}", token=False)[0] == 200
 
 
+def test_ac13_2_serves_every_module_the_page_imports():
+    # The page is split into ES modules; one missing from STATIC would 404 and blank the view.
+    static = Path(ui.__file__).parent / "ui_static"
+    wanted = {"app.js"}
+    for script in static.glob("*.js"):
+        wanted |= set(re.findall(r'^import .* from "\./([\w.-]+)";$', script.read_text(), re.M))
+    assert wanted <= set(ui.STATIC)
+    assert {p.name for p in static.iterdir()} == set(ui.STATIC)
+
+
 def test_ac13_3_ui_writes_nothing_and_marks_no_run_lost(repo):
     # An active run with no supervisor: `status` would mark it lost, the view must not.
     run_dir = add_run(repo, state="running", started_at="2027-01-20T09:12:05Z")

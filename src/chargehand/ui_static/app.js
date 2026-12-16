@@ -1,5 +1,7 @@
 // The live view's page logic: connect, diff snapshots into motion, and drive the rail, lists, details and dialogs.
-import { Scene, ACTIVE, STATE_LABEL, LEAD_ICON, LEAD_WORDS, duration, readPalette, stateColor } from "./scene.js";
+import { Scene } from "./scene.js";
+import { readPalette, stateColor } from "./svg.js";
+import { ACTIVE, STATE_LABEL, LEAD_ICON, LEAD_WORDS, duration } from "./vocab.js";
 import { icon, avatar, KINDS } from "./icons.js";
 
 const LINGER_MS = 60_000; // finished stations stay this long on their pad

@@ -1,322 +1,16 @@
-// The isometric board (docs/UI-PLAN.md §5): SVG only, no library, no build step.
-// World units are floor tiles: x runs to the lower right, y to the lower left, z up.
+// The isometric office (docs/UI-PLAN.md §5): SVG only, no library, no build step.
+// Scene lays out the floor, draws the furniture and desks, and moves the people.
 import { KINDS, PATHS, sparkInto, CLAUDE_COLOR } from "./icons.js";
+import { HW, HH, ZH, P, pts, el, text, shade, mix, palette, readPalette, stateColor } from "./svg.js";
+import { ACTIVE, FINAL, STATE_LABEL, LEAD_ICON, LEAD_WORDS, LEAD_MOOD, LEAD_POSE, RUN_POSE, stationMood, duration } from "./vocab.js";
+import { drawBot } from "./figures.js";
 
-const NS = "http://www.w3.org/2000/svg";
-const HW = 34; // half a tile's width on screen
-const HH = 17; // half a tile's height
-const ZH = 24; // one unit of height
-const FINAL = new Set(["integrated", "changes_requested", "conflict", "failed", "canceled"]);
-export const ACTIVE = new Set(["preparing", "running", "gating"]);
-export const STATE_LABEL = {
-  preparing: "Preparing",
-  running: "Running",
-  gating: "Checking",
-  review: "In review",
-  integrated: "Merged",
-  changes_requested: "Changes requested",
-  conflict: "Conflict",
-  failed: "Failed",
-  canceled: "Canceled",
-};
-const STATE_VAR = {
-  preparing: "--s-preparing",
-  running: "--s-running",
-  gating: "--s-gating",
-  review: "--s-review",
-  integrated: "--s-integrated",
-  changes_requested: "--s-changes",
-  conflict: "--s-failed",
-  failed: "--s-failed",
-  canceled: "--s-canceled",
-};
-export const LEAD_ICON = {
-  planning: "bulb",
-  dispatching: "send",
-  waiting: "hourglass",
-  reviewing: "search",
-  accepting: "checkCircle",
-  rejecting: "undo",
-  reading: "note",
-  idle: "dark",
-};
-export const LEAD_WORDS = {
-  planning: "Planning",
-  dispatching: "Dispatching",
-  waiting: "Waiting for runs",
-  reviewing: "Reviewing",
-  accepting: "Merged",
-  rejecting: "Sent back",
-  reading: "Reading your note",
-  idle: "Idle",
-};
-
-let palette = {};
-export function readPalette() {
-  const cs = getComputedStyle(document.documentElement);
-  const v = (name) => cs.getPropertyValue(name).trim();
-  palette = {
-    floorTop: v("--floor-top"),
-    floorSide: v("--floor-side"),
-    desk: v("--desk"),
-    skin: v("--skin"),
-    surface3: v("--surface-3"),
-    wall: v("--wall"),
-    wallCap: v("--wall-cap"),
-    rug: v("--rug"),
-    dark: document.documentElement.dataset.theme === "dark",
-  };
-  for (const [state, name] of Object.entries(STATE_VAR)) palette[state] = v(name);
-  return palette;
-}
-export const stateColor = (state) => palette[state] || "#80868b";
-
-export function el(name, attrs = {}, parent = null) {
-  const node = document.createElementNS(NS, name);
-  for (const [key, value] of Object.entries(attrs)) {
-    if (value !== null && value !== undefined) node.setAttribute(key, String(value));
-  }
-  if (parent) parent.appendChild(node);
-  return node;
-}
-function text(parent, x, y, content, attrs = {}) {
-  const node = el("text", { x, y, ...attrs }, parent);
-  node.textContent = content;
-  return node;
-}
-function hex(c) {
-  const n = parseInt((c || "#808080").slice(1), 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-const toHex = (rgb) => `#${rgb.map((c) => Math.round(Math.max(0, Math.min(255, c))).toString(16).padStart(2, "0")).join("")}`;
-export function shade(c, amount) {
-  return toHex(hex(c).map((v) => (amount >= 0 ? v + (255 - v) * amount : v * (1 + amount))));
-}
-export function mix(a, b, t) {
-  const x = hex(a);
-  const y = hex(b);
-  return toHex(x.map((v, i) => v + (y[i] - v) * t));
-}
-export function duration(seconds) {
-  if (seconds === null || seconds === undefined || !isFinite(seconds)) return "–";
-  const s = Math.max(0, Math.floor(seconds));
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
-  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
-}
-const pts = (list) => list.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
-const P = (x, y, z = 0) => [(x - y) * HW, (x + y) * HH - z * ZH]; // local, unrotated
-
-// --- characters ---
-// A small figure with a face, arms and legs. `mood` picks the eyes and mouth, `look` nudges
-// the pupils, and `pose` the limbs: stand, walk, carry, sip, sit, type, chill, read, lounge.
-const SEATED = new Set(["sit", "type", "chill", "read", "lounge"]);
-export function drawBot(parent, { color, kind = "other", mood = "neutral", look = [0, 0], letter = null, scale = 1, pose = "sit" }) {
-  const outer = el("g", { transform: scale === 1 ? null : `scale(${scale})` }, parent);
-  const seated = SEATED.has(pose);
-  const bot = el("g", { class: `bot mood-${mood} pose-${pose}${seated ? " seated" : ""}` }, outer);
-  el("ellipse", { cx: 0, cy: 0, rx: 13, ry: 5, class: "shadow" }, bot);
-  const limb = shade(color, -0.38);
-  if (!seated) {
-    // Thigh, knee and shin, so a step lifts the foot instead of swinging a stick.
-    for (const side of [-1, 1]) {
-      const hip = el("g", { transform: `translate(${side * 4.4},-10)` }, bot);
-      const leg = el("g", { class: `leg ${side < 0 ? "l" : "r"}` }, hip);
-      el("rect", { x: -2.4, y: -1, width: 4.8, height: 6.2, rx: 2.4, fill: limb }, leg);
-      const knee = el("g", { transform: "translate(0,4.6)" }, leg);
-      const shin = el("g", { class: "shin" }, knee);
-      el("rect", { x: -2.2, y: -0.6, width: 4.4, height: 5.8, rx: 2.2, fill: shade(limb, -0.08) }, shin);
-      el("ellipse", { cx: side * 0.9, cy: 5.3, rx: 3.3, ry: 1.9, fill: "#2a2b2e" }, shin);
-    }
-  }
-  const lift = el("g", { transform: seated ? "translate(0,1)" : "translate(0,-8)" }, bot);
-  const upper = el("g", { class: "upper" }, lift);
-  const body = el("g", { class: "breathe" }, upper);
-  el("rect", { x: -12, y: -29, width: 24, height: 26, rx: 11, fill: color }, body);
-  el("rect", { x: -9, y: -27, width: 8, height: 14, rx: 4, fill: "#fff", opacity: 0.16 }, body);
-  if (kind === "claude") {
-    sparkInto(body, 0, -16, 6.4, "#fff8f1");
-  } else {
-    const mark = letter ?? (KINDS[kind] || KINDS.other).letter;
-    text(body, 0, -12.5, mark, {
-      "text-anchor": "middle",
-      fill: "#fff",
-      "font-size": mark.length > 1 ? 8 : 10,
-      "font-weight": 700,
-      opacity: 0.92,
-    });
-  }
-  // Arms bend at the elbow; CSS sets the shoulder and the elbow for each pose.
-  const skin = palette.skin || "#fbf7f1";
-  const arms = {};
-  for (const side of [-1, 1]) {
-    const shoulder = el("g", { transform: `translate(${side * 10.6},-23)` }, upper);
-    const arm = el("g", { class: `arm ${side < 0 ? "l" : "r"}` }, shoulder);
-    el("path", { d: "M 0 0 L 0 7.4", stroke: limb, "stroke-width": 4.4, "stroke-linecap": "round", fill: "none" }, arm);
-    const elbow = el("g", { transform: "translate(0,7.4)" }, arm);
-    const fore = el("g", { class: "fore" }, elbow);
-    el("path", { d: "M 0 0 L 0 7", stroke: shade(limb, 0.06), "stroke-width": 4, "stroke-linecap": "round", fill: "none" }, fore);
-    el("circle", { cx: 0, cy: 8, r: 2.6, fill: skin, stroke: "rgba(0,0,0,0.15)", "stroke-width": 0.6 }, fore);
-    arms[side < 0 ? "l" : "r"] = fore;
-  }
-  if (pose === "sip") {
-    const mug = el("g", { transform: "translate(0,8)" }, arms.r);
-    el("rect", { x: -3.2, y: -5, width: 6.4, height: 7, rx: 1.4, fill: "#ffffff", stroke: "#9aa0a6", "stroke-width": 0.7 }, mug);
-    el("path", { d: "M 3.2 -3.4 q 2.8 0.8 0 3.6", fill: "none", stroke: "#9aa0a6", "stroke-width": 0.8 }, mug);
-  }
-  if (pose === "read" || pose === "carry") {
-    const paper = el("g", { class: "paper" });
-    upper.insertBefore(paper, body.nextSibling); // behind the hands that hold it
-    el("rect", { x: -8.5, y: -22, width: 17, height: 12.5, rx: 1.6, fill: "#ffffff", stroke: "#9aa0a6", "stroke-width": 0.7 }, paper);
-    el("path", { d: "M -5.5 -18.5 h 11 M -5.5 -15.5 h 8 M -5.5 -12.5 h 9", stroke: "#bdc1c6", "stroke-width": 1, "stroke-linecap": "round" }, paper);
-  }
-  el("circle", { cx: 0, cy: -40, r: 12.5, fill: skin, stroke: "rgba(0,0,0,0.12)", "stroke-width": 0.8 }, upper);
-  const blush = mood === "happy" || mood === "hopeful" ? 0.75 : 0.3;
-  el("ellipse", { cx: -7.4, cy: -36.4, rx: 2.2, ry: 1.3, fill: "#f4a7a0", opacity: blush }, upper);
-  el("ellipse", { cx: 7.4, cy: -36.4, rx: 2.2, ry: 1.3, fill: "#f4a7a0", opacity: blush }, upper);
-  const ink = "#2a2b2e";
-  const line = (d, w = 1.6) => el("path", { d, fill: "none", stroke: ink, "stroke-width": w, "stroke-linecap": "round", "stroke-linejoin": "round" }, upper);
-  const eyes = (ry = 2.4, cls = "") => {
-    const holder = el("g", { class: `pupils ${cls}`.trim() }, upper);
-    holder.style.transform = `translate(${look[0]}px, ${look[1]}px)`;
-    el("ellipse", { cx: -4.4, cy: -40.5, rx: 1.9, ry, fill: ink, class: "eye" }, holder);
-    el("ellipse", { cx: 4.4, cy: -40.5, rx: 1.9, ry, fill: ink, class: "eye" }, holder);
-    el("circle", { cx: -3.8, cy: -41.4, r: 0.6, fill: "#fff" }, holder);
-    el("circle", { cx: 5, cy: -41.4, r: 0.6, fill: "#fff" }, holder);
-    return holder;
-  };
-  const grey = palette.dark ? "#c4c7cc" : "#9aa0a6";
-  switch (mood) {
-    case "focused":
-      eyes(1.7, "darting");
-      line("M -6.4 -44.6 L -2.6 -44");
-      line("M 6.4 -44.6 L 2.6 -44");
-      line("M -2 -34.6 L 2 -34.6", 1.4);
-      break;
-    case "happy":
-      line("M -6.6 -40 Q -4.4 -43.4 -2.2 -40");
-      line("M 2.2 -40 Q 4.4 -43.4 6.6 -40");
-      line("M -3.6 -35.6 Q 0 -31.6 3.6 -35.6");
-      break;
-    case "hopeful":
-      eyes(2.4);
-      el("ellipse", { cx: 0, cy: -34.6, rx: 1.6, ry: 1.3, fill: ink }, upper);
-      break;
-    case "sad":
-      eyes(2.1);
-      line("M -6.8 -45 L -2.6 -46.2", 1.3);
-      line("M 6.8 -45 L 2.6 -46.2", 1.3);
-      line("M -3.2 -33.6 Q 0 -36.4 3.2 -33.6");
-      break;
-    case "worried":
-      eyes(2.3);
-      line("M -6.6 -46.2 L -2.4 -45", 1.3);
-      line("M 6.6 -46.2 L 2.4 -45", 1.3);
-      line("M -3 -34.4 Q -1.5 -35.6 0 -34.4 Q 1.5 -33.2 3 -34.4", 1.3);
-      el("path", { d: "M 11 -49 q 2.4 3.6 0 5 q -2.4 -1.4 0 -5 z", fill: "#7cc3f0", class: "sweat" }, upper);
-      break;
-    case "dead":
-      line("M -6 -42.4 L -2.8 -39 M -6 -39 L -2.8 -42.4", 1.4);
-      line("M 2.8 -42.4 L 6 -39 M 2.8 -39 L 6 -42.4", 1.4);
-      line("M -2.6 -34.4 L 2.6 -34.4", 1.4);
-      break;
-    case "sleep":
-      line("M -6.2 -40 Q -4.4 -38.6 -2.6 -40", 1.4);
-      line("M 2.6 -40 Q 4.4 -38.6 6.2 -40", 1.4);
-      line("M -1.6 -34.6 L 1.6 -34.6", 1.3);
-      text(upper, 13, -52, "z", { class: "zz" });
-      text(upper, 18, -60, "z", { class: "zz late" });
-      break;
-    case "calm":
-      line("M -6.2 -40.4 Q -4.4 -39 -2.6 -40.4", 1.4);
-      line("M 2.6 -40.4 Q 4.4 -39 6.2 -40.4", 1.4);
-      line("M -3 -35.4 Q 0 -33 3 -35.4", 1.4);
-      break;
-    case "thinking": {
-      eyes(2.3);
-      line("M -1.8 -34.6 L 2.4 -35.2", 1.3);
-      const dots = el("g", { class: "think" }, upper);
-      el("circle", { cx: 13, cy: -52, r: 1.6, fill: grey }, dots);
-      el("circle", { cx: 17.5, cy: -56, r: 2.1, fill: grey }, dots);
-      el("circle", { cx: 23, cy: -60, r: 2.6, fill: grey }, dots);
-      break;
-    }
-    default:
-      eyes(2.4);
-      line("M -2.2 -34.8 Q 0 -33.6 2.2 -34.8", 1.4);
-  }
-  // A cup raised to the mouth passes in front of the face.
-  if (pose === "sip") upper.appendChild(arms.r.parentNode.parentNode.parentNode);
-  if (pose === "lounge") {
-    // Recharging after a rate limit: a battery that fills, and a ring that circles it.
-    const charge = el("g", { class: "charge" }, el("g", { transform: "translate(0,-70)" }, upper));
-    el("circle", { cx: 0, cy: 0, r: 11, class: "charge-ring" }, charge);
-    el("rect", { x: -6, y: -3.6, width: 11, height: 7.2, rx: 1.6, class: "charge-shell" }, charge);
-    el("rect", { x: 5.2, y: -1.6, width: 1.6, height: 3.2, rx: 0.6, class: "charge-tip" }, charge);
-    el("rect", { x: -5, y: -2.6, width: 9, height: 5.2, rx: 1, class: "charge-fill" }, charge);
-    el("path", { d: "M 0.6 -2.6 L -1.8 0.4 L 0 0.4 L -0.8 2.6 L 1.8 -0.6 L 0 -0.6 Z", class: "charge-bolt" }, charge);
-  }
-  return outer;
-}
-
-export function stationMood(run, now) {
-  switch (run.state) {
-    case "running": {
-      const last = run.last_event_at ? Date.parse(run.last_event_at) : Date.parse(run.started_at || run.created_at);
-      const idle = (now - last) / 1000;
-      return run.stall_timeout_s && idle / run.stall_timeout_s > 0.5 ? "worried" : "focused";
-    }
-    case "gating":
-      return "hopeful";
-    case "review":
-      return run.review && run.review.verdict !== "approve" ? "sad" : "hopeful";
-    case "integrated":
-      return "happy";
-    case "changes_requested":
-    case "conflict":
-      return "sad";
-    case "failed":
-      return "dead";
-    case "canceled":
-      return "sleep";
-    default:
-      return "neutral";
-  }
-}
-const RUN_POSE = {
-  preparing: "sit",
-  running: "type",
-  gating: "chill",
-  review: "chill",
-  integrated: "chill",
-  changes_requested: "sit",
-  conflict: "sit",
-  failed: "sit",
-  canceled: "sit",
-};
-const LEAD_POSE = {
-  planning: "sit",
-  dispatching: "type",
-  waiting: "chill",
-  reviewing: "read",
-  reading: "read",
-  accepting: "sit",
-  rejecting: "sit",
-  idle: "chill",
-};
+// How people move.
 const WALK_SPEED = 1.6; // tiles a second: a brisk office walk that matches the steps
-const BREAK_STATES = new Set(["gating", "review", "integrated"]);
-const LEAD_MOOD = {
-  planning: "thinking",
-  dispatching: "focused",
-  waiting: "neutral",
-  reviewing: "focused",
-  accepting: "happy",
-  rejecting: "sad",
-  reading: "focused",
-  idle: "sleep",
-};
+const STRIDE_MS = 600; // one walk cycle, as in style.css
+const BREAK_STATES = new Set(["gating", "review", "integrated"]); // a worker may fetch a coffee
+const VISIT_FOR = 16000; // ms the waiting lead spends walking to and watching a worker
+const VISIT_EVERY = 30000; // ms between those visits, give or take 30%
 
 export class Scene {
   constructor(svg, { onSelect, onHover } = {}) {
@@ -850,26 +544,6 @@ export class Scene {
     this.glass(this.layout.you, "you-glass", dx + 1.3, dy + 2.2);
   }
 
-  loungeGoal(i) {
-    const at = this.loungeSpot(i);
-    return this.spotGoal(at, "lounge", "sleep", { via: [[at[0] + 0.85, at[1]]] });
-  }
-
-  pathLength(actor) {
-    let n = 0;
-    let last = actor.pos;
-    for (const q of actor.route) {
-      n += Math.hypot(q[0] - last[0], q[1] - last[1]);
-      last = q;
-    }
-    return n;
-  }
-
-  loungeSpot(i) {
-    const [lx, ly] = this.layout.lounge;
-    return [lx, ly + 0.25 + i * 0.95];
-  }
-
   // A desk and its chair as two pieces, so a figure can sit between them.
   furniture(key, [px, py], color) {
     const d = this.depth(px, py);
@@ -890,36 +564,29 @@ export class Scene {
     this.prism(unit, -0.19, -0.8, 0.38, 0.06, 0.42, frame, { local: true, z0: 0.33, top: shade(frame, 0.15) });
   }
 
-  // A workstation: the desk, a PC tower beside it, and a monitor at the desk's end turned
-  // towards the chair, so the screen faces the worker and the viewer sees both.
-  drawDesk(unit, color) {
-    const bench = palette.dark ? "#4a4f57" : "#e3e7ee";
+  // A workstation: a desk with a laptop at the worker's edge. An open lid faces the
+  // worker, so the viewer sees its back, where a sticker shows the ticket in the run's
+  // state colour. A free desk has its laptop shut.
+  drawDesk(unit, color, label = null) {
+    const dark = palette.dark;
     const desk = el("g", { class: `bench${color ? " on" : ""}` }, unit);
-    this.prism(desk, 0.66, -0.16, 0.2, 0.42, 0.5, palette.dark ? "#2d3035" : "#3c4043", { local: true, top: "#5f6368" });
-    const [ledx, ledy] = P(0.86, 0.18, 0.4);
-    el("circle", { cx: ledx, cy: ledy, r: 1.3, class: color ? "pc-led on" : "pc-led" }, desk);
-    this.prism(desk, -0.62, -0.22, 1.24, 0.7, 0.42, bench, { local: true });
-    // The monitor: a stand, a thin panel, and its screen on the side facing the chair.
-    this.prism(desk, -0.56, 0.0, 0.18, 0.2, 0.02, "#3c4043", { local: true, z0: 0.42 });
-    this.prism(desk, -0.5, 0.07, 0.05, 0.06, 0.1, "#5f6368", { local: true, z0: 0.44 });
-    this.prism(desk, -0.56, -0.26, 0.07, 0.72, 0.52, "#202124", { local: true, z0: 0.52, top: "#3c4043" });
-    const face = (y0, y1, z0, z1) => pts([P(-0.488, y0, z0), P(-0.488, y1, z0), P(-0.488, y1, z1), P(-0.488, y0, z1)]);
-    el("polygon", { points: face(-0.23, 0.43, 0.56, 1.0), class: color ? "screen on" : "screen" }, desk);
-    if (color) {
-      const code = el("g", { class: "code" }, desk);
-      [0.3, 0.42, 0.22, 0.36].forEach((len, i) => {
-        const z = 0.8 - i * 0.065;
-        const [ax, ay] = P(-0.486, -0.17 + (i % 2) * 0.06, z);
-        const [bx, by] = P(-0.486, -0.17 + (i % 2) * 0.06 + len, z);
-        const l = el("line", { x1: ax, y1: ay, x2: bx, y2: by, stroke: i === 0 ? color : "#8ab4f8" }, code);
-        l.style.animationDelay = `${-i * 0.45}s`;
-      });
+    this.prism(desk, -0.62, -0.22, 1.24, 0.7, 0.42, dark ? "#4a4f57" : "#e3e7ee", { local: true });
+    const shell = dark ? "#c4c7cc" : "#9aa0a6";
+    if (!color) {
+      this.prism(desk, -0.3, -0.12, 0.6, 0.4, 0.04, shell, { local: true, z0: 0.42, top: shade(shell, 0.12) });
+    } else {
+      // Base and keys under the worker's hands, then the lid standing behind them.
+      this.prism(desk, -0.31, -0.2, 0.62, 0.36, 0.03, shell, { local: true, z0: 0.42, top: dark ? "#3c4043" : "#5f6368" });
+      this.prism(desk, -0.31, 0.16, 0.62, 0.04, 0.5, shell, { local: true, z0: 0.43, top: shade(shell, 0.1) });
+      if (label) {
+        const [lx, ly] = P(0, 0.2, 0.68);
+        const sticker = el("g", { transform: `translate(${lx},${ly}) matrix(1,0.5,0,1,0,0)` }, desk);
+        el("rect", { x: -8.5, y: -4.5, width: 17, height: 9, rx: 2, fill: color, class: "lid-sticker" }, sticker);
+        text(sticker, 0, 2.6, label, { class: "lid-text", "text-anchor": "middle" });
+      }
     }
-    // Keyboard and mouse at the edge nearest the chair, under the worker's hands.
-    this.prism(desk, -0.2, -0.2, 0.48, 0.16, 0.025, palette.dark ? "#9aa0a6" : "#dadce0", { local: true, z0: 0.42, top: palette.dark ? "#bdc1c6" : "#f1f3f4" });
-    this.prism(desk, 0.36, -0.17, 0.08, 0.1, 0.025, palette.dark ? "#9aa0a6" : "#dadce0", { local: true, z0: 0.42 });
     // A mug makes the desk look used.
-    this.prism(desk, 0.22, 0.12, 0.15, 0.15, 0.13, "#ffffff", { local: true, z0: 0.42, top: "#6d4c41" });
+    this.prism(desk, 0.36, 0.18, 0.15, 0.15, 0.13, "#ffffff", { local: true, z0: 0.42, top: "#6d4c41" });
     return desk;
   }
 
@@ -972,15 +639,11 @@ export class Scene {
     }
   }
 
-  // A run's desk: its screen shows the ticket, and lights along the front show the gates.
+  // A run's desk: the laptop lid shows the ticket, and lights along the front show the gates.
   drawStation(g, run) {
     g.replaceChildren();
     const unit = el("g", { class: "unit" }, g);
-    const desk = this.drawDesk(unit, stateColor(run.state));
-    const [lx, ly] = P(-0.485, 0.1, 0.91);
-    const sticker = el("g", { transform: `translate(${lx},${ly}) matrix(1,-0.5,0,1,0,0)` }, desk);
-    el("rect", { x: -9, y: -4.5, width: 18, height: 8, rx: 1.5, fill: stateColor(run.state), class: "monitor-face" }, sticker);
-    text(sticker, 0, 2.2, run.ticket.split("/").pop(), { class: "monitor-text", "text-anchor": "middle" });
+    const desk = this.drawDesk(unit, stateColor(run.state), run.ticket.split("/").pop());
     // Gate lights along the bench's front edge.
     const gates = (run.gates && run.gates.each) || [];
     const count = Math.max(6, gates.length);
@@ -1007,6 +670,26 @@ export class Scene {
   coffeeSpot(i) {
     const [kx, ky] = this.layout.coffee;
     return [kx + 1.15, ky + 0.45 + (i % 3) * 0.8];
+  }
+
+  loungeGoal(i) {
+    const at = this.loungeSpot(i);
+    return this.spotGoal(at, "lounge", "sleep", { via: [[at[0] + 0.85, at[1]]] });
+  }
+
+  pathLength(actor) {
+    let n = 0;
+    let last = actor.pos;
+    for (const q of actor.route) {
+      n += Math.hypot(q[0] - last[0], q[1] - last[1]);
+      last = q;
+    }
+    return n;
+  }
+
+  loungeSpot(i) {
+    const [lx, ly] = this.layout.lounge;
+    return [lx, ly + 0.25 + i * 0.95];
   }
 
   laneOf([x, y]) {
@@ -1040,6 +723,30 @@ export class Scene {
     return out;
   }
 
+  // Whether a run's worker sits at its desk: the lead only walks over to someone working.
+  seated(run) {
+    const actor = this.actors.get(`run:${run}`);
+    return !!actor && !actor.route.length && !!actor.goal && actor.goal.key.startsWith("seat:");
+  }
+
+  besideGoal(run, mood, why) {
+    const pad = this.padOf(run);
+    return this.spotGoal([pad[0] + 0.95, pad[1] + 0.2], "stand", mood, { key: `${why}:${run}` });
+  }
+
+  // Now and then a waiting lead strolls over to watch a worker type for a while.
+  pickVisit(view) {
+    const t = Date.now();
+    const v = this.visit;
+    if (v && t < v.until && this.seated(v.run)) return v.run;
+    if (v && t < v.next) return null;
+    const typing = view.visible.filter((r) => r.state === "running" && this.padOf(r.run) && this.seated(r.run));
+    if (!typing.length) return null;
+    const run = typing[Math.floor(Math.random() * typing.length)].run;
+    this.visit = { run, until: t + VISIT_FOR, next: t + VISIT_FOR + VISIT_EVERY * (0.7 + Math.random() * 0.6) };
+    return run;
+  }
+
   // What everyone wants to be doing now.
   wanted(view) {
     const now = view.now;
@@ -1056,8 +763,10 @@ export class Scene {
       if (cooling(a) && FINAL.has(run.state)) continue; // gone to the lounge
       const id = `run:${run.run}`;
       const actor = this.actors.get(id);
-      // Waiting on the gates or a review, or done, a worker may fetch a coffee meanwhile.
-      const rest = BREAK_STATES.has(run.state);
+      // Waiting on the gates or a review, or done, a worker may fetch a coffee meanwhile,
+      // but not while the lead reviews its run: then it stays at its desk.
+      const underReview = view.lead && view.lead.state === "reviewing" && view.lead.run === run.run;
+      const rest = BREAK_STATES.has(run.state) && !underReview;
       const seat = this.seatGoal(pad, RUN_POSE[run.state] || "sit", stationMood(run, now));
       const goal = rest && actor && actor.phase === "coffee" ? this.spotGoal(this.coffeeSpot(cups++), "sip", "happy") : seat;
       want.set(id, { ...look(a.kind), agent: a.name, run: run.run, state: run.state, rest, goal });
@@ -1092,9 +801,11 @@ export class Scene {
     if (errand && errand.stage === "fetch" && this.youSpot) goal = this.spotGoal(this.youSpot, "stand", "hopeful", { key: "you-spot" });
     else if (errand && errand.stage === "back") goal = { ...seat, pose: "read", mood: "focused", carry: true };
     else if (errand && errand.stage === "read") goal = { ...seat, pose: "read", mood: "focused" };
-    else if (lead.state === "reviewing" && lead.run) {
-      const pad = this.padOf(lead.run);
-      if (pad) goal = this.spotGoal([pad[0] + 0.95, pad[1] + 0.2], "stand", "focused", { key: `review:${lead.run}` });
+    else if (lead.state === "reviewing" && lead.run && this.seated(lead.run)) {
+      goal = this.besideGoal(lead.run, "focused", "review");
+    } else if (["waiting", "idle"].includes(lead.state)) {
+      const visit = this.pickVisit(view);
+      if (visit) goal = this.besideGoal(visit, "happy", "visit");
     }
     want.set("lead", { kind: isClaude ? "claude" : "other", color: isClaude ? CLAUDE_COLOR : "#5f6368", letter: (lead.name || "L").slice(0, 1).toUpperCase(), scale: 1.3, lead: true, goal });
     return want;
@@ -1164,7 +875,21 @@ export class Scene {
   spawn(id, at) {
     const g = el("g", { class: "actor", "data-actor": id, tabindex: 0, role: "button" }, this.objects);
     const holder = el("g", {}, g);
-    const actor = { id, g, holder, pos: [...at], route: [], goal: null, goalAt: 0, sig: "", phase: null, nextSwitch: 0 };
+    const actor = {
+      id,
+      g, // the figure's group, sorted by depth among the furniture
+      holder, // inside g: translated to pos, holds the drawn figure
+      pos: [...at], // where it stands, in tiles
+      route: [], // the points still to walk, each tagged "out", "lane" or "in"
+      back: [], // the way back out to a lane from pos
+      remaining: 0, // tiles left on the route, for slowing down at the end
+      startT: 0, // when the walk began, for speeding up at the start
+      goal: null, // { at, via, depth, pose, mood, key }
+      goalAt: 0,
+      sig: "", // what was last drawn, so a figure is redrawn only when it changes
+      phase: null, // a resting figure's "desk" or "coffee"
+      nextSwitch: 0, // when a resting figure next gets up
+    };
     g.addEventListener("click", () => this.pick(actor));
     g.addEventListener("keydown", (e) => (e.key === "Enter" || e.key === " ") && this.pick(actor));
     g.addEventListener("pointerenter", () => {
@@ -1184,7 +909,7 @@ export class Scene {
 
   setGoal(actor, goal) {
     const same = actor.goal && actor.goal.key === goal.key;
-    // The way back out to a lane from where the figure is now (see `back` in frame_).
+    // The way back out to a lane from where the figure is now (see `back` in animatePeople).
     const fromVia = actor.route.length ? actor.back || [] : actor.goal ? actor.goal.via : [];
     actor.goal = goal;
     if (same) return;
@@ -1197,9 +922,8 @@ export class Scene {
     }
     actor.route = this.route(actor.pos, fromVia, goal);
     actor.back = [...fromVia];
-    actor.walked = 0;
     actor.startT = performance.now();
-    actor.left = this.pathLength(actor);
+    actor.remaining = this.pathLength(actor);
     if (!actor.route.length) this.arrive(actor);
   }
 
@@ -1257,6 +981,7 @@ export class Scene {
     actor.sig = sig;
     actor.holder.replaceChildren();
     drawBot(actor.holder, { color: actor.color, kind: actor.kind, letter: actor.letter, mood: goal.mood || "neutral", look, scale: actor.scale, pose });
+    actor.g.style.setProperty("--phase", `${-((performance.now() % STRIDE_MS) / 1000)}s`);
     if (actor.lead && actor.kind === "claude") {
       const halo = el("g", { class: "halo" }, actor.holder);
       const top = pose === "walk" || pose === "stand" || pose === "carry" ? -94 : -86;
@@ -1269,10 +994,10 @@ export class Scene {
   kick() {
     if (this.raf) return;
     this.lastT = performance.now();
-    this.raf = requestAnimationFrame((t) => this.frame_(t));
+    this.raf = requestAnimationFrame((t) => this.animatePeople(t));
   }
 
-  frame_(t) {
+  animatePeople(t) {
     const dt = Math.min(0.5, (t - this.lastT) / 1000); // a late frame catches up along the route
     this.lastT = t;
     let moving = false;
@@ -1281,14 +1006,13 @@ export class Scene {
       moving = true;
       // Ease into the walk and out of it, so nobody starts or stops dead.
       const since = (t - actor.startT) / 1000;
-      const ease = Math.min(1, 0.35 + since / 0.5, 0.3 + actor.left / 0.6);
-      let left = WALK_SPEED * ease * dt;
-      actor.walked += left;
-      actor.left = Math.max(0, actor.left - left);
-      while (left > 0 && actor.route.length) {
+      const ease = Math.min(1, 0.35 + since / 0.5, 0.3 + actor.remaining / 0.6);
+      let step = WALK_SPEED * ease * dt;
+      actor.remaining = Math.max(0, actor.remaining - step);
+      while (step > 0 && actor.route.length) {
         const [tx, ty] = actor.route[0];
         const d = Math.hypot(tx - actor.pos[0], ty - actor.pos[1]);
-        if (d <= left) {
+        if (d <= step) {
           actor.pos = [tx, ty];
           const passed = actor.route.shift();
           // Keep the way out current, so a new goal mid-walk leaves rooms by their doors.
@@ -1296,13 +1020,12 @@ export class Scene {
             const back = actor.back || [];
             const i = back.findIndex((q) => Math.hypot(q[0] - tx, q[1] - ty) < 0.03);
             actor.back = back.slice(i + 1);
-          }
-          else if (passed.kind === "lane") actor.back = [];
+          } else if (passed.kind === "lane") actor.back = [];
           else actor.back = [[tx, ty], ...(actor.back || [])];
-          left -= d;
+          step -= d;
         } else {
-          actor.pos = [actor.pos[0] + ((tx - actor.pos[0]) * left) / d, actor.pos[1] + ((ty - actor.pos[1]) * left) / d];
-          left = 0;
+          actor.pos = [actor.pos[0] + ((tx - actor.pos[0]) * step) / d, actor.pos[1] + ((ty - actor.pos[1]) * step) / d];
+          step = 0;
         }
       }
       if (!actor.route.length) this.arrive(actor);
@@ -1311,7 +1034,7 @@ export class Scene {
     if (moving) {
       this.order();
       this.placeBubble();
-      this.raf = requestAnimationFrame((n) => this.frame_(n));
+      this.raf = requestAnimationFrame((n) => this.animatePeople(n));
     } else {
       this.raf = 0;
       this.placeBubble();
@@ -1350,10 +1073,16 @@ export class Scene {
     return { value: h.value, fresh: now - h.since < 700 };
   }
 
+  // Sort by depth, moving only what is out of place: moving a node restarts its CSS
+  // animations, so re-appending everything each frame made walkers judder.
   order() {
-    const items = [...this.objects.children];
-    items.sort((a, b) => Number(a.dataset.depth) - Number(b.dataset.depth));
-    items.forEach((item) => this.objects.appendChild(item));
+    const kids = this.objects.children;
+    const items = [...kids].sort((a, b) => (Number(a.dataset.depth) || 0) - (Number(b.dataset.depth) || 0));
+    items.forEach((item, i) => {
+      if (kids[i] === item) return;
+      this.objects.insertBefore(item, kids[i]);
+      item.style.setProperty("--phase", `${-((performance.now() % STRIDE_MS) / 1000)}s`);
+    });
   }
 
   select(runId) {
@@ -1525,9 +1254,22 @@ export class Scene {
     const shown = this.held("lead", `${iconName}|${words}`, 6000);
     const [heldIcon, heldWords] = shown.value.split("|");
     words = heldWords;
-    const g = el("g", { class: `bubble${lead.inferred ? " inferred" : ""}${shown.fresh ? " fresh" : ""}` }, o);
-    this.bubbleEl = g;
+    // One bubble that lives across ticks: it is redrawn, with a pop, only when its words
+    // change, so it never replays an animation while the lead waits.
+    const sig = `${shown.value}|${!!lead.inferred}|${palette.dark}`;
+    // The outer group carries the position; the inner one the pop, so the animation's
+    // CSS transform never overrides where the bubble sits.
+    if (!this.bubbleEl || !this.bubbleEl.isConnected) {
+      this.bubbleEl = el("g", { class: "bubble-at" });
+      o.parentNode.insertBefore(this.bubbleEl, o.nextSibling);
+      this.bubbleSig = "";
+    }
     this.placeBubble();
+    if (this.bubbleSig === sig) return;
+    const first = !this.bubbleSig;
+    this.bubbleSig = sig;
+    const g = el("g", { class: `bubble${lead.inferred ? " inferred" : ""}${!first && this.motion ? " fresh" : ""}` });
+    this.bubbleEl.replaceChildren(g);
     // A steady size: it grows for a long message but doesn't shrink back and forth.
     const need = Math.max(150, words.length * 6.7 + 44);
     this.bubbleW = this.bubbleW && need <= this.bubbleW && need > this.bubbleW - 60 ? this.bubbleW : need;
