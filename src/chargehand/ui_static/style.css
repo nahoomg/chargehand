@@ -35,9 +35,12 @@
   --s-canceled: #9aa0a6;
 
   /* The board */
-  --floor-top: #eef1f6;
-  --floor-side: #d9dee7;
-  --grid: rgba(60, 64, 67, 0.06);
+  --floor-top: #ece9e4;
+  --floor-side: #d4cfc7;
+  --grid: rgba(60, 64, 67, 0.07);
+  --wall: #f7f5f1;
+  --wall-cap: #ddd8d0;
+  --rug: #dde6f2;
   --desk: #b98a64;
   --skin: #fbf7f1;
   --ink: #202124;
@@ -69,9 +72,12 @@
   --s-failed: #f28b82;
   --s-preparing: #9aa0a6;
   --s-canceled: #6b7078;
-  --floor-top: #1c1f26;
-  --floor-side: #14161b;
-  --grid: rgba(255, 255, 255, 0.035);
+  --floor-top: #25272e;
+  --floor-side: #17181c;
+  --grid: rgba(255, 255, 255, 0.04);
+  --wall: #2f323a;
+  --wall-cap: #3d414b;
+  --rug: #2b3345;
   --desk: #8a6649;
   --skin: #f1ece4;
   --ink: #1b1c1f;
@@ -235,6 +241,14 @@ kbd {
 .prism polygon { stroke-linejoin: round; }
 .floor .face-t { stroke: none; }
 .bay-plate { transition: fill 0.4s var(--ease); }
+.glass { fill: rgba(150, 195, 235, 0.14); stroke: rgba(120, 170, 215, 0.35); stroke-width: 0.8; pointer-events: none; }
+.glass-rail { stroke: rgba(120, 140, 160, 0.6); stroke-width: 1.4; pointer-events: none; }
+.steam { fill: none; stroke: rgba(160, 160, 160, 0.6); stroke-width: 1.4; stroke-linecap: round; animation: steam 2.8s var(--ease) infinite; }
+.sway > g { transform-box: fill-box; transform-origin: bottom center; animation: sway 5s var(--ease) infinite; }
+.pinned { cursor: pointer; }
+.pinned:hover polygon { filter: brightness(1.04); }
+.cloud { animation: drift 30s linear infinite alternate; }
+.seat { opacity: 0.9; }
 .pad { fill: none; stroke-width: 1.2; stroke-dasharray: 3 4; opacity: 0.55; }
 .pad.busy { opacity: 0; }
 .frost { fill: rgba(120, 200, 240, 0.18); stroke: rgba(120, 200, 240, 0.6); stroke-width: 1.2; animation: frost 3.2s var(--ease) infinite; }
@@ -450,6 +464,9 @@ body.textpage { overflow: auto; padding: 24px; }
 @keyframes pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.18); } }
 @keyframes ledon { from { opacity: 0; transform: scale(0.4); } to { opacity: 1; transform: scale(1); } }
 @keyframes frost { 0%, 100% { opacity: 0.7; } 50% { opacity: 1; } }
+@keyframes steam { 0% { opacity: 0; transform: translateY(2px); } 40% { opacity: 1; } 100% { opacity: 0; transform: translateY(-6px); } }
+@keyframes sway { 0%, 100% { transform: rotate(-2deg); } 50% { transform: rotate(2deg); } }
+@keyframes drift { to { transform: translateX(8px); } }
 @keyframes march { to { stroke-dashoffset: -11; } }
 @keyframes pop { from { transform: scale(0.85) translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes slidein { from { transform: translateY(-6px); opacity: 0; } }
