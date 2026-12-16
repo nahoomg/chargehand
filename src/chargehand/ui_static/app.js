@@ -607,6 +607,15 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
+// Keep the overlays below the header, whose height changes when it wraps.
+new ResizeObserver(() => {
+  document.documentElement.style.setProperty("--hud-h", `${$("hud").offsetHeight}px`);
+}).observe($("hud"));
+let refit = null;
+window.addEventListener("resize", () => {
+  clearTimeout(refit);
+  refit = setTimeout(() => scene.layout && scene.fit(), 150);
+});
 setText(ui.textView);
 setMotion(ui.motion);
 setKeep(ui.keep);

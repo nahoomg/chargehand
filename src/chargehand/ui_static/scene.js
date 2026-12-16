@@ -603,12 +603,23 @@ export class Scene {
     const corners = [[fx, fy], [fx + fw, fy], [fx + fw, fy + fd], [fx, fy + fd]].map(([x, y]) => this.iso(x, y));
     const xs = corners.map((c) => c[0]);
     const ys = corners.map((c) => c[1]);
-    const pad = 40;
+    const pad = 30;
+    const box = this.svg.getBoundingClientRect();
+    const narrow = box.width < 900;
+    // Screen pixels the header (and on narrow windows the agent strip and feed) cover.
+    const top = narrow ? 200 : 70;
+    const bottom = narrow ? 110 : 20;
+    const w = Math.max(...xs) - Math.min(...xs) + pad * 2;
+    const h = Math.max(...ys) - Math.min(...ys) + 120 + pad;
+    // Scale so the board fits the free band, then grow the box to cover the whole svg.
+    const free = Math.max(120, box.height - top - bottom);
+    const scale = Math.max(w / Math.max(1, box.width), h / free);
+    const fullH = box.height * scale;
     this.viewBox = {
-      x: Math.min(...xs) - pad,
-      y: Math.min(...ys) - 150,
-      w: Math.max(...xs) - Math.min(...xs) + pad * 2,
-      h: Math.max(...ys) - Math.min(...ys) + 150 + pad,
+      x: Math.min(...xs) - pad - (box.width * scale - w) / 2,
+      y: Math.min(...ys) - 120 - top * scale - (free * scale - h) / 2,
+      w: box.width * scale,
+      h: fullH,
     };
     this.applyViewBox();
   }
