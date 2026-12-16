@@ -790,7 +790,7 @@ Attempt counting: the ticket's runs in any final state except `quota`, `auth`, `
 
 ### 6.8 Cooldown and usage
 - Cooldown, per account (AC6.1): on a `quota` outcome, `step` is 0 if `cooldown.json` has no record for the run's account, and that record's step plus 1 otherwise, and `until = now + min(5 * 2**step, 60)` minutes. When agy's error says when the quota resets (`Resets in 166h54m51s`, in the result's `error` or on stderr), `until` is that time instead (docs/SPIKE.md P6). The file stays after `until` passes, so the next quota outcome escalates; a cooldown runs only while `until` is in the future. A run reaching `review` deletes its account's record. A file in the old shape, `{"until": "<iso8601>", "step": <int>}`, is agy's record.
-- Usage: sum `usage` fields grouped by the UTC date of `ended_at` and by the run's agent. Cost is `input_tokens / 1e6 * input_per_mtok + output_tokens / 1e6 * output_per_mtok`, and it's shown only if either price is above 0.
+- Usage: sum `usage` fields grouped by the UTC date of `ended_at` and by the run's agent. Cost is `input_tokens / 1e6 * input_per_mtok + output_tokens / 1e6 * output_per_mtok`, and it's shown only if either price is above 0. `[pricing]` prices the agy agent's tokens: other agents' rows show no cost, and the total's cost is the agy rows' sum.
 
 ## 7. Security and compliance rules
 - Workers run only unmodified official CLIs (`agy`, `codex`, `claude`, `gemini`) or a `command` the human configured (ADR 0001, ADR 0004).
