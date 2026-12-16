@@ -1,0 +1,334 @@
+# Chargehand: live 2.5D view, design plan
+
+- **Status:** draft for the human's review. Nothing here is built yet.
+- **Date:** 2026-12-16
+- **Decision record:** ADR 0005 (proposed).
+
+## 1. Goal
+
+`chargehand ui` serves a local page that shows a feature's work live, as an isometric board:
+- **The lead.** Claude Code, or the autopilot after Phase 8, drawn as a desk. It shows what the lead is doing now: planning, dispatching, waiting, reviewing, accepting or rejecting.
+- **Each worker.** One station per run slot of each agent (`agy` today; `codex`, `claude`, `gemini` and `command` after Phase 6). Each busy station shows its ticket, run state, elapsed time, last output line, gate results and review verdict.
+- **Capacity.** How many runs are active, the free slots per agent and overall, each account's cooldown, and today's usage.
+
+The page only watches. It never writes state, never calls an agent and never runs git.
+
+## 2. Where the data comes from
+
+### 2.1 Read-only, from the state root
+
+A new module, `view.py`, builds one snapshot from what is already on disk (SPEC §4.3, with Phase 6's changes):
+
+| Shown | Source |
+|---|---|
+| Runs: id, ticket, agent, attempt, state, reason, timestamps, gates, review verdict, summary | `runs/*/run.json` |
+| Gate results, one light per gate | `runs/*/gates.json` (names and pass, warn or fail only, no evidence) |
+| Review verdict and reviewer | `runs/*/review.json` (verdict only, no notes) |
+| Last output line and its time | the tail (last 8 KiB) of `runs/*/events.ndjson`, see §4.2 |
+| Stall progress | the mtimes of `events.ndjson` and `stderr.log` against the agent's `stall_timeout` |
+| Elapsed time against the hard timeout | `started_at` and the agent's `hard_timeout` |
+| Cooldowns | `cooldown.json`, per account after Phase 6 |
+| Tickets: ready, blocked, review, done | `tickets.py`, given the run summaries and `done.json` |
+| Agents, slots, timeouts | `chargehand.toml` through `config.py` |
+| Usage today, per agent | `usage.py` over the run records |
+| Lead activity | the new `lead.ndjson`, §2.3 |
+
+The shape follows `status --json` (SPEC §4.6) and extends it. The snapshot is versioned (`"schema": 1`), so the terminal view and the page can share it (§7).
+
+### 2.2 Why not call `status --json` as is
+
+`status` isn't read-only. It marks runs whose supervisor is gone as `supervisor_lost`, and kills what is left of their worker's group (AC3.7). The page must not do that. `view.py` runs the same liveness check without acting on it, and shows such a run as "supervisor gone, not yet marked". The lead's next `status`, `wait` or `dispatch` marks it, as today.
+
+For the same reason, `view.py` never takes the state-root `lock`. It doesn't need it: every state file is written atomically by rename (SPEC §4.5), so a read sees either the old file or the new one. A file that is missing or doesn't parse mid-read is skipped for that tick.
+
+`view.py` imports `paths`, `config`, `state` (read functions only), `tickets` and `usage`. It doesn't import `runs`, `supervise`, `gitx` or `proc`. A test checks those imports, as for the other boundaries in CLAUDE.md.
+
+### 2.3 What the lead is doing
+
+Nothing on disk says what the lead is doing today. The plan adds one small append-only activity log, written by the CLI, never by the page.
+
+`<state root>/lead.ndjson` gets one line per lead command:
+
+```json
+{"at": "2027-01-20T09:12:03Z", "lead": "claude", "cmd": "dispatch", "run": "calc-01-a1", "ticket": "calc/01"}
+```
+
+- `cli` appends a line when one of these starts: `tickets`, `frontier`, `dispatch`, `wait`, `show`, `review`, `accept`, `reject`, `cancel` or `mark-done`. `wait` also appends one when it returns. A line holds the command, the `show` view, the run and the ticket, never note or feedback text.
+- `lead` comes from `CHARGEHAND_LEAD`. The plugin sets `claude`, Phase 8's autopilot writes `autopilot`, and other leads may set their own name. A name outside `[a-z][a-z0-9-]*` becomes `other`, and no variable means `human`.
+- The log is capped. Once it passes 1 MiB, the next writer renames it to `lead.ndjson.1`, replacing the old one.
+
+The page derives the lead's state from the newest lines:
+
+| Lead state | Rule |
+|---|---|
+| `dispatching` | the last command is `dispatch`, less than 10 s ago |
+| `waiting` | a `wait` started and hasn't returned |
+| `reviewing <run>` | the last command is `show --diff`, `--review`, `--gates` or `--result` on a run in `review` |
+| `accepting <run>`, `rejecting <run>` | the last command is `accept` or `reject`, until the run's state changes |
+| `planning` | the last command is `tickets` or `frontier`, or no command for 30 s while tickets are ready and no `wait` is open |
+| `idle` | nothing ready, nothing active and nothing in review |
+
+"Planning" is a guess, since Chargehand can't see the lead think. The lead's tooltip says "inferred".
+
+## 3. How it is served
+
+### 3.1 Command
+
+`chargehand ui [--port N] [--no-open] [--show-output] [--show-prompts]`
+
+- It binds `127.0.0.1` only. There's no `--host` option, and a test checks the bound address.
+- The port is 0 by default, so the OS picks a free one.
+- It prints one line to stdout, the URL with a random token: `http://127.0.0.1:43817/#t=<32 hex>`. The token sits in the fragment, so it never reaches a server log or a `Referer`. Diagnostics go to stderr.
+- It opens the URL with `webbrowser.open` unless `--no-open`. If the boundary rules call for it, that goes through `proc`.
+- It runs until Ctrl-C, SIGTERM or SIGHUP, then shuts the server down and exits 0. It starts no other child process.
+
+### 3.2 Server (standard library only)
+
+- `http.server.ThreadingHTTPServer` with a small handler, in a new module `ui.py`, which doesn't import `cli`. `cli` parses the options, prints the URL and maps errors to exit codes.
+- Routes:
+  - `GET /` and a fixed allowlist of static files: `index.html`, `app.js`, `scene.js`, `style.css` and `icons.svg`. Anything else is 404. Names are looked up, never joined into paths, so there's no traversal.
+  - `POST /api/session` trades the token for an `HttpOnly`, `SameSite=Strict` cookie, because `EventSource` can't send headers.
+  - `GET /api/snapshot`: the current snapshot as JSON.
+  - `GET /api/stream`: Server-Sent Events. The server polls the state root every 500 ms, re-reads only the files whose mtime or size changed, and sends a full snapshot when anything changed, plus a heartbeat every 15 s. The client keeps the last snapshot and diffs it to drive the animations.
+  - `GET /text`: the text fallback (§5.4).
+- Every other method gets 405.
+- Each request is checked:
+  - `Host` must be `127.0.0.1:<port>` or `localhost:<port>`, against DNS rebinding;
+  - `Origin`, when present, must match;
+  - every route except the static files needs the token or the cookie;
+  - responses carry `Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
+- At most 8 stream clients. A ninth gets 503.
+
+### 3.3 Front end: static files, no build step
+
+It can ship that way. The files live in `src/chargehand/ui_static/` as package data, read with `importlib.resources`:
+- plain HTML, CSS and JavaScript ES modules, which current browsers load directly. No npm, bundler or transpiler;
+- no external fonts, scripts or images (the CSP forbids them anyway), and the system font stack only;
+- the scene is **SVG**, not Canvas or WebGL. A board of about twenty stations is small, and SVG gives each element hit-testing, `aria-label`s, CSS transitions and crisp zoom for free. Three.js or another engine would be a dependency, vendored or fetched, and 2.5D doesn't need one.
+
+No dependency is needed, runtime or dev. Rough size: `view.py` and `ui.py` about 450 lines, the JavaScript about 700, the CSS about 200.
+
+`make check` keeps working, since ruff covers the Python and the docs. JavaScript gets no linter unless the human approves one (open question 5).
+
+## 4. Security
+
+### 4.1 By default, no secrets and no prompts
+
+The snapshot holds only what §2.1's table lists, and never:
+- the contents of `brief.md`, `note.md`, `feedback.md`, `review-notes.md`, `schema.json`, gate logs, `stderr.log` or `supervisor.log`;
+- process ids, process group ids or `clone-config`;
+- environment variables. None are on disk today, and the snapshot builder reads none.
+
+`--show-prompts` adds a "Brief" tab per run, with `brief.md` and `note.md` passed through the redactor (§4.3). The page then shows a "prompts visible" banner for as long as it's open.
+
+### 4.2 The last output line
+
+A worker's output is model text. It may quote secrets from the repo or carry a prompt injection. By default a station shows only the event's kind and its step or tool name, for example `step_update · edit_file`, never free text. `--show-output` adds the text, after the redactor, cut to 160 characters, and always inserted as `textContent`, never as HTML.
+
+### 4.3 Redactor
+
+It applies to every string from a run that reaches the page: `detail`, `worker_summary`, the output line, and the brief with `--show-prompts`.
+- The absolute state root becomes `<state>`, the repo's absolute path becomes `<repo>`, and the home directory becomes `~`. The user name never appears.
+- Known secret shapes are masked: `sk-…` and `sk-ant-…`, `AIza…`, `ghp_…`, `gho_…` and `github_pat_…`, `xox?-…`, AWS key ids, PEM blocks, and `NAME=value` where the name ends in `KEY`, `TOKEN`, `SECRET` or `PASSWORD`.
+- Control characters are stripped.
+
+The redactor is a second line of defence, not a guarantee. The first is sending no free text unless the human opts in.
+
+### 4.4 Paths and names
+
+- The header shows the repo directory's name only: not its path, the state root or its `<repo-key>`.
+- `ticket_path` is already repo-relative and stays.
+- Agent names and kinds are shown. Account identifiers, such as the email of a provider's login, are never read (ADR 0001, ADR 0004).
+
+### 4.5 Read-only by construction
+
+- `view.py` opens files read-only and has no write call. A test hashes the whole state root before and after hitting every route, and requires it unchanged.
+- `ui.py` writes nothing to disk. The token lives in memory only.
+
+## 5. The 2.5D scene
+
+### 5.1 Layout
+
+An isometric floor of 2:1 diamond tiles, seen from the south-east:
+
+```text
+                    ┌──────────────┐
+   backlog shelf    │  LEAD  DESK  │      integration tower
+   (ready tickets)  └──────────────┘      (one block per merge)
+          │                │                      ▲
+          ▼                ▼                      │
+   ┌─ agy bay ────────┐ ┌─ codex bay ──────┐  conveyor
+   │ [pad] [pad]      │ │ [pad]            │ ─────┘
+   └──────────────────┘ └──────────────────┘
+   ┌─ claude bay ─────┐ ┌─ gemini bay ─────┐
+   │ [pad]            │ │ [pad] [pad]      │
+   └──────────────────┘ └──────────────────┘
+```
+
+- **Lead desk**, at the back in the centre. A figure sits at it, with a tag for its state (§2.3): a clipboard for planning, a card in hand for dispatching, an hourglass for waiting, a magnifier over a card for reviewing, a green stamp for accepting and a red one for rejecting.
+- **Agent bays**, one per configured agent, in config order. A bay has one pad per `max_parallel` slot. An empty pad is dim, and a busy one holds a station. The bay's sign shows the agent's name, its kind's icon and its load, such as "2/3 busy".
+- **Station** (a run), a small machine on a pad, showing:
+  - the ticket id on its front, with the title on hover;
+  - a colour and icon for its state: preparing (grey, spinner), running (blue, pulsing), gating (amber, lights filling) or review (violet, card raised);
+  - a ring for the time elapsed against `hard_timeout`, and a thinner ring for the time since the last event against `stall_timeout`, which turns orange past half;
+  - a gate pole with one light per gate: green, amber for a warning, red, or off when it hasn't run;
+  - a ticker strip with the last output line (§4.2);
+  - after review, a badge with the verdict.
+- **Backlog shelf**, on the left: ready tickets as cards, blocked ones greyed with a chain, exhausted ones crossed out.
+- **Integration tower**, on the right: one block per integrated run, labelled with its ticket, with `crew/integration/<feature>` on the plinth.
+- **HUD**, across the top:
+  - active runs and free slots overall;
+  - a bar per agent for today's tokens, with the cost if `[pricing]` is set;
+  - a chip per account in cooldown, with a countdown;
+  - the snapshot's age, which turns red when the stream has been silent for 30 s.
+
+### 5.2 Animations for state changes
+
+The client diffs each new snapshot against the last one and plays one animation per change, at most 1.2 s each, queued per station:
+
+| Change | Animation |
+|---|---|
+| a new run (dispatch) | a card leaves the backlog shelf, passes the lead's desk and slides to a free pad, where the station rises from the floor |
+| `preparing` to `running` | the station's lights come on, and it starts a slow pulse |
+| a new output event | the ticker scrolls one line, and the stall ring resets |
+| `running` to `gating` | the gate lights fill one by one as `gates.json` reports them |
+| `gating` to `review` | the station raises a card, which floats to the lead's desk |
+| a review recorded | the verdict badge drops onto the station |
+| `integrated` | the card rides the conveyor to the tower, which gains a block, and the pad empties |
+| `changes_requested` | the card goes back to the backlog shelf with a red flag and one more attempt pip |
+| `conflict` | the card bounces off the tower, red, and returns to the shelf |
+| `failed` | the station greys out with a puff of smoke and a reason tag (`stall`, `quota` and so on) |
+| `canceled` | the station sinks into the floor |
+| a cooldown starts | the agent's bay frosts over with a countdown, and thaws when it ends |
+| supervisor gone, not yet marked | the station flickers under a warning sign |
+
+Finished stations stay on their pad, faded, for 60 s, then clear. A toggle keeps them.
+
+`prefers-reduced-motion` turns every movement into an instant change of colour and badge. A "Motion" toggle in the HUD does the same.
+
+### 5.3 Interaction
+
+- Hovering a station, bay, card or the desk shows a tooltip.
+- Clicking a station opens a side panel: run id, ticket and title, agent, attempt, the state's timestamps, each gate's result, the review verdict and reviewer, the summary, and with `--show-prompts` the brief.
+- Drag to pan, scroll or press `+` and `-` to zoom, and press `R` to turn the board a quarter turn.
+- A filter picks the feature when the state root holds runs of more than one.
+- The page has no button that dispatches, accepts, rejects or cancels. The side panel shows the CLI command the lead would run, for copying.
+
+### 5.4 Text fallback
+
+Three levels, all from the same snapshot:
+- **In the page:** a "Text" toggle, or `?view=text`, swaps the board for a table of agents, runs and tickets, updated by the same stream. In both views, a visually hidden `aria-live` region announces each change, for example "calc/02 on codex: gating to review".
+- **Without JavaScript:** `/text` serves the table as plain server-rendered HTML, with `<meta http-equiv="refresh" content="2">`. It needs the session cookie, so the page links to it once the session is set.
+- **In the terminal:** Phase 8's `status --watch` stays, on the same snapshot (§7). It works over SSH, where the page doesn't.
+
+## 6. Snapshot shape (schema 1)
+
+```json
+{
+  "schema": 1,
+  "at": "2027-01-20T09:20:00Z",
+  "repo": "calc-demo",
+  "features": ["calc"],
+  "lead": {
+    "name": "claude",
+    "state": "reviewing",
+    "run": "calc-01-a1",
+    "since": "2027-01-20T09:19:40Z",
+    "inferred": false
+  },
+  "capacity": {"active": 2, "slots_free": 1, "max_parallel": 3},
+  "agents": [
+    {
+      "name": "agy",
+      "kind": "agy",
+      "max_parallel": 2,
+      "busy": 1,
+      "account": "agy",
+      "cooldown_until": null,
+      "usage_today": {"total_tokens": 41230, "cost": null}
+    }
+  ],
+  "runs": [
+    {
+      "run": "calc-01-a1",
+      "ticket": "calc/01",
+      "title": "Add sub()",
+      "agent": "agy",
+      "attempt": 1,
+      "state": "review",
+      "reason": null,
+      "detail": null,
+      "created_at": "2027-01-20T09:12:03Z",
+      "started_at": "2027-01-20T09:12:05Z",
+      "ended_at": "2027-01-20T09:19:30Z",
+      "hard_timeout_s": 2700,
+      "stall_timeout_s": 900,
+      "last_event_at": "2027-01-20T09:19:28Z",
+      "last_line": {"kind": "result", "step": null, "text": null},
+      "gates": {"overall": "pass", "each": {"scope": "pass", "secrets": "pass", "verify": "pass"}},
+      "review": {"verdict": "approve", "reviewer": "claude"},
+      "summary": "Added sub() with two tests",
+      "supervisor": "alive"
+    }
+  ],
+  "tickets": [{"ticket": "calc/03", "title": "Add div()", "state": "blocked", "attempts": 0}],
+  "integration": {"branch": "crew/integration/calc", "merged": ["calc/00"]},
+  "options": {"show_output": false, "show_prompts": false}
+}
+```
+
+`last_line.text` is `null` unless `--show-output`. Gate names are whatever `gates.json` records, so Phase 7's cross-review fits in later.
+
+## 7. Where it fits
+
+- **Phase 8**, as planned, builds `status --watch`. This plan asks Phase 8 to build it on `view.py`'s snapshot and to add `lead.ndjson`, since both views need them. That's two more commits in Phase 8:
+  1. `feat(view): build a read-only snapshot of the state root`
+  2. `feat(cli): log lead commands to lead.ndjson`
+- **The page itself** gets a phase of its own after Phase 8, so that Phase 8 still fits one session (CLAUDE.md, Pro limits). The recommendation is to insert it as **Phase 9: live 2.5D view**, and renumber "ready for other developers" to Phase 10, so the page ships before v1.0.0 and its README (open question 1).
+- SPEC changes, in that phase's first commit:
+  - §3.3 drops "A web UI" from the non-goals and points to ADR 0005;
+  - a new feature F13 with its acceptance criteria (§7.1);
+  - §4.1 gains `ui`, §4.3 gains `lead.ndjson`, and §5 gains `view.py`, `ui.py` and `ui_static/`.
+
+### 7.1 Draft acceptance criteria (F13)
+
+- **AC13.1** `ui` binds 127.0.0.1 only, and prints one line, the URL, to stdout.
+- **AC13.2** A request with a wrong `Host` or `Origin`, or without the token or cookie, gets 403. Methods other than `GET`, apart from `POST /api/session`, get 405. Paths outside the allowlist get 404.
+- **AC13.3** Serving every route leaves the state root byte for byte unchanged, and marks no run lost.
+- **AC13.4** By default the snapshot holds no brief, note, feedback, review notes, log text or output text, no absolute path, and no process id.
+- **AC13.5** The redactor masks §4.3's secret shapes and §4.4's paths, including with `--show-output` and `--show-prompts`.
+- **AC13.6** The stream sends a new snapshot within 1.5 s of a run's state change.
+- **AC13.7** The lead's state follows §2.3's rules.
+- **AC13.8** Ctrl-C, SIGTERM or SIGHUP stops the server and every stream thread within 2 s, and `ui` exits 0.
+- **AC13.9** `/text` shows the same runs as the snapshot, with no JavaScript.
+
+### 7.2 Tests
+
+- Python, with `tests/support.py` repos and the fakes: at least one test per AC, named after it, for example `test_ac13_3_ui_writes_nothing`. The server runs in a thread on port 0, and `no_orphans` checks that nothing is left behind.
+- An end-to-end test drives SPEC §12.1's fake flow while recording the stream, and checks that each ticket goes `preparing`, `running`, `gating`, `review`, `integrated`.
+- The JavaScript has no test runner, since that would be a dependency. Its logic stays small: §5.2's table is data, and the snapshot is tested on the Python side. The phase verifies the page by hand in the browser pane, on the toy repo with fakes, with screenshots in the PR.
+
+### 7.3 Planned commits (the UI phase)
+
+1. `docs(spec): add the live 2.5D view`
+2. `feat(ui): serve the snapshot on 127.0.0.1 with a token`
+3. `feat(ui): draw the isometric board with no build step`
+4. `feat(ui): animate state changes and add the text view`
+5. `docs: show the live view in the README`
+
+## 8. Risks
+
+- **The lead's activity is partly inferred.** Claude Code may think for minutes without a command. The page marks "planning" as inferred rather than claiming to know.
+- **Polling cost:** a few `stat` calls per run every 500 ms. With 50 runs kept, that's a few hundred system calls a second at most, and `clean --purge` keeps the count down.
+- **Browsers:** ES modules, SVG and `EventSource` work in every current browser. Old ones aren't supported.
+- **Scope creep:** buttons that act, such as accept or cancel, are tempting. They stay out, because the page is a view, and the lead or the human acts through the CLI. Adding actions would put a write path behind a local web port, and needs a new ADR.
+- **SSH:** the page needs a local browser. Over SSH, use `status --watch`, or forward the port by hand with `ssh -L`, which keeps the token check.
+
+## 9. Open questions for the human
+
+1. **Phase:** insert the page as Phase 9, before the release phase (recommended), or add it after the release as Phase 10?
+2. **Lead activity:** add `lead.ndjson`, written by the CLI (recommended), or show only what the run files imply, which leaves only reviewing, accepting and rejecting?
+3. **Output text:** keep the last output line's text off unless `--show-output` (recommended), or show it by default after the redactor?
+4. **`status --watch`:** keep it as the SSH and text view, on the same snapshot (recommended), or drop it?
+5. **JavaScript linting:** none, so no dependency (recommended), or a dev-only tool such as Biome?
+6. **Look:** flat-shaded geometric shapes drawn in SVG, with no assets (recommended), or sprite art, which someone would have to draw or license?
