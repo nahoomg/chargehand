@@ -114,6 +114,19 @@ class Sim:
         self.attempts: dict[str, int] = {}
         self.cooldown_until = 0.0
         self.rng = random.Random(7)  # noqa: S311 - a demo, not a secret
+        self.last_dispatch = 0.0
+
+    def read_notes(self, now: float) -> None:
+        """Play the lead's notes hook: take notes a few seconds after they're left."""
+        from chargehand import notes
+
+        waiting = [n for n in notes.read_all(self.repo) if n["status"] == "waiting"]
+        if not waiting:
+            return
+        left = datetime.strptime(waiting[0]["at"], FORMAT).replace(tzinfo=UTC).timestamp()
+        if now - left > 4:
+            notes.take(self.repo)
+            self.log("notes", view="take")
 
     def log(self, cmd: str, **kw) -> None:
         self.lead.log(self.repo, cmd, **kw)
@@ -184,7 +197,8 @@ class Sim:
             "agent": agent,
             "phase": "prep",
             "t": time.time(),
-            "work": self.rng.uniform(14, 30),
+            "work": self.rng.uniform(40, 75),
+            "ev": 0.0,
             "fate": fate,
         }
         self.log("dispatch", ticket=ticket)
@@ -208,18 +222,19 @@ class Sim:
         for run_id, plan in self.runs.items():
             age = now - plan["t"]
             agent = plan["agent"]
-            if plan["phase"] == "prep" and age > 2:
+            if plan["phase"] == "prep" and age > 4:
                 self.write(run_id, state="running", started_at=stamp())
                 plan.update(phase="run", t=now)
             elif plan["phase"] == "run":
-                if self.rng.random() < 0.6:
+                if now - plan["ev"] > self.rng.uniform(4, 8):  # a calm, readable pace
                     self.event(run_id, agent)
-                if plan["fate"] == "quota" and age > 6:
+                    plan["ev"] = now
+                if plan["fate"] == "quota" and age > 14:
                     self.write(
                         run_id, state="failed", reason="quota", detail="429", ended_at=stamp()
                     )
-                    self.cooldown_until = now + 45
-                    cool = {"codex": {"until": stamp(45), "step": 0}}
+                    self.cooldown_until = now + 75
+                    cool = {"codex": {"until": stamp(75), "step": 0}}
                     self.state.write_json(self.repo.cooldown_file, cool)
                     plan.update(phase="over")
                 elif plan["fate"] == "fail" and age > plan["work"] * 0.7:
@@ -228,7 +243,7 @@ class Sim:
                 elif age > plan["work"]:
                     self.write(run_id, state="gating", worker_summary=f"Did {plan['ticket']}")
                     plan.update(phase="gate", t=now)
-            elif plan["phase"] == "gate" and age > 4:
+            elif plan["phase"] == "gate" and age > 9:
                 gates = [
                     {"name": g, "result": "pass", "detail": "", "evidence_path": None}
                     for g in GATES
@@ -247,16 +262,16 @@ class Sim:
                 }
                 self.write(run_id, state="review", gates="pass", ended_at=stamp(), usage=usage)
                 plan.update(phase="review", t=now)
-            elif plan["phase"] == "review" and age > 3:
+            elif plan["phase"] == "review" and age > 5:
                 self.log("show", run=run_id, view="diff")
                 plan.update(phase="reading", t=now)
-            elif plan["phase"] == "reading" and age > 5:
+            elif plan["phase"] == "reading" and age > 10:
                 verdict = "changes" if plan["fate"] == "changes" else "approve"
                 review = {"verdict": verdict, "reviewer": "chargehand-reviewer", "at": stamp()}
                 self.write(run_id, review=review)
                 self.log("review", run=run_id)
                 plan.update(phase="decide", t=now)
-            elif plan["phase"] == "decide" and age > 2:
+            elif plan["phase"] == "decide" and age > 4:
                 if plan["fate"] == "changes":
                     self.write(run_id, state="changes_requested")
                     self.log("reject", run=run_id)
@@ -265,12 +280,14 @@ class Sim:
                     self.done.add(plan["ticket"])
                     self.log("accept", run=run_id)
                 plan.update(phase="over")
-        if self.rng.random() < 0.5:
+        self.read_notes(now)
+        if now - self.last_dispatch > 6:
             for ticket in self.ready():
                 agent = self.free_agent(ticket)
                 if agent:
                     self.log("frontier")
                     self.dispatch(ticket, agent)
+                    self.last_dispatch = now
                     break
         if all(p["phase"] == "over" for p in self.runs.values()) and not self.ready() and self.runs:
             self.reset()
@@ -288,7 +305,7 @@ class Sim:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=0)
-    parser.add_argument("--speed", type=float, default=1.0, help="ticks per second")
+    parser.add_argument("--speed", type=float, default=1.0, help="ticks per second (default 1)")
     parser.add_argument("--no-open", action="store_true")
     args = parser.parse_args()
     work = Path(tempfile.mkdtemp(prefix="chargehand-ui-demo."))

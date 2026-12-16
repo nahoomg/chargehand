@@ -23,6 +23,8 @@ const ui = {
   pop: null, // the open popup: {type: "agent", agent} or {type: "backlog", ticket?}
   openTickets: new Set(),
   drafts: new Map(),
+  noteDraft: "",
+  sending: false,
   query: "",
   selected: null, // {type: "run"|"lead"|"ticket", ...}
   activity: [],
@@ -169,7 +171,7 @@ function viewModel(snap) {
     merged = merged.concat(entry.merged);
     branch = ui.feature || Object.keys(integration).length === 1 ? entry.branch : null;
   }
-  return { agents: shownAgents(snap), visible: visibleRuns(snap), tickets: snap.tickets.filter(inFeature), merged, branch, lead: snap.lead, now: now() };
+  return { agents: shownAgents(snap), visible: visibleRuns(snap), tickets: snap.tickets.filter(inFeature), merged, branch, lead: snap.lead, notes: snap.notes || [], now: now() };
 }
 
 function onSnapshot(snap) {
@@ -232,6 +234,10 @@ function diff(before, after) {
       toast(words, "preparing", "snow");
     }
     if (was.cooldown_until && !agent.cooldown_until) log("bolt", `${agent.name} is back from cooldown`, "integrated");
+  }
+  const wasNote = new Map((before.notes || []).map((n) => [n.id, n.status]));
+  for (const n of after.notes || []) {
+    if (wasNote.get(n.id) === "waiting" && n.status === "read") log("note", `${leadName()} picked up your note`, "lead");
   }
   const lb = before.lead || {};
   const la = after.lead || {};
@@ -525,7 +531,7 @@ function renderLists() {
 // --- selection and the detail sheet ---
 function select(what, focus = false) {
   $("tooltip").hidden = true;
-  if (what.type === "agent" || what.type === "backlog") return openPop(what);
+  if (["agent", "backlog", "you", "shipped"].includes(what.type)) return openPop(what);
   ui.selected = what;
   scene.select(what.type === "run" ? what.run : null);
   if (focus) {
@@ -715,6 +721,9 @@ function hover(what) {
     const t = what.ticket;
     lines.push([`${t.ticket} · ${t.title}`, "strong"]);
     lines.push([`${t.state}${t.waiting_on && t.waiting_on.length ? ` on ${t.waiting_on.join(", ")}` : ""}`, "faint"]);
+  } else if (what.type === "you") {
+    lines.push(["Your office", "strong"]);
+    lines.push([what.waiting ? `${what.waiting} note${what.waiting > 1 ? "s" : ""} waiting for the lead` : "Click to leave the lead a note"]);
   } else if (what.type === "merged") {
     lines.push([`${what.ticket} merged`, "strong"]);
   }
@@ -760,6 +769,8 @@ function openPop(what) {
   ui.pop = what;
   if (what.type === "backlog" && what.ticket) ui.openTickets.add(what.ticket);
   if (what.type === "agent") scene.focusBay(what.agent);
+  else if (what.type === "you") scene.focusYou();
+  else if (what.type === "shipped") scene.focusTower();
   else scene.focusBoard();
   closeDrawers();
   renderPop();
@@ -778,7 +789,7 @@ function placePop() {
     return;
   }
   pop.classList.remove("docked");
-  const at = ui.pop.type === "agent" ? scene.podTop(ui.pop.agent) : scene.boardAnchor;
+  const at = { agent: () => scene.podTop(ui.pop.agent), you: () => scene.anchor("you"), shipped: () => scene.anchor("tower") }[ui.pop.type]?.() || scene.boardAnchor;
   const p = at && scene.toScreen(at);
   const stage = $("stage").getBoundingClientRect();
   if (!p) return;
@@ -935,12 +946,15 @@ function renderPop(refresh = false) {
   const pop = $("pop");
   if (!ui.snap || !ui.pop) return;
   if (refresh && pop.contains(document.activeElement)) return placePop();
-  const content = ui.pop.type === "agent" ? agentPop(ui.pop.agent) : backlogPop();
+  const content = { agent: () => agentPop(ui.pop.agent), you: youPop, shipped: shippedPop }[ui.pop.type]?.() || backlogPop();
   if (!content) return closePop();
   const scroll = pop.querySelector(".pop-body")?.scrollTop || 0;
   const close = h("button", { class: "icon-btn", "aria-label": "Close", title: "Close (Esc)", onclick: closePop }, icon("close", 20));
   const body = h("div", { class: "pop-body" }, ...content.body);
-  pop.replaceChildren(h("div", { class: "pop-head" }, ...content.head, close), body);
+  const head = h("div", { class: "pop-head" }, ...content.head, close);
+  const old = pop.querySelector(".pop-body");
+  if (refresh && !pop.hidden && old && old.innerHTML === body.innerHTML && pop.querySelector(".pop-head").innerHTML === head.innerHTML) return placePop();
+  pop.replaceChildren(head, body);
   const fresh = pop.hidden;
   pop.hidden = false;
   if (fresh) pop.classList.remove("in");
@@ -951,6 +965,119 @@ function renderPop(refresh = false) {
     pop.classList.add("in");
     if (ui.pop.ticket) pop.querySelector(`[data-ticket="${CSS.escape(ui.pop.ticket)}"]`)?.scrollIntoView({ block: "center" });
   }
+}
+
+// Your office: notes for the lead. The lead walks over and reads them (UI-PLAN §5.6).
+const NOTE_IDEAS = ["What's the status?", "Do the next ready ticket on codex", "Pause new dispatches after these runs", "Explain the last failure"];
+
+async function sendNote(area) {
+  const words = area.value.trim();
+  if (!words || ui.sending) return area.focus();
+  ui.sending = true;
+  try {
+    const reply = await fetch("/api/notes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: words }) });
+    if (reply.status !== 201) throw new Error((await reply.text()).trim() || `HTTP ${reply.status}`);
+    ui.noteDraft = "";
+    area.value = "";
+    const lead = leadName();
+    toast(`Note left on your desk. ${lead} will come and get it.`, "integrated", "note");
+    log("note", `You left ${lead} a note`, "lead");
+  } catch (err) {
+    toast(`The note didn't go through: ${err.message}`, "failed", "error");
+  } finally {
+    ui.sending = false;
+    renderPop(true);
+  }
+}
+
+function leadName() {
+  const name = (ui.snap && ui.snap.lead && ui.snap.lead.name) || "lead";
+  return name === "claude" ? "Claude" : name === "lead" ? "The lead" : name;
+}
+
+function youPop() {
+  const lead = leadName();
+  const list = ui.snap.notes || [];
+  const area = h("textarea", { rows: 4, maxlength: 4000, placeholder: `Write to ${lead}: a question, a priority, a change of plan…`, "aria-label": `A note for ${lead}` });
+  area.value = ui.noteDraft;
+  area.addEventListener("input", () => (ui.noteDraft = area.value));
+  area.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      sendNote(area);
+    }
+  });
+  const ideas = h("div", { class: "skills ideas" }, ...NOTE_IDEAS.map((idea) => h("button", { class: "skill idea", type: "button", text: idea, onclick: () => {
+    area.value = ui.noteDraft = idea;
+    area.focus();
+  } })));
+  const send = h("button", { class: "filled-btn", type: "button", disabled: ui.sending, onclick: () => sendNote(area) }, icon("send", 16), ui.sending ? "Sending…" : `Leave it for ${lead}`);
+  const body = [
+    h("p", { class: "pop-note lead-in", text: `Leave ${lead} a note and it gets up, walks over and reads it at its next step. Ctrl+Enter sends.` }),
+    h("div", { class: "ask note-ask" }, area, ideas, send),
+  ];
+  if (list.length) {
+    body.push(h("div", { class: "pop-section", text: "Your notes" }));
+    for (const n of list.slice(0, 8)) {
+      const waiting = n.status === "waiting";
+      body.push(
+        h(
+          "div",
+          { class: `note-item ${waiting ? "waiting" : "read"}` },
+          h("div", { class: "note-meta" }, h("span", { class: "state-chip", style: tone(waiting ? "gating" : "integrated"), text: waiting ? "Waiting on your desk" : `Read ${n.read_at ? clock(n.read_at) : ""}`.trim() }), h("span", { class: "faint", text: n.at ? clock(n.at) : "" })),
+          h("div", { class: "note-text", text: n.text }),
+        ),
+      );
+    }
+  }
+  body.push(h("p", { class: "pop-note", text: "Claude Code gets notes through the Chargehand plugin. Another lead can run chargehand notes --take." }));
+  return {
+    head: [h("span", { class: "pop-icon you" }, icon("note", 22)), h("div", { class: "pop-titles" }, h("b", { text: "Your office" }), h("span", { text: `Notes for ${lead}` }))],
+    body,
+  };
+}
+
+function shippedPop() {
+  const snap = ui.snap;
+  const merged = snap.runs.filter((r) => inFeature(r) && r.state === "integrated").sort((a, b) => Date.parse(b.ended_at || 0) - Date.parse(a.ended_at || 0));
+  const integration = Object.entries(snap.integration || {}).filter(([f]) => !ui.feature || f === ui.feature);
+  const total = integration.reduce((n, [, e]) => n + e.merged.length, 0);
+  const spent = merged.reduce((n, r) => n + (r.tokens || 0), 0);
+  const times = merged.filter((r) => r.created_at && r.ended_at).map((r) => (Date.parse(r.ended_at) - Date.parse(r.created_at)) / 1000);
+  const byAgent = new Map();
+  for (const r of merged) byAgent.set(r.agent, (byAgent.get(r.agent) || 0) + 1);
+  const body = [
+    h(
+      "div",
+      { class: "stats" },
+      statTile(String(total), "shipped"),
+      statTile(tokens(spent), "tokens"),
+      statTile(times.length ? duration(times.reduce((x, y) => x + y, 0) / times.length) : "–", "avg to merge"),
+      statTile(String(byAgent.size), byAgent.size === 1 ? "agent" : "agents"),
+    ),
+  ];
+  if (byAgent.size) {
+    const most = Math.max(...byAgent.values());
+    body.push(h("div", { class: "pop-section", text: "Who shipped what" }));
+    for (const [name, n] of [...byAgent].sort((a, b) => b[1] - a[1])) {
+      const a = snap.agents.find((x) => x.name === name) || { kind: "other" };
+      const bar = h("i", { class: "bar-fill" });
+      bar.style.setProperty("--w", `${(n / most) * 100}%`);
+      bar.style.setProperty("--tone", (KINDS[a.kind] || KINDS.other).color);
+      body.push(h("div", { class: "ship-row" }, avatar(a.kind, 22), h("span", { class: "ship-name", text: name }), h("span", { class: "ship-bar" }, bar), h("b", { text: String(n) })));
+    }
+  }
+  for (const [feature, entry] of integration) {
+    body.push(h("div", { class: "pop-section", text: `Integration branch · ${feature}` }));
+    body.push(h("p", { class: "pop-note", text: `${entry.merged.length} merged: ${entry.merged.join(", ")}. Chargehand never pushes and never touches your checkout; you land the branch.` }));
+    body.push(command(`git log --oneline main..${entry.branch}`), command(`git merge --no-ff ${entry.branch}`));
+  }
+  if (merged.length) body.push(h("div", { class: "pop-section", text: "Latest" }), ...merged.slice(0, 6).map(miniRun));
+  if (!total) body.push(h("p", { class: "pop-note", text: "Nothing shipped yet. Accepted runs land here as boxes on the pallet." }));
+  return {
+    head: [h("span", { class: "pop-icon ship" }, icon("ship", 22)), h("div", { class: "pop-titles" }, h("b", { text: "Shipped" }), h("span", { text: `${total} ticket${total === 1 ? "" : "s"} on the integration branch` }))],
+    body,
+  };
 }
 
 // --- pop the room out into its own small window ---
@@ -1130,6 +1257,7 @@ window.addEventListener("keydown", (e) => {
     "-": () => scene.zoom(1 / 1.3),
     0: () => scene.fit(),
     p: () => $("btn-popout").click(),
+    n: () => select({ type: "you" }),
   };
   const action = keys[e.key];
   if (action) {

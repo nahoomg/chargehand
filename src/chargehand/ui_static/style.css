@@ -296,6 +296,58 @@ kbd {
 .lead.mood-rejecting .bot { animation: shake 0.6s var(--ease) 1; }
 .lead .halo { animation: float 3.2s var(--ease) infinite; }
 
+/* People: limbs turn at the shoulder and hip for each pose. */
+.bot .arm, .bot .leg { transition: transform 0.45s var(--ease); }
+.bot .arm.l { transform: rotate(10deg); }
+.bot .arm.r { transform: rotate(-10deg); }
+.bot .upper { transform-box: fill-box; transform-origin: bottom center; }
+.pose-type .arm.l { animation: type-l 0.46s ease-in-out infinite alternate; }
+.pose-type .arm.r { animation: type-r 0.46s ease-in-out -0.23s infinite alternate; }
+.pose-chill .arm.l { animation: stretch-l 7s var(--ease) infinite; }
+.pose-chill .arm.r { animation: stretch-r 7s var(--ease) infinite; }
+.pose-chill .upper { animation: lean 6s var(--ease) infinite; }
+.pose-read .arm.l, .pose-carry .arm.l { transform: rotate(-40deg); }
+.pose-read .arm.r, .pose-carry .arm.r { transform: rotate(40deg); }
+.pose-read .paper { animation: float 3.4s var(--ease) infinite; }
+.pose-sip .arm.r { animation: sip 4.6s var(--ease) infinite; }
+.pose-walk .leg.l, .pose-carry .leg.l { animation: step 0.6s ease-in-out infinite alternate; }
+.pose-walk .leg.r, .pose-carry .leg.r { animation: step 0.6s ease-in-out infinite alternate-reverse; }
+.pose-walk .arm.l { animation: swing 0.6s ease-in-out infinite alternate-reverse; }
+.pose-walk .arm.r { animation: swing 0.6s ease-in-out infinite alternate; }
+.pose-walk .upper, .pose-carry .upper { animation: bob 0.3s ease-in-out infinite alternate; }
+.pose-lounge .upper { animation: snooze 4.8s var(--ease) infinite; }
+.pose-lounge .arm.l { transform: rotate(-24deg); }
+.pose-lounge .arm.r { transform: rotate(24deg); }
+.bot .zz.late { animation-delay: 1.3s; }
+.steam.late { animation-delay: 1.4s; }
+.charge { animation: float 3s var(--ease) infinite; }
+.charge-ring { fill: none; stroke: #34a853; stroke-width: 2; stroke-linecap: round; stroke-dasharray: 16 54; transform-box: fill-box; transform-origin: center; animation: spin 2.2s linear infinite; }
+.charge-shell { fill: var(--label-bg); stroke: var(--label-ink); stroke-width: 1.2; }
+.charge-tip { fill: var(--label-ink); }
+.charge-fill { transform-box: fill-box; transform-origin: left center; animation: charge 3.6s ease-in-out infinite; }
+.charge-bolt { fill: #fff; }
+
+.actor { cursor: pointer; }
+.actor.gone { opacity: 0; transition: opacity 0.45s var(--ease); }
+.actor.dim { opacity: 0.28; }
+.actor.st-failed .bot, .actor.st-canceled .bot { filter: grayscale(1); opacity: 0.75; }
+.actor.celebrate .bot { animation: hop 0.7s var(--ease-out) 2; }
+.actor.sad .bot { animation: droop 1.2s var(--ease) 1; }
+.actor.selected .shadow { fill: color-mix(in srgb, var(--primary) 50%, transparent); }
+.actor:hover .bot, .actor:focus-visible .bot { filter: brightness(1.06) drop-shadow(0 0 3px color-mix(in srgb, var(--primary) 45%, transparent)); }
+.actor:focus-visible { outline: none; }
+.step.fresh, .bubble.fresh { animation: fadein 0.7s var(--ease-out); }
+
+.you-desk, .tower { cursor: pointer; }
+.you-desk:hover .deskbox .face-t, .tower:hover .face-t { filter: brightness(1.06); }
+.you-desk.has-notes .note-paper .face-t { animation: paperglow 1.8s var(--ease) infinite; }
+.you-bot .bot { opacity: 0.96; }
+.beanbag { pointer-events: none; }
+.note-chip { animation: float 2.6s var(--ease) infinite; }
+.note-chip rect { fill: #fff8c5; stroke: #f9ab00; stroke-width: 1; filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.15)); }
+.note-chip path { fill: #b06000; }
+.note-chip text { font: 600 11px var(--font); fill: #5f4b00; }
+
 .label-card rect.bg { fill: var(--label-bg); stroke: var(--outline); filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.12)); }
 .label-card .t { font: 600 11px var(--font); fill: var(--label-ink); }
 .label-card .m { font: 400 10.5px var(--font); fill: var(--on-variant); font-variant-numeric: tabular-nums; }
@@ -535,6 +587,19 @@ body.textpage { overflow: auto; padding: 24px; }
 @keyframes sweat { 0% { transform: translateY(-2px); opacity: 0; } 30% { opacity: 1; } 100% { transform: translateY(6px); opacity: 0; } }
 @keyframes zz { 0% { transform: translate(0, 0); opacity: 0; } 30% { opacity: 1; } 100% { transform: translate(6px, -12px); opacity: 0; } }
 @keyframes think { 0%, 100% { opacity: 0.25; transform: translateY(0); } 50% { opacity: 1; transform: translateY(-2px); } }
+@keyframes type-l { from { transform: rotate(-42deg); } to { transform: rotate(-56deg); } }
+@keyframes type-r { from { transform: rotate(42deg); } to { transform: rotate(56deg); } }
+@keyframes stretch-l { 0%, 100% { transform: rotate(146deg); } 45%, 60% { transform: rotate(168deg); } }
+@keyframes stretch-r { 0%, 100% { transform: rotate(-146deg); } 45%, 60% { transform: rotate(-168deg); } }
+@keyframes lean { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(-3deg); } }
+@keyframes sip { 0%, 38%, 100% { transform: rotate(26deg); } 52%, 78% { transform: rotate(142deg); } }
+@keyframes step { from { transform: rotate(22deg); } to { transform: rotate(-22deg); } }
+@keyframes swing { from { transform: rotate(28deg); } to { transform: rotate(-28deg); } }
+@keyframes bob { from { transform: translateY(0); } to { transform: translateY(-1.8px); } }
+@keyframes snooze { 0%, 100% { transform: rotate(-7deg) translateY(1px); } 50% { transform: rotate(-9deg) translateY(2px); } }
+@keyframes charge { 0% { transform: scaleX(0.12); fill: #fbbc04; } 70%, 100% { transform: scaleX(1); fill: #34a853; } }
+@keyframes paperglow { 0%, 100% { filter: brightness(1); } 50% { filter: brightness(1.12) drop-shadow(0 0 4px #fbbc04); } }
+@keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.18); } }
 @keyframes ledon { from { opacity: 0; transform: scale(0.4); } to { opacity: 1; transform: scale(1); } }
@@ -552,3 +617,27 @@ body.textpage { overflow: auto; padding: 24px; }
 @keyframes fadein { from { opacity: 0; } }
 body.nomotion *, body.nomotion *::before, body.nomotion *::after { animation: none !important; transition: none !important; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* Your office and the shipped pallet. */
+.filled-btn { display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; height: 36px; padding: 0 18px 0 14px; border: 0; border-radius: 18px; background: var(--primary); color: var(--on-primary, #fff); font: 500 14px var(--font); cursor: pointer; transition: filter 0.2s var(--ease), transform 0.2s var(--ease); }
+.filled-btn:hover { filter: brightness(1.06); }
+.filled-btn:active { transform: scale(0.98); }
+.filled-btn:disabled { opacity: 0.6; cursor: progress; }
+.filled-btn svg { fill: currentColor; }
+.note-ask textarea { min-height: 84px; }
+.ideas { margin-top: -2px; }
+.idea { border: 0; cursor: pointer; font: 400 12px var(--font); color: var(--on-variant); transition: background 0.2s var(--ease), color 0.2s var(--ease); }
+.idea:hover { background: color-mix(in srgb, var(--primary) 14%, var(--surface-2)); color: var(--on-surface); }
+.lead-in { margin-top: 0 !important; }
+.note-item { padding: 10px 12px; border-radius: 12px; background: var(--surface-2); margin-bottom: 8px; animation: fadein 0.5s var(--ease-out); }
+.note-item.waiting { background: color-mix(in srgb, #fbbc04 14%, var(--surface-2)); }
+.note-meta { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 12px; }
+.note-text { font-size: 13px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.pop-icon.you { background: color-mix(in srgb, #1a73e8 16%, var(--surface)); color: #1a73e8; }
+.pop-icon.ship { background: color-mix(in srgb, var(--s-integrated) 16%, var(--surface)); color: var(--s-integrated); }
+.pop-icon svg { fill: currentColor; }
+.ship-row { display: grid; grid-template-columns: 22px 80px 1fr 24px; align-items: center; gap: 10px; margin: 6px 0; font-size: 13px; }
+.ship-row b { text-align: right; }
+.ship-bar { height: 8px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
+.ship-bar .bar-fill { display: block; height: 100%; width: var(--w); background: var(--tone); border-radius: 4px; animation: grow 0.9s var(--ease-out); transform-origin: left; }
+@keyframes grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }

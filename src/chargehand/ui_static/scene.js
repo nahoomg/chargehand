@@ -37,6 +37,7 @@ export const LEAD_ICON = {
   reviewing: "search",
   accepting: "checkCircle",
   rejecting: "undo",
+  reading: "note",
   idle: "dark",
 };
 export const LEAD_WORDS = {
@@ -46,6 +47,7 @@ export const LEAD_WORDS = {
   reviewing: "Reviewing",
   accepting: "Merged",
   rejecting: "Sent back",
+  reading: "Reading your note",
   idle: "Idle",
 };
 
@@ -107,12 +109,26 @@ const pts = (list) => list.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).jo
 const P = (x, y, z = 0) => [(x - y) * HW, (x + y) * HH - z * ZH]; // local, unrotated
 
 // --- characters ---
-// A small figure with a face. `mood` picks the eyes and mouth; `look` nudges the pupils.
-export function drawBot(parent, { color, kind = "other", mood = "neutral", look = [0, 0], letter = null, scale = 1 }) {
+// A small figure with a face, arms and legs. `mood` picks the eyes and mouth, `look` nudges
+// the pupils, and `pose` the limbs: stand, walk, carry, sip, sit, type, chill, read, lounge.
+const SEATED = new Set(["sit", "type", "chill", "read", "lounge"]);
+export function drawBot(parent, { color, kind = "other", mood = "neutral", look = [0, 0], letter = null, scale = 1, pose = "sit" }) {
   const outer = el("g", { transform: scale === 1 ? null : `scale(${scale})` }, parent);
-  const bot = el("g", { class: `bot mood-${mood}` }, outer);
+  const seated = SEATED.has(pose);
+  const bot = el("g", { class: `bot mood-${mood} pose-${pose}${seated ? " seated" : ""}` }, outer);
   el("ellipse", { cx: 0, cy: 0, rx: 13, ry: 5, class: "shadow" }, bot);
-  const body = el("g", { class: "breathe" }, bot);
+  const limb = shade(color, -0.38);
+  if (!seated) {
+    for (const side of [-1, 1]) {
+      const hip = el("g", { transform: `translate(${side * 4.6},-9)` }, bot);
+      const swing = el("g", { class: `leg ${side < 0 ? "l" : "r"}` }, hip);
+      el("rect", { x: -2.3, y: 0, width: 4.6, height: 8.6, rx: 2.3, fill: limb }, swing);
+      el("ellipse", { cx: side * 0.8, cy: 8.4, rx: 3.2, ry: 1.9, fill: "#2a2b2e" }, swing);
+    }
+  }
+  const lift = el("g", { transform: seated ? null : "translate(0,-7)" }, bot);
+  const upper = el("g", { class: "upper" }, lift);
+  const body = el("g", { class: "breathe" }, upper);
   el("rect", { x: -12, y: -29, width: 24, height: 26, rx: 11, fill: color }, body);
   el("rect", { x: -9, y: -27, width: 8, height: 14, rx: 4, fill: "#fff", opacity: 0.16 }, body);
   if (kind === "claude") {
@@ -127,14 +143,34 @@ export function drawBot(parent, { color, kind = "other", mood = "neutral", look 
       opacity: 0.92,
     });
   }
-  el("circle", { cx: 0, cy: -40, r: 12.5, fill: palette.skin || "#fbf7f1", stroke: "rgba(0,0,0,0.12)", "stroke-width": 0.8 }, bot);
+  // Arms hang from the shoulders; CSS turns them for each pose.
+  const skin = palette.skin || "#fbf7f1";
+  const arms = {};
+  for (const side of [-1, 1]) {
+    const shoulder = el("g", { transform: `translate(${side * 11},-23)` }, upper);
+    const swing = el("g", { class: `arm ${side < 0 ? "l" : "r"}` }, shoulder);
+    el("path", { d: "M 0 0 L 0 12", stroke: limb, "stroke-width": 4.6, "stroke-linecap": "round", fill: "none" }, swing);
+    el("circle", { cx: 0, cy: 13, r: 2.7, fill: skin, stroke: "rgba(0,0,0,0.15)", "stroke-width": 0.6 }, swing);
+    arms[side < 0 ? "l" : "r"] = swing;
+  }
+  if (pose === "sip") {
+    const mug = el("g", { transform: "translate(0,13)" }, arms.r);
+    el("rect", { x: -3.2, y: -5, width: 6.4, height: 7, rx: 1.4, fill: "#ffffff", stroke: "#9aa0a6", "stroke-width": 0.7 }, mug);
+    el("path", { d: "M 3.2 -3.4 q 2.8 0.8 0 3.6", fill: "none", stroke: "#9aa0a6", "stroke-width": 0.8 }, mug);
+  }
+  if (pose === "read" || pose === "carry") {
+    const paper = el("g", { class: "paper" }, upper);
+    el("rect", { x: -8, y: -21, width: 16, height: 12, rx: 1.6, fill: "#ffffff", stroke: "#9aa0a6", "stroke-width": 0.7 }, paper);
+    el("path", { d: "M -5 -17.5 h 10 M -5 -14.5 h 7", stroke: "#bdc1c6", "stroke-width": 1, "stroke-linecap": "round" }, paper);
+  }
+  el("circle", { cx: 0, cy: -40, r: 12.5, fill: skin, stroke: "rgba(0,0,0,0.12)", "stroke-width": 0.8 }, upper);
   const blush = mood === "happy" || mood === "hopeful" ? 0.75 : 0.3;
-  el("ellipse", { cx: -7.4, cy: -36.4, rx: 2.2, ry: 1.3, fill: "#f4a7a0", opacity: blush }, bot);
-  el("ellipse", { cx: 7.4, cy: -36.4, rx: 2.2, ry: 1.3, fill: "#f4a7a0", opacity: blush }, bot);
+  el("ellipse", { cx: -7.4, cy: -36.4, rx: 2.2, ry: 1.3, fill: "#f4a7a0", opacity: blush }, upper);
+  el("ellipse", { cx: 7.4, cy: -36.4, rx: 2.2, ry: 1.3, fill: "#f4a7a0", opacity: blush }, upper);
   const ink = "#2a2b2e";
-  const line = (d, w = 1.6) => el("path", { d, fill: "none", stroke: ink, "stroke-width": w, "stroke-linecap": "round", "stroke-linejoin": "round" }, bot);
+  const line = (d, w = 1.6) => el("path", { d, fill: "none", stroke: ink, "stroke-width": w, "stroke-linecap": "round", "stroke-linejoin": "round" }, upper);
   const eyes = (ry = 2.4, cls = "") => {
-    const holder = el("g", { class: `pupils ${cls}`.trim() }, bot);
+    const holder = el("g", { class: `pupils ${cls}`.trim() }, upper);
     holder.style.transform = `translate(${look[0]}px, ${look[1]}px)`;
     el("ellipse", { cx: -4.4, cy: -40.5, rx: 1.9, ry, fill: ink, class: "eye" }, holder);
     el("ellipse", { cx: 4.4, cy: -40.5, rx: 1.9, ry, fill: ink, class: "eye" }, holder);
@@ -157,7 +193,7 @@ export function drawBot(parent, { color, kind = "other", mood = "neutral", look 
       break;
     case "hopeful":
       eyes(2.4);
-      el("ellipse", { cx: 0, cy: -34.6, rx: 1.6, ry: 1.3, fill: ink }, bot);
+      el("ellipse", { cx: 0, cy: -34.6, rx: 1.6, ry: 1.3, fill: ink }, upper);
       break;
     case "sad":
       eyes(2.1);
@@ -170,7 +206,7 @@ export function drawBot(parent, { color, kind = "other", mood = "neutral", look 
       line("M -6.6 -46.2 L -2.4 -45", 1.3);
       line("M 6.6 -46.2 L 2.4 -45", 1.3);
       line("M -3 -34.4 Q -1.5 -35.6 0 -34.4 Q 1.5 -33.2 3 -34.4", 1.3);
-      el("path", { d: "M 11 -49 q 2.4 3.6 0 5 q -2.4 -1.4 0 -5 z", fill: "#7cc3f0", class: "sweat" }, bot);
+      el("path", { d: "M 11 -49 q 2.4 3.6 0 5 q -2.4 -1.4 0 -5 z", fill: "#7cc3f0", class: "sweat" }, upper);
       break;
     case "dead":
       line("M -6 -42.4 L -2.8 -39 M -6 -39 L -2.8 -42.4", 1.4);
@@ -181,12 +217,18 @@ export function drawBot(parent, { color, kind = "other", mood = "neutral", look 
       line("M -6.2 -40 Q -4.4 -38.6 -2.6 -40", 1.4);
       line("M 2.6 -40 Q 4.4 -38.6 6.2 -40", 1.4);
       line("M -1.6 -34.6 L 1.6 -34.6", 1.3);
-      text(bot, 13, -52, "z", { class: "zz" });
+      text(upper, 13, -52, "z", { class: "zz" });
+      text(upper, 18, -60, "z", { class: "zz late" });
+      break;
+    case "calm":
+      line("M -6.2 -40.4 Q -4.4 -39 -2.6 -40.4", 1.4);
+      line("M 2.6 -40.4 Q 4.4 -39 6.2 -40.4", 1.4);
+      line("M -3 -35.4 Q 0 -33 3 -35.4", 1.4);
       break;
     case "thinking": {
       eyes(2.3);
       line("M -1.8 -34.6 L 2.4 -35.2", 1.3);
-      const dots = el("g", { class: "think" }, bot);
+      const dots = el("g", { class: "think" }, upper);
       el("circle", { cx: 13, cy: -52, r: 1.6, fill: grey }, dots);
       el("circle", { cx: 17.5, cy: -56, r: 2.1, fill: grey }, dots);
       el("circle", { cx: 23, cy: -60, r: 2.6, fill: grey }, dots);
@@ -195,6 +237,15 @@ export function drawBot(parent, { color, kind = "other", mood = "neutral", look 
     default:
       eyes(2.4);
       line("M -2.2 -34.8 Q 0 -33.6 2.2 -34.8", 1.4);
+  }
+  if (pose === "lounge") {
+    // Recharging after a rate limit: a battery that fills, and a ring that circles it.
+    const charge = el("g", { class: "charge" }, el("g", { transform: "translate(0,-70)" }, upper));
+    el("circle", { cx: 0, cy: 0, r: 11, class: "charge-ring" }, charge);
+    el("rect", { x: -6, y: -3.6, width: 11, height: 7.2, rx: 1.6, class: "charge-shell" }, charge);
+    el("rect", { x: 5.2, y: -1.6, width: 1.6, height: 3.2, rx: 0.6, class: "charge-tip" }, charge);
+    el("rect", { x: -5, y: -2.6, width: 9, height: 5.2, rx: 1, class: "charge-fill" }, charge);
+    el("path", { d: "M 0.6 -2.6 L -1.8 0.4 L 0 0.4 L -0.8 2.6 L 1.8 -0.6 L 0 -0.6 Z", class: "charge-bolt" }, charge);
   }
   return outer;
 }
@@ -223,6 +274,28 @@ export function stationMood(run, now) {
       return "neutral";
   }
 }
+const RUN_POSE = {
+  preparing: "sit",
+  running: "type",
+  gating: "chill",
+  review: "chill",
+  integrated: "chill",
+  changes_requested: "sit",
+  conflict: "sit",
+  failed: "sit",
+  canceled: "sit",
+};
+const LEAD_POSE = {
+  planning: "sit",
+  dispatching: "type",
+  waiting: "chill",
+  reviewing: "read",
+  reading: "read",
+  accepting: "sit",
+  rejecting: "sit",
+  idle: "chill",
+};
+const WALK_SPEED = 1.7; // tiles a second: a calm stroll
 const LEAD_MOOD = {
   planning: "thinking",
   dispatching: "focused",
@@ -230,6 +303,7 @@ const LEAD_MOOD = {
   reviewing: "focused",
   accepting: "happy",
   rejecting: "sad",
+  reading: "focused",
   idle: "sleep",
 };
 
@@ -246,6 +320,11 @@ export class Scene {
     this.highlight = null; // a Set of run ids to keep bright while searching
     this.stations = new Map();
     this.slots = new Map();
+    this.actors = new Map();
+    this.holds = new Map();
+    this.errand = null;
+    this.booted = false;
+    this.raf = 0;
     const defs = el("defs", {}, svg);
     const grad = el("radialGradient", { id: "vignette", cx: "50%", cy: "45%", r: "65%" }, defs);
     el("stop", { offset: "60%", "stop-color": "currentColor", "stop-opacity": 0 }, grad);
@@ -327,23 +406,30 @@ export class Scene {
       for (let j = 0; j < bay.slots; j++) bay.pads.push([bay.x0 + 1.3 + j * 2.2, bay.y0 + 1.7]);
     });
     const width = Math.max(7, widths[0] + (bays.length > 1 ? 1.6 + widths[1] : 0));
-    const bottom = 4 + rows * (bayD + 1.4);
+    const bottom = Math.max(4 + rows * (bayD + 1.4), 8.6);
     const fx = -4.4;
     const fy = -0.7;
+    const fw = width + 9.8;
+    const floor = [fx, fy, fw, bottom + 0.9 - fy];
     return {
       bays,
       width,
       desk: [width / 2 - 1.5, 0.9],
       office: [width / 2 - 2.6, fy, 5.2, 3.3],
+      you: [width + 1.0, fy, 4.4, 3.3],
       coffee: [fx + 0.15, 0.6],
-      tower: [width + 1.0, 0.5],
-      floor: [fx, fy, width + 8.0, bottom + 0.9 - fy],
+      lounge: [fx + 2.15, 0.95],
+      tower: [width + 1.7, 4.7],
+      floor,
+      spine: -0.85, // the lane down the left side, between the lounge and the pods
+      topLane: 3.35, // the lane between the offices and the first row of pods
+      door: [-0.85, fy + floor[3] - 0.35],
       plants: [
         [fx + 0.6, bottom + 0.3],
-        [width + 3.0, bottom + 0.3],
-        [width + 3.0, 5.4],
+        [fx + fw - 0.6, bottom + 0.3],
+        [fx + fw - 0.6, 4.4],
       ],
-      center: [width / 2, bottom / 2],
+      center: [fx + fw / 2, bottom / 2],
     };
   }
 
@@ -396,13 +482,16 @@ export class Scene {
     this.drawWorld();
     this.drawObjects(view);
     this.drawStations(view.visible, view.now);
+    this.syncActors();
     this.order();
     this.tick(view.now);
+    this.booted = true;
     if (!this.viewBox || before !== JSON.stringify([this.layout.floor, this.rotation])) this.fit(!!this.viewBox);
   }
 
   repaint() {
     for (const g of this.stations.values()) g.dataset.sig = "";
+    for (const actor of this.actors.values()) actor.sig = "";
     if (this.view) this.render(this.view);
   }
 
@@ -450,6 +539,11 @@ export class Scene {
     // The lead's office has a rug.
     const [ox, oy, ow, od] = L.office;
     this.tile(w, ox + 0.3, oy + 0.3, ow - 0.6, od - 0.5, { fill: palette.rug, class: "rug" }, 0.01);
+    const [ux, uy, uw, ud] = L.you;
+    this.tile(w, ux + 0.3, uy + 0.3, uw - 0.6, ud - 0.5, { fill: mix(palette.rug, "#1a73e8", 0.25), class: "rug" }, 0.01);
+    // A soft rug under the lounge's beanbags.
+    const [lx, ly] = L.lounge;
+    this.tile(w, lx - 0.55, ly - 0.45, 1.6, 2.9, { fill: mix(palette.floorTop, "#34a853", palette.dark ? 0.12 : 0.1), class: "rug" }, 0.01);
     this.drawWalls(w, back);
     const now = this.view.now;
     for (const bay of L.bays) {
@@ -599,32 +693,7 @@ export class Scene {
   drawObjects(view) {
     const lead = view.lead || { state: "idle", name: "lead" };
     const [dx, dy] = this.layout.desk;
-    const desk = this.keyed("desk", `lead mood-${lead.state}`, dx + 1.5, dy + 0.7);
-    // The lead sits behind the desk; the desk, drawn after, hides its lower half.
-    const [bx, by] = this.iso(dx + 1.5, dy - 0.15);
-    const seat = el("g", { transform: `translate(${bx},${by})` }, desk);
-    const isClaude = (lead.name || "").toLowerCase() === "claude";
-    let look = [0, 0];
-    if (lead.state === "reviewing" && lead.run) {
-      const pad = this.padOf(lead.run);
-      if (pad) {
-        const [sx] = this.iso(pad[0], pad[1]);
-        look = [Math.max(-1.6, Math.min(1.6, (sx - bx) / 80)), 1];
-      }
-    } else if (lead.state === "planning") look = [-1.2, -1.2];
-    drawBot(seat, {
-      color: isClaude ? CLAUDE_COLOR : "#5f6368",
-      kind: isClaude ? "claude" : "other",
-      letter: (lead.name || "L").slice(0, 1).toUpperCase(),
-      mood: LEAD_MOOD[lead.state] || "neutral",
-      look,
-      scale: 1.35,
-    });
-    if (isClaude) {
-      const halo = el("g", { class: "halo" }, seat);
-      el("circle", { cx: 0, cy: -86, r: 13, fill: palette.dark ? "#2a2421" : "#fff7f1", stroke: "rgba(217,119,87,0.35)" }, halo);
-      sparkInto(halo, 0, -86, 10);
-    }
+    const desk = this.keyed("desk", `lead-desk mood-${lead.state}`, dx + 1.5, dy + 0.7);
     this.prism(desk, dx, dy, 3, 1.3, 0.62, palette.desk, { cls: "deskbox" });
     this.prism(desk, dx + 1.05, dy + 0.12, 0.9, 0.1, 0.55, "#3c4043", { z0: 0.62, top: "#5f6368" });
     this.prism(desk, dx + 2.2, dy + 0.5, 0.5, 0.36, 0.05, "#ffffff", { z0: 0.62 });
@@ -632,41 +701,25 @@ export class Scene {
     desk.onclick = () => this.onSelect({ type: "lead" });
     desk.onpointerenter = () => this.onHover({ type: "lead", lead });
     desk.onpointerleave = () => this.onHover(null);
+    const chair = this.keyed("desk:chair", "chair", dx + 1.5, dy - 0.6);
+    const [cx, cy] = this.iso(dx + 1.5, dy - 0.15);
+    const cu = el("g", { transform: `translate(${cx},${cy}) scale(1.3)` }, chair);
+    this.drawChair(cu);
+    this.glass(this.layout.office, "office-glass", dx + 1.5, dy + 2.2);
 
-    // Glass walls on the office's open sides.
-    const [fx, fy, fw, fd] = this.layout.floor;
-    const onBorder = ([x, y]) => Math.abs(x - fx) < 1e-6 || Math.abs(x - fx - fw) < 1e-6 || Math.abs(y - fy) < 1e-6 || Math.abs(y - fy - fd) < 1e-6;
-    for (const e of this.edges(this.layout.office)) {
-      const mid = [(e.a[0] + e.b[0]) / 2, (e.a[1] + e.b[1]) / 2];
-      if (e.back || onBorder(mid)) continue;
-      const lerp = (t) => [e.a[0] + (e.b[0] - e.a[0]) * t, e.a[1] + (e.b[1] - e.a[1]) * t];
-      const long = Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1]) > 4;
-      const spans = long ? [[0, 0.38], [0.62, 1]] : [[0, 1]];
-      for (const [t1, t2] of spans) {
-        const [a, b] = [lerp(t1), lerp(t2)];
-        const q = [this.iso(a[0], a[1], 0), this.iso(b[0], b[1], 0), this.iso(b[0], b[1], 1.7), this.iso(a[0], a[1], 1.7)];
-        el("polygon", { points: pts(q), class: "glass" }, desk);
-        el("line", { x1: q[3][0], y1: q[3][1], x2: q[2][0], y2: q[2][1], class: "glass-rail" }, desk);
-        el("line", { x1: q[0][0], y1: q[0][1], x2: q[1][0], y2: q[1][1], class: "glass-rail" }, desk);
-      }
-    }
+    this.drawYou(view);
 
-    for (const node of this.objects.querySelectorAll('[data-key^="seat:"], [data-key^="cool:"], [data-key^="plant:"]')) node.remove();
+    for (const node of this.objects.querySelectorAll('[data-key^="seat:"], [data-key^="plant:"], [data-key^="bag:"]')) node.remove();
     // Empty desks show the free slots.
     for (const bay of this.layout.bays) {
       const used = new Set((this.slots.get(bay.agent.name) || new Map()).values());
-      bay.pads.forEach(([px, py], j) => {
+      bay.pads.forEach((pad, j) => {
         if (used.has(j)) return;
-        const g = this.keyed(`seat:${bay.agent.name}:${j}`, "seat", px, py);
-        const [x, y] = this.iso(px, py);
-        g.setAttribute("transform", `translate(${x},${y})`);
-        const unit = el("g", { class: "unit" }, g);
-        this.drawChair(unit);
-        this.drawDesk(unit, null);
+        this.furniture(`seat:${bay.agent.name}:${j}`, pad, null);
       });
     }
 
-    // The coffee corner, where agents on a quota cooldown wait.
+    // The coffee corner, and the lounge where agents on a quota cooldown recharge.
     const [kx, ky] = this.layout.coffee;
     const coffee = this.keyed("coffee", "coffee", kx + 0.45, ky + 1.3);
     this.prism(coffee, kx, ky, 0.9, 2.6, 0.62, palette.dark ? "#4a4f57" : "#ffffff", { top: palette.dark ? "#5f6368" : "#e8eaed" });
@@ -675,25 +728,26 @@ export class Scene {
     this.prism(coffee, kx + 0.3, ky + 1.7, 0.2, 0.2, 0.18, CLAUDE_COLOR, { z0: 0.62, top: "#6d4c41" });
     const [steamX, steamY] = this.iso(kx + 0.4, ky + 0.5, 1.35);
     el("path", { d: `M ${steamX} ${steamY} q -3 -5 0 -10 q 3 -5 0 -10`, class: "steam" }, coffee);
-    this.coolers = [];
-    const cooling = view.agents.filter((a) => a.cooldown_until && Date.parse(a.cooldown_until) > view.now);
-    cooling.slice(0, 3).forEach((agent, i) => {
-      const x = kx + 1.85;
-      const y = ky + 0.5 + i * 1.15;
-      const g = this.keyed(`cool:${agent.name}`, "cooler", x, y);
-      const [sx, sy] = this.iso(x, y);
-      const holder = el("g", { transform: `translate(${sx},${sy})` }, g);
-      drawBot(holder, { color: (KINDS[agent.kind] || KINDS.other).color, kind: agent.kind, mood: "sleep", scale: 1.05 });
-      el("rect", { x: -17, y: -22, width: 7, height: 8, rx: 1.5, fill: "#ffffff", stroke: "#9aa0a6", "stroke-width": 0.8 }, holder);
-      el("path", { d: "M -10 -20 q 3 1 0 4", fill: "none", stroke: "#9aa0a6", "stroke-width": 0.9 }, holder);
-      g.addEventListener("pointerenter", () => this.onHover({ type: "agent", agent }));
-      g.addEventListener("pointerleave", () => this.onHover(null));
-      this.coolers.push({ agent, at: this.iso(x, y, 2.6) });
-    });
+    el("path", { d: `M ${steamX + 4} ${steamY} q -3 -5 0 -10 q 3 -5 0 -10`, class: "steam late" }, coffee);
+    const bagColors = ["#8ab4f8", "#f6aea9", "#a8dab5"];
+    for (let i = 0; i < 3; i++) {
+      const [bx, by] = this.loungeSpot(i);
+      const g = this.keyed(`bag:${i}`, "beanbag", bx, by - 0.3);
+      const [sx, sy] = this.iso(bx, by);
+      const c = bagColors[i];
+      el("ellipse", { cx: sx, cy: sy - 2, rx: 21, ry: 10, fill: shade(c, -0.25) }, g);
+      el("ellipse", { cx: sx, cy: sy - 6, rx: 19, ry: 9, fill: c }, g);
+      el("ellipse", { cx: sx - 2, cy: sy - 15, rx: 14, ry: 9, fill: shade(c, 0.12) }, g);
+    }
 
     // Merged work leaves on a pallet as boxes.
     const [tx, ty] = this.layout.tower;
     const tower = this.keyed("tower", "tower", tx + 1, ty + 1);
+    tower.setAttribute("role", "button");
+    tower.setAttribute("tabindex", "0");
+    tower.setAttribute("aria-label", "Shipped work");
+    tower.onclick = () => this.onSelect({ type: "shipped" });
+    tower.onkeydown = (ev) => (ev.key === "Enter" || ev.key === " ") && this.onSelect({ type: "shipped" });
     this.prism(tower, tx, ty, 2.1, 2.1, 0.2, palette.dark ? "#7a5c40" : "#c49a6c", { top: palette.dark ? "#8f6c4c" : "#d8b285" });
     const shown = view.merged.slice(-10);
     const card = palette.dark ? "#a58463" : "#d9b48a";
@@ -720,6 +774,83 @@ export class Scene {
         el("ellipse", { cx: 0, cy: big ? -12 : -9, rx: big ? 4.2 : 3.4, ry: big ? 12 : 9, transform: `rotate(${a})`, fill: ["#34a853", "#2d8f47", "#5bb974"][k % 3] }, inner);
       });
     });
+  }
+
+  // Glass walls on a room's open sides, with a door gap on long ones.
+  glass(rect, key, x, y) {
+    const g = this.keyed(key, "glass-walls", x, y);
+    const [fx, fy, fw, fd] = this.layout.floor;
+    const onBorder = ([px, py]) => Math.abs(px - fx) < 1e-6 || Math.abs(px - fx - fw) < 1e-6 || Math.abs(py - fy) < 1e-6 || Math.abs(py - fy - fd) < 1e-6;
+    for (const e of this.edges(rect)) {
+      const mid = [(e.a[0] + e.b[0]) / 2, (e.a[1] + e.b[1]) / 2];
+      if (e.back || onBorder(mid)) continue;
+      const lerp = (t) => [e.a[0] + (e.b[0] - e.a[0]) * t, e.a[1] + (e.b[1] - e.a[1]) * t];
+      const long = Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1]) > 4;
+      const spans = long ? [[0, 0.38], [0.62, 1]] : [[0, 1]];
+      for (const [t1, t2] of spans) {
+        const [a, b] = [lerp(t1), lerp(t2)];
+        const q = [this.iso(a[0], a[1], 0), this.iso(b[0], b[1], 0), this.iso(b[0], b[1], 1.7), this.iso(a[0], a[1], 1.7)];
+        el("polygon", { points: pts(q), class: "glass" }, g);
+        el("line", { x1: q[3][0], y1: q[3][1], x2: q[2][0], y2: q[2][1], class: "glass-rail" }, g);
+        el("line", { x1: q[0][0], y1: q[0][1], x2: q[1][0], y2: q[1][1], class: "glass-rail" }, g);
+      }
+    }
+    return g;
+  }
+
+  // The human's office: their desk and PC, and a tray where notes for the lead wait.
+  drawYou(view) {
+    const [ux, uy, uw] = this.layout.you;
+    const [dx, dy] = [ux + uw / 2 - 1.3, uy + 1.5];
+    const waiting = (view.notes || []).filter((n) => n.status === "waiting").length;
+    const desk = this.keyed("you", `you-desk${waiting ? " has-notes" : ""}`, dx + 1.3, dy + 0.7);
+    desk.setAttribute("role", "button");
+    desk.setAttribute("tabindex", "0");
+    desk.setAttribute("aria-label", "Your office: leave a note for the lead");
+    desk.onclick = () => this.onSelect({ type: "you" });
+    desk.onkeydown = (ev) => (ev.key === "Enter" || ev.key === " ") && this.onSelect({ type: "you" });
+    desk.onpointerenter = () => this.onHover({ type: "you", waiting });
+    desk.onpointerleave = () => this.onHover(null);
+    const wood = palette.dark ? "#5d4a3a" : "#d7c2a8";
+    this.prism(desk, dx, dy, 2.6, 1.1, 0.62, wood, { cls: "deskbox" });
+    // A wide monitor, a keyboard and a lamp: this is where the human works.
+    this.prism(desk, dx + 0.7, dy + 0.1, 1.2, 0.1, 0.62, "#202124", { z0: 0.62, top: "#3c4043" });
+    const glow = this.iso(dx + 1.3, dy + 0.1, 1.0);
+    el("ellipse", { cx: glow[0], cy: glow[1], rx: 22, ry: 6, fill: "#8ab4f8", class: "monitor-glow", opacity: 0.3 }, desk);
+    this.prism(desk, dx + 0.8, dy + 0.45, 1.0, 0.3, 0.03, palette.dark ? "#9aa0a6" : "#5f6368", { z0: 0.62 });
+    // The note tray, with a note for each one waiting.
+    this.prism(desk, dx + 2.0, dy + 0.25, 0.48, 0.62, 0.08, "#3c4043", { z0: 0.62, top: "#5f6368" });
+    for (let i = 0; i < Math.min(4, waiting); i++) {
+      this.prism(desk, dx + 2.06, dy + 0.3, 0.36, 0.5, 0.02, "#fff8c5", { z0: 0.7 + i * 0.04, cls: "note-paper" });
+    }
+    this.noteTray = this.iso(dx + 2.24, dy + 0.55, 0.9 + Math.min(4, waiting) * 0.04);
+    const chair = this.keyed("you:chair", "chair", dx + 1.3, dy - 0.6);
+    const [cx, cy] = this.iso(dx + 1.3, dy - 0.15);
+    const cu = el("g", { transform: `translate(${cx},${cy}) scale(1.2)` }, chair);
+    this.drawChair(cu);
+    const seat = this.keyed("you:bot", "you-bot", dx + 1.3, dy - 0.4);
+    const holder = el("g", { transform: `translate(${cx},${cy})` }, seat);
+    drawBot(holder, { color: "#1a73e8", kind: "other", letter: "You", mood: waiting ? "hopeful" : "calm", pose: "type", scale: 1.2 });
+    this.youSpot = [dx + 1.95, dy + 1.75]; // where the lead stands to pick a note up
+    this.glass(this.layout.you, "you-glass", dx + 1.3, dy + 2.2);
+  }
+
+  loungeSpot(i) {
+    const [lx, ly] = this.layout.lounge;
+    return [lx, ly + 0.25 + i * 0.95];
+  }
+
+  // A desk and its chair as two pieces, so a figure can sit between them.
+  furniture(key, [px, py], color) {
+    const d = this.depth(px, py);
+    const chair = this.keyed(`${key}:chair`, "seat chair", px, py);
+    chair.dataset.depth = String(d - 0.75);
+    const [x, y] = this.iso(px, py);
+    chair.setAttribute("transform", `translate(${x},${y})`);
+    this.drawChair(el("g", { class: "unit" }, chair));
+    const desk = this.keyed(key, "seat", px, py);
+    desk.setAttribute("transform", `translate(${x},${y})`);
+    return this.drawDesk(el("g", { class: "unit" }, desk), color);
   }
 
   drawChair(unit) {
@@ -766,6 +897,12 @@ export class Scene {
       const [x, y] = this.iso(pad[0], pad[1]);
       g.setAttribute("transform", `translate(${x},${y})`);
       g.dataset.depth = String(this.depth(pad[0], pad[1]));
+      if (!g.chair) {
+        g.chair = el("g", { class: "chair" }, this.objects);
+        this.drawChair(el("g", { class: "unit" }, g.chair));
+      }
+      g.chair.setAttribute("transform", `translate(${x},${y})`);
+      g.chair.dataset.depth = String(this.depth(pad[0], pad[1]) - 0.75);
       g.setAttribute("aria-label", `${run.ticket} on ${run.agent}: ${STATE_LABEL[run.state] || run.state}`);
       g.classList.toggle("selected", this.selected === run.run);
       g.classList.toggle("dim", !!this.highlight && !this.highlight.has(run.run));
@@ -776,31 +913,21 @@ export class Scene {
       for (const cls of [...g.classList]) if (cls.startsWith("st-")) g.classList.remove(cls);
       g.classList.add(`st-${run.state}`);
       g.classList.toggle("final", FINAL.has(run.state));
-      this.drawStation(g, run, mood);
+      this.drawStation(g, run);
     }
     for (const [id, g] of this.stations) {
       if (!seen.has(id)) {
         g.remove();
+        if (g.chair) g.chair.remove();
         this.stations.delete(id);
       }
     }
   }
 
-  drawStation(g, run, mood) {
+  // A run's desk: its screen shows the ticket, and lights along the front show the gates.
+  drawStation(g, run) {
     g.replaceChildren();
-    const kind = (this.view.agents.find((a) => a.name === run.agent) || {}).kind || "other";
-    const info = KINDS[kind] || KINDS.other;
     const unit = el("g", { class: "unit" }, g);
-    this.drawChair(unit);
-    const [bx, by] = P(0.05, -0.5);
-    const seat = el("g", { transform: `translate(${bx},${by})` }, unit);
-    const typing = el("g", { class: "typing" }, seat);
-    drawBot(typing, { color: info.color, kind, mood, look: run.state === "gating" ? [0, -1] : [0, 0], scale: 1.15 });
-    if (run.state === "review") {
-      const held = el("g", { class: "held" }, seat);
-      el("rect", { x: -11, y: -84, width: 22, height: 15, rx: 3, fill: palette.dark ? "#e8eaed" : "#ffffff", stroke: stateColor("review"), "stroke-width": 1.4 }, held);
-      el("path", { d: "M -6 -78 h 12 M -6 -74 h 8", stroke: stateColor("review"), "stroke-width": 1.4, "stroke-linecap": "round" }, held);
-    }
     const desk = this.drawDesk(unit, stateColor(run.state));
     const [lx, ly] = P(-0.48, 0.15, 0.68);
     const sticker = el("g", { transform: `translate(${lx},${ly}) matrix(1,-0.5,0,1,0,0)` }, desk);
@@ -819,6 +946,325 @@ export class Scene {
     }
   }
 
+  // --- people: everyone walks the office ---
+  // Each figure has a goal (a seat or a spot, a pose and a mood). When the goal moves, it
+  // walks there along the lanes between the pods instead of sliding through desks.
+  seatGoal(pad, pose, mood, extra = {}) {
+    return { at: [pad[0] + 0.05, pad[1] - 0.5], exit: [pad[0] + 0.95, pad[1] - 0.5], depth: this.depth(pad[0], pad[1]) - 0.45, pose, mood, key: `seat:${pad}`, ...extra };
+  }
+  spotGoal(at, pose, mood, extra = {}) {
+    return { at, exit: at, depth: null, pose, mood, key: `spot:${at}`, ...extra };
+  }
+  coffeeSpot(i) {
+    const [kx, ky] = this.layout.coffee;
+    return [kx + 1.3, ky + 0.45 + (i % 3) * 0.75];
+  }
+
+  laneOf([x, y]) {
+    const L = this.layout;
+    if (y < 3.0) return L.topLane;
+    for (const bay of L.bays) if (y > bay.y0 - 0.3 && y < bay.y0 + bay.d + 0.3 && x > bay.x0 - 0.3 && x < bay.x0 + bay.w + 0.3) return bay.y0 + bay.d + 0.7;
+    return y;
+  }
+
+  route(from, fromExit, goal) {
+    const L = this.layout;
+    const la = this.laneOf(fromExit);
+    const lb = this.laneOf(goal.exit);
+    const path = [fromExit, [fromExit[0], la]];
+    if (Math.abs(la - lb) > 0.01) path.push([L.spine, la], [L.spine, lb]);
+    path.push([goal.exit[0], lb], goal.exit, goal.at);
+    const out = [];
+    let last = from;
+    for (const q of path) {
+      if (Math.hypot(q[0] - last[0], q[1] - last[1]) > 0.02) out.push(q);
+      last = q;
+    }
+    return out;
+  }
+
+  // What everyone wants to be doing now.
+  wanted(view) {
+    const now = view.now;
+    const want = new Map();
+    const L = this.layout;
+    const agentOf = (name) => view.agents.find((a) => a.name === name) || { name, kind: "other" };
+    const cooling = (a) => a.cooldown_until && Date.parse(a.cooldown_until) > now;
+    const look = (kind) => ({ kind, color: (KINDS[kind] || KINDS.other).color });
+    for (const run of view.visible) {
+      const pad = this.padOf(run.run);
+      if (!pad) continue;
+      const a = agentOf(run.agent);
+      if (cooling(a) && FINAL.has(run.state)) continue; // gone to the lounge
+      want.set(`run:${run.run}`, { ...look(a.kind), agent: a.name, run: run.run, state: run.state, goal: this.seatGoal(pad, RUN_POSE[run.state] || "sit", stationMood(run, now)) });
+    }
+    let lounge = 0;
+    let cups = 0;
+    for (const a of view.agents) {
+      if (a.missing) continue;
+      const mine = [...want.values()].filter((w) => w.agent === a.name);
+      if (cooling(a)) {
+        if (mine.some((w) => !FINAL.has(w.state))) continue;
+        want.set(`idle:${a.name}`, { ...look(a.kind), agent: a.name, goal: this.spotGoal(this.loungeSpot(lounge++ % 3), "lounge", "sleep", { depth: null }) });
+        continue;
+      }
+      if (mine.length) continue;
+      const bay = L.bays.find((b) => b.agent.name === a.name);
+      if (!bay) continue;
+      const used = new Set((this.slots.get(a.name) || new Map()).values());
+      const j = bay.pads.findIndex((_, k) => !used.has(k));
+      const id = `idle:${a.name}`;
+      const actor = this.actors.get(id);
+      const desk = j >= 0 ? this.seatGoal(bay.pads[j], "chill", "calm") : this.spotGoal([bay.x0 + bay.w / 2, bay.y0 + bay.d + 0.5], "stand", "calm");
+      const goal = actor && actor.phase === "coffee" ? this.spotGoal(this.coffeeSpot(cups++), "sip", "happy") : desk;
+      want.set(id, { ...look(a.kind), agent: a.name, rest: true, goal });
+    }
+    // The lead: at the desk, beside a run it reviews, or off to fetch a note.
+    const lead = view.lead || { state: "idle", name: "lead" };
+    const isClaude = (lead.name || "").toLowerCase() === "claude";
+    const [dx, dy] = L.desk;
+    const seat = { at: [dx + 1.5, dy - 0.15], exit: [dx + 1.5, dy + 1.9], depth: null, key: "lead-seat" };
+    let goal = { ...seat, pose: LEAD_POSE[lead.state] || "sit", mood: LEAD_MOOD[lead.state] || "neutral" };
+    const errand = this.errand;
+    if (errand && errand.stage === "fetch" && this.youSpot) goal = this.spotGoal(this.youSpot, "stand", "hopeful", { key: "you-spot" });
+    else if (errand && errand.stage === "back") goal = { ...seat, pose: "read", mood: "focused", carry: true };
+    else if (errand && errand.stage === "read") goal = { ...seat, pose: "read", mood: "focused" };
+    else if (lead.state === "reviewing" && lead.run) {
+      const pad = this.padOf(lead.run);
+      if (pad) goal = this.spotGoal([pad[0] + 0.95, pad[1] + 0.2], "stand", "focused", { key: `review:${lead.run}` });
+    }
+    want.set("lead", { kind: isClaude ? "claude" : "other", color: isClaude ? CLAUDE_COLOR : "#5f6368", letter: (lead.name || "L").slice(0, 1).toUpperCase(), scale: 1.3, lead: true, goal });
+    return want;
+  }
+
+  syncActors() {
+    const view = this.view;
+    if (!view || !this.layout) return;
+    this.watchNotes(view);
+    const want = this.wanted(view);
+    const t = Date.now();
+    const spare = [...this.actors.values()].filter((a) => !want.has(a.id) && !a.leaving);
+    for (const [id, w] of want) {
+      let actor = this.actors.get(id);
+      if (!actor) {
+        // Someone already in the room takes the new job: an agent at rest gets up for its run.
+        const i = spare.findIndex((a) => a.agent && a.agent === w.agent);
+        if (i >= 0) {
+          actor = spare.splice(i, 1)[0];
+          this.actors.delete(actor.id);
+          actor.id = id;
+          actor.phase = null;
+        } else {
+          actor = this.spawn(id, this.booted ? this.layout.door : w.goal.at);
+        }
+        this.actors.set(id, actor);
+      }
+      Object.assign(actor, { kind: w.kind, color: w.color, letter: w.letter || null, scale: w.scale || 1.15, agent: w.agent || null, run: w.run || null, state: w.state || null, rest: !!w.rest, lead: !!w.lead, leaving: false });
+      // The lead keeps a goal at least a few seconds, so a quick change doesn't send it pacing.
+      const hold = actor.lead && !this.errand && actor.goal && actor.goal.key !== w.goal.key && t - actor.goalAt < 3500;
+      if (!hold) this.setGoal(actor, w.goal);
+      else if (actor.goal.key === w.goal.key) Object.assign(actor.goal, { pose: w.goal.pose, mood: w.goal.mood });
+    }
+    for (const actor of spare) {
+      actor.leaving = true;
+      this.setGoal(actor, { ...this.spotGoal(this.layout.door, "walk", "calm"), key: "door" });
+    }
+    // Agents at rest go for a coffee now and then.
+    for (const actor of this.actors.values()) {
+      if (!actor.rest || actor.route.length || !actor.nextSwitch || t < actor.nextSwitch) continue;
+      actor.phase = actor.phase === "coffee" ? "desk" : "coffee";
+      actor.nextSwitch = 0;
+      this.syncActors();
+      return;
+    }
+    for (const actor of this.actors.values()) this.paint(actor);
+    this.kick();
+  }
+
+  // Notes going from waiting to read send the lead to your office to fetch them.
+  watchNotes(view) {
+    const notes = view.notes || [];
+    const seen = this.noteSeen || new Map();
+    let fetched = false;
+    for (const n of notes) {
+      if (seen.get(n.id) === "waiting" && n.status === "read") fetched = true;
+      seen.set(n.id, n.status);
+    }
+    this.noteSeen = seen;
+    if (fetched && this.booted && this.motion && !this.errand) this.errand = { stage: "fetch" };
+    if (fetched && !this.motion) this.errand = { stage: "read", until: Date.now() + 15000 };
+    if (this.errand && this.errand.stage === "read" && Date.now() > this.errand.until) this.errand = null;
+  }
+
+  spawn(id, at) {
+    const g = el("g", { class: "actor", tabindex: 0, role: "button" }, this.objects);
+    const holder = el("g", {}, g);
+    const actor = { id, g, holder, pos: [...at], route: [], goal: null, goalAt: 0, sig: "", phase: null, nextSwitch: 0 };
+    g.addEventListener("click", () => this.pick(actor));
+    g.addEventListener("keydown", (e) => (e.key === "Enter" || e.key === " ") && this.pick(actor));
+    g.addEventListener("pointerenter", () => {
+      if (actor.lead) this.onHover({ type: "lead", lead: this.view.lead || {} });
+      else if (actor.run) this.onHover({ type: "run", run: actor.run });
+      else if (actor.agent) this.onHover({ type: "agent", agent: this.view.agents.find((a) => a.name === actor.agent) || { name: actor.agent } });
+    });
+    g.addEventListener("pointerleave", () => this.onHover(null));
+    return actor;
+  }
+
+  pick(actor) {
+    if (actor.lead) this.onSelect({ type: "lead" });
+    else if (actor.run) this.onSelect({ type: "run", run: actor.run });
+    else if (actor.agent) this.onSelect({ type: "agent", agent: actor.agent });
+  }
+
+  setGoal(actor, goal) {
+    const same = actor.goal && actor.goal.key === goal.key;
+    const from = actor.route.length ? actor.pos : actor.goal ? actor.goal.exit : actor.pos;
+    actor.goal = goal;
+    if (same) return;
+    actor.goalAt = Date.now();
+    if (!this.motion || !this.booted) {
+      actor.pos = [...goal.at];
+      actor.route = [];
+      this.arrive(actor);
+      return;
+    }
+    actor.route = this.route(actor.pos, actor.route.length ? actor.pos : from, goal);
+    if (!actor.route.length) this.arrive(actor);
+  }
+
+  arrive(actor) {
+    if (actor.leaving) {
+      actor.g.classList.add("gone");
+      this.actors.delete(actor.id);
+      setTimeout(() => actor.g.remove(), this.motion ? 500 : 0);
+      return;
+    }
+    if (actor.rest) actor.nextSwitch = Date.now() + (actor.phase === "coffee" ? 7000 : 11000 + Math.random() * 9000);
+    const e = this.errand;
+    if (actor.lead && e && e.stage === "fetch" && actor.goal.key === "you-spot") {
+      // Pick the note up, then carry it back to the desk.
+      setTimeout(() => {
+        if (this.errand === e) {
+          e.stage = "back";
+          this.syncActors();
+        }
+      }, 900);
+    } else if (actor.lead && e && e.stage === "back") {
+      e.stage = "read";
+      e.until = Date.now() + 15000;
+    }
+  }
+
+  // Draw a figure again only when how it looks has changed.
+  paint(actor) {
+    const walking = actor.route.length > 0;
+    const goal = actor.goal || {};
+    const carrying = actor.lead && this.errand && this.errand.stage === "back";
+    const pose = walking ? (carrying ? "carry" : "walk") : goal.pose === "walk" ? "stand" : goal.pose || "sit";
+    let look = [0, 0];
+    if (walking) {
+      const [nx] = this.iso(...actor.route[0]);
+      const [px] = this.iso(...actor.pos);
+      look = [Math.sign(nx - px) * 1.4, 0.4];
+    } else if (pose === "type") look = [0, 1.2];
+    const sig = JSON.stringify([pose, goal.mood, actor.kind, actor.color, actor.letter, actor.scale, look, palette.dark]);
+    const [x, y] = this.iso(...actor.pos);
+    actor.holder.setAttribute("transform", `translate(${x.toFixed(1)},${y.toFixed(1)})`);
+    actor.g.dataset.depth = String(!walking && goal.depth != null ? goal.depth : this.depth(...actor.pos));
+    for (const cls of [...actor.g.classList]) if (cls.startsWith("st-")) actor.g.classList.remove(cls);
+    if (actor.state) actor.g.classList.add(`st-${actor.state}`);
+    actor.g.classList.toggle("selected", !!actor.run && this.selected === actor.run);
+    actor.g.classList.toggle("dim", !!this.highlight && !!actor.run && !this.highlight.has(actor.run));
+    actor.g.classList.toggle("lead", actor.lead);
+    for (const cls of [...actor.g.classList]) if (cls.startsWith("mood-")) actor.g.classList.remove(cls);
+    if (actor.lead) actor.g.classList.add(`mood-${(this.view.lead || {}).state || "idle"}`);
+    if (actor.sig === sig) return;
+    actor.sig = sig;
+    actor.holder.replaceChildren();
+    drawBot(actor.holder, { color: actor.color, kind: actor.kind, letter: actor.letter, mood: goal.mood || "neutral", look, scale: actor.scale, pose });
+    if (actor.lead && actor.kind === "claude") {
+      const halo = el("g", { class: "halo" }, actor.holder);
+      const top = pose === "walk" || pose === "stand" || pose === "carry" ? -94 : -86;
+      el("circle", { cx: 0, cy: top, r: 13, fill: palette.dark ? "#2a2421" : "#fff7f1", stroke: "rgba(217,119,87,0.35)" }, halo);
+      sparkInto(halo, 0, top, 10);
+    }
+    actor.g.setAttribute("aria-label", actor.lead ? "The lead" : actor.run ? `Worker on ${actor.run}` : `${actor.agent}, resting`);
+  }
+
+  kick() {
+    if (this.raf) return;
+    this.lastT = performance.now();
+    this.raf = requestAnimationFrame((t) => this.frame_(t));
+  }
+
+  frame_(t) {
+    const dt = Math.min(0.05, (t - this.lastT) / 1000);
+    this.lastT = t;
+    let moving = false;
+    for (const actor of [...this.actors.values()]) {
+      if (!actor.route.length) continue;
+      moving = true;
+      let left = WALK_SPEED * dt;
+      while (left > 0 && actor.route.length) {
+        const [tx, ty] = actor.route[0];
+        const d = Math.hypot(tx - actor.pos[0], ty - actor.pos[1]);
+        if (d <= left) {
+          actor.pos = [tx, ty];
+          actor.route.shift();
+          left -= d;
+        } else {
+          actor.pos = [actor.pos[0] + ((tx - actor.pos[0]) * left) / d, actor.pos[1] + ((ty - actor.pos[1]) * left) / d];
+          left = 0;
+        }
+      }
+      if (!actor.route.length) this.arrive(actor);
+      this.paint(actor);
+    }
+    if (moving) {
+      this.order();
+      this.placeBubble();
+      this.raf = requestAnimationFrame((n) => this.frame_(n));
+    } else {
+      this.raf = 0;
+      this.placeBubble();
+    }
+  }
+
+  leadPos() {
+    const lead = this.actors && this.actors.get("lead");
+    return lead ? lead.pos : this.layout ? [this.layout.desk[0] + 1.5, this.layout.desk[1] - 0.15] : [0, 0];
+  }
+
+  placeBubble() {
+    const b = this.bubbleEl;
+    if (!b || !b.isConnected) return;
+    const lead = this.actors.get("lead");
+    const standing = lead && (lead.route.length || ["stand", "walk"].includes((lead.goal || {}).pose));
+    const [x, y] = this.iso(...this.leadPos());
+    b.setAttribute("transform", `translate(${(x + 34).toFixed(1)},${(y - (standing ? 140 : 130)).toFixed(1)})`);
+  }
+
+  // A text that may change only after it has been shown a while, so it can be read.
+  held(key, value, ms = 3500) {
+    const now = Date.now();
+    const h = this.holds.get(key);
+    if (!h) {
+      this.holds.set(key, { value, since: now, next: null });
+      return { value, fresh: false };
+    }
+    if (h.value === value) {
+      h.next = null;
+      return { value, fresh: now - h.since < 700 };
+    }
+    if (now - h.since >= ms) {
+      Object.assign(h, { value, since: now, next: null });
+      return { value, fresh: true };
+    }
+    h.next = value;
+    return { value: h.value, fresh: now - h.since < 700 };
+  }
+
   order() {
     const items = [...this.objects.children];
     items.sort((a, b) => Number(a.dataset.depth) - Number(b.dataset.depth));
@@ -828,11 +1274,13 @@ export class Scene {
   select(runId) {
     this.selected = runId;
     for (const [id, g] of this.stations) g.classList.toggle("selected", id === runId);
+    for (const actor of this.actors.values()) this.paint(actor);
   }
 
   setHighlight(ids) {
     this.highlight = ids;
     for (const [id, g] of this.stations) g.classList.toggle("dim", !!ids && !ids.has(id));
+    for (const actor of this.actors.values()) this.paint(actor);
     if (this.view) this.tick(this.view.now);
   }
 
@@ -852,6 +1300,7 @@ export class Scene {
       this.drawStations(view.visible, now);
       this.order();
     }
+    this.syncActors();
     const o = this.overlay;
     o.replaceChildren();
     for (const bay of this.layout.bays) this.baySign(o, bay, now);
@@ -863,9 +1312,13 @@ export class Scene {
     if (this.boardLabel) this.zoneLabelAt(o, this.boardLabel, this.shelfCount ? `BACKLOG · ${this.shelfCount}` : "BACKLOG · EMPTY");
     const merged = view.merged.length;
     this.zoneLabel(o, this.layout.tower[0] + 1.05, this.layout.tower[1] + 2.9, merged ? `${merged} SHIPPED` : "NOTHING SHIPPED YET");
-    for (const { agent, at } of this.coolers || []) {
+    for (const actor of this.actors.values()) {
+      if (!actor.goal || actor.goal.pose !== "lounge" || actor.route.length) continue;
+      const agent = view.agents.find((a) => a.name === actor.agent);
+      if (!agent || !agent.cooldown_until) continue;
       const until = Date.parse(agent.cooldown_until);
       if (until <= now) continue;
+      const at = this.iso(actor.pos[0], actor.pos[1], 4.1);
       const chip = el("g", { class: "chip-cool", transform: `translate(${at[0]},${at[1] - 8})` }, o);
       const label = `${agent.name} · back in ${duration((until - now) / 1000)}`;
       const cw = label.length * 6 + 34;
@@ -874,6 +1327,18 @@ export class Scene {
       text(chip, -cw / 2 + 26, 4, label);
     }
     if (view.branch) this.zoneLabel(o, this.layout.tower[0] + 1.05, this.layout.tower[1] + 3.5, view.branch, "mono");
+    const [ux, uy, uw, ud] = this.layout.you;
+    this.zoneLabel(o, ux + uw / 2, uy + ud + 0.45, "YOUR OFFICE");
+    const waiting = (view.notes || []).filter((n) => n.status === "waiting").length;
+    if (waiting && this.noteTray) {
+      const [x, y] = this.noteTray;
+      const chip = el("g", { class: "note-chip" }, el("g", { transform: `translate(${x},${y - 26})` }, o));
+      const words = `${waiting} note${waiting > 1 ? "s" : ""} for ${(view.lead && view.lead.name) || "the lead"}`;
+      const cw = words.length * 6 + 30;
+      el("rect", { x: -cw / 2, y: -12, width: cw, height: 24, rx: 12 }, chip);
+      el("path", { d: PATHS.note, transform: `translate(${-cw / 2 + 7},-7.5) scale(0.6)` }, chip);
+      text(chip, -cw / 2 + 24, 4, words);
+    }
   }
 
   zoneLabelAt(o, [sx, sy], words) {
@@ -949,10 +1414,11 @@ export class Scene {
       el("rect", { x: -w / 2 + 9, y: -11, width: w - 18, height: 3, rx: 1.5, class: "track" }, g);
       el("rect", { x: -w / 2 + 9, y: -11, width: Math.max(2, (w - 18) * frac), height: 3, rx: 1.5, fill: stateColor(run.state), class: stall > 0.5 ? "bar warn" : "bar" }, g);
       const line = run.last_line || {};
-      const step = line.text || line.step || "";
+      const shown = this.held(`step:${run.run}`, line.text || line.step || "", 4000);
+      const step = shown.value;
       if (step) {
         const short = step.length > 34 ? `${step.slice(0, 33)}…` : step;
-        text(g, 0, 8, short, { class: "step", "text-anchor": "middle" });
+        text(g, 0, 8, short, { class: `step${shown.fresh ? " fresh" : ""}`, "text-anchor": "middle" });
       }
     }
     if (run.supervisor === "gone") {
@@ -961,35 +1427,36 @@ export class Scene {
   }
 
   leadBubble(o, lead) {
-    const [dx, dy] = this.layout.desk;
-    const [x, y] = this.iso(dx + 1.5, dy - 0.15, 0);
-    const isClaude = (lead.name || "").toLowerCase() === "claude";
-    const top = y - (isClaude ? 130 : 96);
-    const g = el("g", { class: `bubble${lead.inferred ? " inferred" : ""}`, transform: `translate(${x + 34},${top})` }, o);
-    let words = LEAD_WORDS[lead.state] || lead.state;
-    if (lead.run) words += ` ${lead.run}`;
-    else if (lead.ticket && lead.state === "dispatching") words += ` ${lead.ticket}`;
+    let state = lead.state;
+    const e = this.errand;
+    if (e && e.stage === "fetch") state = "fetching";
+    else if (e && e.stage !== "fetch") state = "reading";
+    let words = state === "fetching" ? "Getting your note" : LEAD_WORDS[state] || state;
+    if (state !== "fetching" && state !== "reading") {
+      if (lead.run) words += ` ${lead.run}`;
+      else if (lead.ticket && lead.state === "dispatching") words += ` ${lead.ticket}`;
+    }
+    const iconName = state === "fetching" ? "note" : LEAD_ICON[state] || "hourglass";
+    const shown = this.held("lead", `${iconName}|${words}`, 2600);
+    const [heldIcon, heldWords] = shown.value.split("|");
+    words = heldWords;
+    const g = el("g", { class: `bubble${lead.inferred ? " inferred" : ""}${shown.fresh ? " fresh" : ""}` }, o);
+    this.bubbleEl = g;
+    this.placeBubble();
     const w = Math.max(96, words.length * 6.7 + 44);
     el("rect", { x: 0, y: -16, width: w, height: 32, rx: 16 }, g);
     el("path", { d: "M 6 10 L -6 22 L 18 14 Z", class: "tail" }, g);
-    el("path", { d: PATHS[LEAD_ICON[lead.state] || "hourglass"], class: "ic", transform: "translate(12,-8) scale(0.66)" }, g);
+    el("path", { d: PATHS[heldIcon], class: "ic", transform: "translate(12,-8) scale(0.66)" }, g);
     text(g, 34, 4.5, words);
     if (lead.inferred) text(g, w - 4, -21, "inferred", { class: "inferred-tag", "text-anchor": "end" });
-    if (lead.state === "reviewing" && lead.run) {
-      const pad = this.padOf(lead.run);
-      if (pad) {
-        const [ax, ay] = this.iso(dx + 1.5, dy + 0.3, 1.2);
-        const [bx, by] = this.iso(pad[0], pad[1], 1.6);
-        el("path", { d: `M ${ax} ${ay} Q ${(ax + bx) / 2} ${Math.min(ay, by) - 70} ${bx} ${by}`, class: "beam" }, o);
-      }
-    }
   }
 
   // --- effects ---
   anchor(kind, key) {
     if (!this.layout) return null;
     if (kind === "shelf") return this.boardAnchor || null;
-    if (kind === "desk") return this.iso(this.layout.desk[0] + 1.5, this.layout.desk[1] + 0.6, 1.2);
+    if (kind === "desk") return this.iso(...this.leadPos(), 1.6);
+    if (kind === "you") return this.noteTray || null;
     if (kind === "tower") return this.iso(this.layout.tower[0] + 1.05, this.layout.tower[1] + 1.05, (this.towerHeight || 0.4) + 0.4);
     if (kind === "run") {
       const pad = this.padOf(key);
@@ -1066,12 +1533,14 @@ export class Scene {
   }
 
   flash(runId, cls, ms = 1500) {
-    const g = this.stations.get(runId);
-    if (!g) return;
-    g.classList.remove(cls);
-    void g.getBBox();
-    g.classList.add(cls);
-    setTimeout(() => g.classList.remove(cls), ms);
+    const actor = this.actors.get(`run:${runId}`);
+    for (const g of [this.stations.get(runId), actor && actor.g]) {
+      if (!g) continue;
+      g.classList.remove(cls);
+      void g.getBBox();
+      g.classList.add(cls);
+      setTimeout(() => g.classList.remove(cls), ms);
+    }
   }
 
   // --- camera ---
@@ -1152,6 +1621,19 @@ export class Scene {
     return bay ? this.iso(bay.x0 + bay.w / 2, bay.y0 + bay.d / 2, 2.2) : null;
   }
 
+  focusYou() {
+    const [ux, uy, uw, ud] = this.layout.you;
+    const c = [this.iso(ux, uy), this.iso(ux + uw, uy + ud), this.iso(ux + uw, uy), this.iso(ux, uy + ud)];
+    const xs = c.map((q) => q[0]);
+    const ys = c.map((q) => q[1]);
+    this.frame({ x: Math.min(...xs) - 120, y: Math.min(...ys) - 120, w: Math.max(...xs) - Math.min(...xs) + 240, h: Math.max(...ys) - Math.min(...ys) + 170 }, true);
+  }
+
+  focusTower() {
+    const at = this.anchor("tower");
+    if (at) this.frame({ x: at[0] - 230, y: at[1] - 150, w: 460, h: 300 }, true);
+  }
+
   focusLead() {
     const at = this.anchor("desk");
     if (at) this.frame({ x: at[0] - 240, y: at[1] - 200, w: 480, h: 300 }, true);
@@ -1200,6 +1682,7 @@ export class Scene {
     this.rotation = (this.rotation + 1) % 4;
     if (this.view) {
       for (const g of this.stations.values()) g.dataset.sig = "";
+      for (const actor of this.actors.values()) actor.sig = "";
       this.render(this.view);
       this.fit(true);
     }
