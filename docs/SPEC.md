@@ -79,6 +79,7 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 **F8. Lead-facing commands** (§4.1)
 - **AC8.1** `wait --any --timeout T` returns as soon as any watched run leaves the active states, printing the JSON of §4.6. It exits 3 when the time runs out with none finished. `wait --all` returns when every watched run has left the active states; if the time runs out first, it exits 3 and still lists the runs that finished.
 - **AC8.2** Every `show` view truncates to `--max-lines` (default 200), ending with `[... N more lines]`.
+- **AC8.5** `show --diff` lists every changed path in its stat, but leaves out the patches of files that `[limits] lockfiles` names, and ends with a line that names them and the `git diff` command that shows them.
 - **AC8.3** `clean` removes only directories under the state root that contain the run marker. It never touches active runs. Without `--purge` it keeps the metadata files. `--purge` applies only to runs in a final state: it deletes everything in the run directory except the marker, `run.json` and `feedback.md`, which ticket states, attempt counts and the next brief come from, and deletes the run ref (`refs/chargehand/runs/<run-id>`) with a compare-and-swap `update-ref -d`.
 - **AC8.4** `doctor` runs the checks of §4.1. It exits 0 when there are no errors, warnings allowed, and 1 otherwise. `--live` adds one tiny real `agy` prompt.
 
