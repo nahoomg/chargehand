@@ -234,16 +234,15 @@ def test_ac9_2_plugin_manifest_valid():
         listed = json.loads((source / ".claude-plugin" / "plugin.json").read_text())
         assert listed["name"] == entry["name"]
     # Every hook runs a file of the plugin through python3, so the file's mode doesn't
-    # matter, and blocks the call when it can't run at all (Claude Code 2.1.295 or later).
+    # matter. The guard blocks the call when it can't run at all (Claude Code 2.1.295 or
+    # later); the notes hook only adds context, so a failure there must block nothing.
     hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
     entries = [h for groups in hooks.values() for g in groups for h in g["hooks"]]
     assert entries
     for entry in entries:
-        assert (entry["type"], entry["command"], entry["onFailure"]) == (
-            "command",
-            "python3",
-            "block",
-        )
+        assert (entry["type"], entry["command"]) == ("command", "python3")
+        guard = entry["args"] == ["${CLAUDE_PLUGIN_ROOT}/hooks/guard.py"]
+        assert entry.get("onFailure") == ("block" if guard else None)
         (script,) = entry["args"]
         assert script.startswith("${CLAUDE_PLUGIN_ROOT}/")
         assert (PLUGIN / script.removeprefix("${CLAUDE_PLUGIN_ROOT}/")).is_file()
@@ -424,3 +423,4 @@ def test_ac9_1_guard_matches_launchers_by_their_words(launcher_repo, command, sh
     else:
         message = f"start workers with `chargehand dispatch`, not by running {shown} directly."
         assert (code, err) == (2, f"Blocked by the Chargehand guard: {message}\n")
+
