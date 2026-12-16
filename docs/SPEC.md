@@ -90,7 +90,7 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC8.4** `doctor` runs the checks of §4.1, with the agent checks once for each configured agent. It exits 0 when there are no errors, warnings allowed, and 1 otherwise. `--live` adds one tiny real prompt to each agent.
 
 **F9. Claude Code plugin** (§10)
-- **AC9.1** The guard hook blocks `git push`, a direct call of `agy` or of any agent binary configured in the repo's `chargehand.toml`, `--dangerously-skip-permissions`, and edits to `chargehand.toml` from the lead session. It allows ordinary commands and `chargehand ...`.
+- **AC9.1** The guard hook blocks `git push`, a direct call of `agy` or of any agent binary configured in the repo's `chargehand.toml`, `--dangerously-skip-permissions`, and edits to `chargehand.toml` from the lead session. A `command` agent run by an interpreter, such as `python3`, is known by the fixed words of its `args` too, and an interpreter alone is never blocked. It allows ordinary commands and `chargehand ...`.
 - **AC9.2** The plugin manifest and marketplace file are valid JSON. Every file they reference exists. The skill and agent have valid frontmatter.
 
 **F10. Several worker agents** (§4.2.1, §6.4.1; ADR 0004)
