@@ -75,6 +75,10 @@ def isolated_env(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_STATE_HOME", str(base / "state"))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    # Plain output: Python 3.14's argparse colors usage text when FORCE_COLOR is set.
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("PYTHON_COLORS", "0")
     # No session bus: the sandbox never proxies the developer's real one in a test.
     runtime = base / "runtime"
     runtime.mkdir(mode=0o700)
