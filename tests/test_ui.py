@@ -370,3 +370,115 @@ def test_ac13_11_notes_take_hands_over_waiting_notes_once(repo, capsys, monkeypa
     assert entries[0]["view"] == "take"
     now = datetime.now(UTC)
     assert lead.derive(entries[:1], {}, 0, now)["state"] == "reading"
+
+
+def hook_event(hook: str, tool: str | None = None, **given) -> dict:
+    event: dict = {"hook_event_name": hook}
+    if tool is not None:
+        event |= {"tool_name": tool, "tool_input": given}
+    return event
+
+
+@pytest.mark.parametrize(
+    ("event", "expected"),
+    [
+        (hook_event("UserPromptSubmit", prompt="my secret plan"), "Thinking…"),
+        (hook_event("Stop"), "Waiting for you"),
+        (
+            hook_event(
+                "PostToolUse",
+                "TodoWrite",
+                todos=[
+                    {"content": "Plan", "activeForm": "Planning", "status": "completed"},
+                    {
+                        "content": "Build",
+                        "activeForm": "Building the parser",
+                        "status": "in_progress",
+                    },
+                ],
+            ),
+            "Building the parser",
+        ),
+        (hook_event("PostToolUse", "TodoWrite", todos=[{"status": "completed"}]), None),
+        (hook_event("PostToolUse", "Bash", command="ls"), None),  # output is never read
+        (hook_event("PreToolUse", "TodoWrite", todos=[]), None),
+        (
+            hook_event("PreToolUse", "Edit", file_path="/home/me/app/src/scene.js"),
+            "Editing scene.js",
+        ),
+        (hook_event("PreToolUse", "Write", file_path="docs/SPEC.md"), "Writing SPEC.md"),
+        (hook_event("PreToolUse", "Read", file_path="/etc/x/SPEC.md"), "Reading SPEC.md"),
+        (hook_event("PreToolUse", "Grep", pattern="password"), "Searching the code"),
+        (
+            hook_event("PreToolUse", "Bash", command="make check 2>&1 | tail -3"),
+            "Running make check",
+        ),
+        (
+            hook_event("PreToolUse", "Bash", command="cd /repo && uv run pytest -q"),
+            "Running uv run",
+        ),
+        (
+            hook_event("PreToolUse", "Bash", command="TOKEN=abc curl -H x https://e/"),
+            "Running curl",
+        ),
+        (hook_event("PreToolUse", "Bash", command="'$(evil)' --flag"), "Running a command"),
+        (hook_event("PreToolUse", "mcp__github__create_issue"), "Using create issue"),
+        (hook_event("Notification"), None),
+        ("not an event", None),
+    ],
+)
+def test_ac13_12_activity_phrase_from_hook_events(event, expected):
+    assert lead.phrase(event) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Building the parser", "Building the parser"),
+        ("Using sk-ant-api03-abcdefGHIJ123456 now", "Using ••• now"),
+        ("Fixing ghp_0123456789abcdefABCDEF", "Fixing •••"),
+        ("Setting API_KEY=hunter2 and moving on", "Setting ••• and moving on"),
+        ("Hash 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "Hash •••"),
+        ("Testing test_ac13_7_lead_state_follows_the_rules", None),  # a long name isn't a key
+        ("a\nb\tc\x1b[31m", "a b c [31m"),
+        ("x" * 80, "x" * 59 + "…"),
+    ],
+)
+def test_ac13_12_activity_text_is_short_and_redacted(text, expected):
+    assert lead.clean(text) == (text if expected is None else expected)
+
+
+def test_ac13_12_activity_shows_while_fresh_and_keeps_the_state(repo):
+    entries = [
+        entry("wait", 300, run=None),
+        entry("activity", 30, text="Running make check"),
+    ]
+    found = lead.derive(entries, {"shop-01-a1": "running"}, 0, NOW)
+    assert (found["state"], found["inferred"]) == ("waiting", False)  # activity lines don't count
+    assert found["activity"] == "Running make check"
+    stale = [entry("activity", lead.ACTIVITY_FOR + 1, text="Running make check")]
+    assert "activity" not in lead.derive(stale, {}, 2, NOW)
+
+
+def test_ac13_12_activity_command_logs_and_never_fails(repo, capsys, monkeypatch):
+    def send(stdin: str, *args) -> tuple[int, str]:
+        monkeypatch.setattr("sys.stdin", __import__("io").StringIO(stdin))
+        code, out, err = run_cli(capsys, *args, "activity")
+        assert (out, err) == ("", "")
+        return code
+
+    event = hook_event("PreToolUse", "Bash", command="make check")
+    assert send(json.dumps({**event, "cwd": str(repo.root)})) == 0
+    assert send("not json") == 0
+    assert send(json.dumps(hook_event("Stop")), "--repo", repo.root) == 0
+    assert send(json.dumps({**event, "cwd": "/nonexistent/dir"})) == 0
+    texts = [e.get("text") for e in lead.read_tail(repo.state_root) if e["cmd"] == "activity"]
+    assert texts == ["Running make check", "Waiting for you"]
+
+
+def test_ac13_12_snapshot_and_text_page_show_the_activity(repo, server):
+    lead.log(repo, "activity", text="Building the parser")  # now: the server uses the clock
+    snap = view.snapshot(repo, config.load(repo.root))
+    assert snap["lead"]["activity"] == "Building the parser"
+    server.app.hub.refresh()
+    assert "Building the parser" in request(server, "GET", "/text")[2].decode()

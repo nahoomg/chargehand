@@ -1230,18 +1230,21 @@ export class Scene {
     const e = this.errand;
     if (e && e.stage === "fetch") state = "fetching";
     else if (e && e.stage !== "fetch") state = "reading";
-    let words = state === "fetching" ? "Getting your note" : LEAD_WORDS[state] || state;
-    if (state !== "fetching" && state !== "reading") {
+    // Live words from the lead's session win over the state's own (UI-PLAN §2.4).
+    const live = state === lead.state && lead.activity ? lead.activity : null;
+    let words = state === "fetching" ? "Getting your note" : live || LEAD_WORDS[state] || state;
+    if (!live && state !== "fetching" && state !== "reading") {
       if (lead.run) words += ` ${lead.run}`;
       else if (lead.ticket && lead.state === "dispatching") words += ` ${lead.ticket}`;
     }
+    const inferred = lead.inferred && !live;
     const iconName = state === "fetching" ? "note" : LEAD_ICON[state] || "hourglass";
     const shown = this.held("lead", `${iconName}|${words}`, 6000);
     const [heldIcon, heldWords] = shown.value.split("|");
     words = heldWords;
     // One bubble that lives across ticks: it is redrawn, with a pop, only when its words
     // change, so it never replays an animation while the lead waits.
-    const sig = `${shown.value}|${!!lead.inferred}|${palette.dark}`;
+    const sig = `${shown.value}|${!!inferred}|${palette.dark}`;
     // The outer group carries the position; the inner one the pop, so the animation's
     // CSS transform never overrides where the bubble sits.
     if (!this.bubbleEl || !this.bubbleEl.isConnected) {
@@ -1253,7 +1256,7 @@ export class Scene {
     if (this.bubbleSig === sig) return;
     const first = !this.bubbleSig;
     this.bubbleSig = sig;
-    const g = el("g", { class: `bubble${lead.inferred ? " inferred" : ""}${!first && this.motion ? " fresh" : ""}` });
+    const g = el("g", { class: `bubble${inferred ? " inferred" : ""}${!first && this.motion ? " fresh" : ""}` });
     this.bubbleEl.replaceChildren(g);
     // A steady size: it grows for a long message but doesn't shrink back and forth.
     const need = Math.max(150, words.length * 6.7 + 44);
@@ -1263,7 +1266,7 @@ export class Scene {
     el("path", { d: "M 6 10 L -6 22 L 18 14 Z", class: "tail" }, g);
     el("path", { d: PATHS[heldIcon], class: "ic", transform: "translate(12,-8) scale(0.66)" }, g);
     text(g, 34, 4.5, words);
-    if (lead.inferred) text(g, w - 4, -21, "inferred", { class: "inferred-tag", "text-anchor": "end" });
+    if (inferred) text(g, w - 4, -21, "inferred", { class: "inferred-tag", "text-anchor": "end" });
   }
 
   // --- effects ---

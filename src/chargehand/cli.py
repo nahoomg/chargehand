@@ -172,6 +172,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="keep only run.json and feedback.md, and delete the run ref",
     )
+    command(
+        "activity",
+        cmd_activity,
+        "record what the lead's Claude Code session is doing, from a hook event on stdin",
+    )
     sub = command("notes", cmd_notes, "list the notes the human left on the live view")
     sub.add_argument(
         "--take", action="store_true", help="print only the waiting notes and mark them read"
@@ -225,7 +230,7 @@ def run(argv: Sequence[str] | None = None) -> int:
 def _log_lead(args: argparse.Namespace, code: int) -> None:
     """Record a lead command in lead.ndjson for the live views (docs/UI-PLAN.md §2.3)."""
     repo = getattr(args, "repo_found", None)
-    if repo is None or args.command == "wait":  # cmd_wait logs its own start and end
+    if repo is None or args.command in ("wait", "activity"):  # they log their own lines
         return
     lead.log(
         repo,
@@ -534,6 +539,22 @@ def cmd_usage(args: argparse.Namespace) -> int:
             row.append("-" if spent is None else f"{spent:.4f}")
         rows.append(row)
     _print_table([*header, "COST"] if priced else header, rows)
+    return 0
+
+
+def cmd_activity(args: argparse.Namespace) -> int:
+    """Log a phrase for the hook event on stdin (UI-PLAN §2.4). A plugin hook runs it on
+    every tool call, so it prints nothing and exits 0 whatever happens."""
+    try:
+        event = json.loads(sys.stdin.read(1 << 20))
+        text = lead.phrase(event)
+        if text is None:
+            return 0
+        cwd = event.get("cwd") if isinstance(event.get("cwd"), str) else None
+        repo = Repo.discover(Path(args.repo or cwd or Path.cwd()))
+        lead.log(repo, "activity", text=text)
+    except (ValueError, OSError, ChargehandError):
+        pass
     return 0
 
 

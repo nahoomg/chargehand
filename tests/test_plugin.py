@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -462,3 +463,49 @@ def test_ac13_11_notes_hook_hands_notes_to_claude(tmp_path):
     assert used["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
     # Without chargehand on PATH, or with input it can't read, it stays out of the way.
     assert run({"hook_event_name": "Stop"}, os.environ["PATH"].replace(str(bin_dir), "")) is None
+
+
+def test_ac13_12_activity_hook_is_fast_and_never_fails(tmp_path):
+    hook = PLUGIN / "hooks" / "activity.py"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "chargehand"
+    fake.write_text('#!/bin/sh\nsleep 2\ncat > "$0.in"\n')  # slow: the hook mustn't wait
+    fake.chmod(0o755)
+
+    def run(stdin: bytes, path: str) -> float:
+        started = time.monotonic()
+        done = subprocess.run(
+            [sys.executable, str(hook)],
+            input=stdin,
+            capture_output=True,
+            timeout=30,
+            env={"PATH": path},
+            check=False,
+        )
+        assert (done.returncode, done.stdout, done.stderr) == (0, b"", b"")
+        return time.monotonic() - started
+
+    event = json.dumps({"hook_event_name": "Stop", "cwd": str(tmp_path)}).encode()
+    assert run(event, f"{bin_dir}:/usr/bin:/bin") < 1.0
+    deadline = time.monotonic() + 10
+    while not (bin_dir / "chargehand.in").exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert (bin_dir / "chargehand.in").read_bytes() == event  # the event got through
+    assert run(event, "/nonexistent") < 1.0  # no chargehand: nothing to do
+    assert run(b"\xff not json", f"{bin_dir}:/usr/bin:/bin") < 1.0
+
+
+def test_ac13_12_hooks_report_activity_without_blocking():
+    hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
+    for event in ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop"):
+        found = [
+            (group.get("matcher"), hook)
+            for group in hooks[event]
+            for hook in group["hooks"]
+            if hook.get("args") == ["${CLAUDE_PLUGIN_ROOT}/hooks/activity.py"]
+        ]
+        assert len(found) == 1, event
+        matcher, hook = found[0]
+        assert "onFailure" not in hook and hook["timeout"] <= 5
+        assert matcher == {"PreToolUse": "*", "PostToolUse": "TodoWrite"}.get(event)

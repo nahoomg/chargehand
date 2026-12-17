@@ -76,6 +76,23 @@ The page derives the lead's state from the newest lines:
 
 "Planning" is a guess, since Chargehand can't see the lead think. The lead's tooltip says "inferred".
 
+### 2.4 What the lead's session is doing
+
+The state above comes from Chargehand's own commands, so between them the page could only guess. The plugin's hooks fill that gap. On each of these Claude Code events, `hooks/activity.py` hands the hook's JSON to `chargehand activity`, which appends an `activity` line with a short phrase:
+
+| Event | Phrase |
+|---|---|
+| `UserPromptSubmit` | "Thinking…" |
+| `PostToolUse` on `TodoWrite` | the in-progress task's `activeForm`, such as "Building the parser" |
+| `PreToolUse` on other tools | the tool and a safe target: "Editing scene.js", "Reading SPEC.md", "Running make check", "Searching the code" |
+| `Stop` | "Waiting for you" |
+
+The bubble above the lead, the lead's card, its detail panel and the text page show the newest phrase while it is less than 2 minutes old, and the state's own words after that. The state still decides where the lead walks, and the detail panel shows both (AC13.12).
+
+- **What Claude Code shows next to its spinner.** When a task is in progress, its `activeForm` is exactly the text Claude Code shows there, so the page shows the same. Otherwise Claude Code shows a random verb, such as "Pondering", which no hook receives. The page shows the hook's phrase for what Claude is actually doing instead.
+- **Privacy.** A phrase never holds a prompt, a file's content, a tool's output or a whole command: only a task's title, a tool's name, a file's base name and a command's first word, or first two for programs like `make` and `git`. It is one line of at most 60 characters, and anything that looks like a key or a token is masked as `•••`.
+- **Speed.** The hook starts `chargehand activity` in the background and returns at once, prints nothing and always exits 0. It has no `onFailure` setting, so a failure never blocks a tool call. Without `chargehand` on PATH it does nothing.
+
 ## 3. How it is served
 
 ### 3.1 Command

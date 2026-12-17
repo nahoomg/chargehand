@@ -1,7 +1,7 @@
 // The live view's page logic: connect, diff snapshots into motion, and drive the rail, lists, details and dialogs.
 import { Scene } from "./scene.js";
 import { readPalette, stateColor } from "./svg.js";
-import { ACTIVE, STATE_LABEL, LEAD_ICON, LEAD_WORDS, duration } from "./vocab.js";
+import { ACTIVE, STATE_LABEL, LEAD_ICON, LEAD_WORDS, leadDoing, leadState, duration } from "./vocab.js";
 import { icon, avatar, KINDS } from "./icons.js";
 
 const LINGER_MS = 60_000; // finished stations stay this long on their pad
@@ -404,7 +404,7 @@ function renderRail(snap) {
   card.replaceChildren(
     isClaude ? avatar("claude", 40) : avatar("other", 40),
     h("b", { text: `${isClaude ? "Claude" : lead.name} · lead` }),
-    h("span", { text: `${LEAD_WORDS[lead.state] || lead.state}${lead.run ? ` ${lead.run}` : lead.ticket ? ` ${lead.ticket}` : ""}${lead.inferred ? " (inferred)" : ""}` }),
+    h("span", { text: leadDoing(lead) }),
   );
   card.onclick = () => select({ type: "lead" }, true);
   tickRail();
@@ -587,7 +587,8 @@ function renderDetail(refresh = false) {
       h("div", { style: { display: "flex", alignItems: "center", gap: "14px" } }, avatar(isClaude ? "claude" : "other", 48), h("div", {}, h("div", { class: "detail-title", text: isClaude ? "Claude" : lead.name }), h("div", { class: "detail-sub", text: "Plans, dispatches and reviews" }))),
     );
     const dl = h("dl", { class: "facts" });
-    fact(dl, "Doing", `${LEAD_WORDS[lead.state] || lead.state}${lead.inferred ? " (inferred)" : ""}`);
+    fact(dl, "Doing", lead.activity || leadState(lead));
+    if (lead.activity) fact(dl, "State", leadState(lead));
     fact(dl, "Run", lead.run);
     fact(dl, "Ticket", lead.ticket);
     fact(dl, "Since", lead.since && `${clock(lead.since)} · ${ago(now() - Date.parse(lead.since))}`);
@@ -708,8 +709,9 @@ function hover(what) {
   } else if (what.type === "lead") {
     const lead = what.lead;
     lines.push([`${lead.name === "claude" ? "Claude" : lead.name}, the lead`, "strong"]);
-    lines.push([`${LEAD_WORDS[lead.state] || lead.state}${lead.run ? ` ${lead.run}` : ""}${lead.ticket && !lead.run ? ` ${lead.ticket}` : ""}`]);
-    if (lead.inferred) lines.push(["Inferred from the runs", "faint"]);
+    lines.push([leadDoing(lead, { inferredTag: false })]);
+    if (lead.activity) lines.push([leadState(lead), "faint"]);
+    else if (lead.inferred) lines.push(["Inferred from the runs", "faint"]);
   } else if (what.type === "agent") {
     const a = what.agent;
     lines.push([`${a.name} · ${(KINDS[a.kind] || KINDS.other).label}`, "strong"]);
@@ -747,7 +749,7 @@ function renderText(snap) {
   const lead = snap.lead || { state: "idle" };
   const runs = snap.runs.filter(inFeature).filter(matches);
   $("textview").replaceChildren(
-    h("p", { text: `Lead ${lead.name}: ${LEAD_WORDS[lead.state] || lead.state}${lead.run ? ` ${lead.run}` : ""}${lead.inferred ? " (inferred)" : ""} · ${snap.capacity.active} running · ${snap.capacity.slots_free} free slots` }),
+    h("p", { text: `Lead ${lead.name}: ${leadDoing(lead)} · ${snap.capacity.active} running · ${snap.capacity.slots_free} free slots` }),
     h("h2", { text: "Agents" }),
     table(
       ["Agent", "Kind", "Busy", "Cooldown", "Tokens today"],

@@ -396,6 +396,8 @@ def text_page(snap: dict) -> str:
         lead_text += f" {lead['run']}"
     if lead.get("inferred"):
         lead_text += " (inferred)"
+    if lead.get("activity"):
+        lead_text += f", {lead['activity']}"
     return (
         "<!DOCTYPE html><html lang=en><head><meta charset=utf-8>"
         '<meta http-equiv="refresh" content="2">'

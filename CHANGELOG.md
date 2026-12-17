@@ -12,4 +12,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Package scaffold with `chargehand --version`, ruff and pytest tooling, and CI.
 - Findings from the Phase 0 spike of `agy` as a headless worker (docs/SPIKE.md).
 - `chargehand ui`: a live 2.5D office view of the lead and its agents, served on 127.0.0.1 with no build step, plus `scripts/ui_demo.py` to see it without any agent.
+- The live view shows what the lead's Claude Code session is doing, such as "Running make
+  check" or the task in progress, from the plugin's hooks (docs/UI-PLAN.md §2.4).
 - `chargehand notes`: notes left for the lead from the live view, which the plugin's notes hook hands to Claude.

@@ -38,6 +38,20 @@ export const LEAD_WORDS = {
   idle: "Idle",
 };
 
+// What the lead's state says, such as "Reviewing calc-01-a1", from Chargehand's commands.
+export function leadState(lead, { inferredTag = true } = {}) {
+  let words = LEAD_WORDS[lead.state] || lead.state;
+  if (lead.run) words += ` ${lead.run}`;
+  else if (lead.ticket) words += ` ${lead.ticket}`;
+  return inferredTag && lead.inferred ? `${words} (inferred)` : words;
+}
+
+// What the lead is doing right now: the phrase its Claude Code session last reported,
+// such as "Running make check", while it is fresh, else its state (UI-PLAN §2.4).
+export function leadDoing(lead, options) {
+  return lead.activity || leadState(lead, options);
+}
+
 
 // How the lead looks while in each state.
 export const LEAD_MOOD = {

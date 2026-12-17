@@ -1,8 +1,10 @@
 """The lead's activity log, `lead.ndjson` in the state root (docs/UI-PLAN.md §2.3, ADR 0005).
 
 `cli` appends one line per lead command, with the command, the run, the ticket and the
-`show` view, never the text of a note or feedback. The live views read the newest lines to
-tell what the lead is doing. Nothing here takes the state-root lock: each line is one
+`show` view, never the text of a note or feedback. The plugin's hooks add `activity`
+lines through `chargehand activity`: a short phrase for what the lead's Claude Code
+session is doing, such as "Running make check" (§2.4). The live views read the newest
+lines to tell what the lead is doing. Nothing here takes the state-root lock: each line is one
 append, and the log is only a hint.
 """
 
@@ -11,7 +13,7 @@ import os
 import re
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from chargehand.paths import RUN_ID, Repo
 
@@ -32,6 +34,7 @@ COMMANDS = frozenset(
         "cancel",
         "mark-done",
         "notes",
+        "activity",
     }
 )
 _NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
@@ -46,6 +49,42 @@ REVIEW_FOR = 180
 PLAN_FOR = 60
 WAIT_STALE = 20 * 60  # a wait older than this without its end is taken as gone
 REVIEW_VIEWS = frozenset({"diff", "review", "gates", "result"})
+ACTIVITY_FOR = 120  # how long an activity phrase stays fresh, in seconds
+MAX_TEXT = 60  # characters of an activity phrase
+
+# Words that may hide a secret: a key's usual prefixes, a long run of letters and digits
+# as keys are written, a long hex string, or a name like TOKEN=... with its value.
+_SECRET = re.compile(
+    r"(?i)\b(sk|pk|rk|ghp|gho|ghs|ghu|github_pat|glpat|xox[abpr]|AKIA|AIza|ya29)[-_.A-Za-z0-9]{6,}"
+    r"|\b(?=[A-Za-z0-9+/=-]*\d)(?=[A-Za-z0-9+/=-]*[A-Za-z])[A-Za-z0-9+/=-]{24,}"
+    r"|\b[0-9a-fA-F]{32,}\b"
+    r"|\b[A-Za-z0-9_-]*(token|secret|passw(or)?d|api[-_]?key)[A-Za-z0-9_-]*\s*[=:]\S*"
+)
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+# Programs whose first argument says what they do: `make check`, `git status`.
+_TWO_WORDS = frozenset(
+    {"make", "git", "uv", "npm", "pnpm", "yarn", "npx", "cargo", "go", "flutter", "dart",
+     "chargehand", "pip", "docker", "kubectl", "gh", "bundle", "rake", "gradle", "mvn"}
+)  # fmt: skip
+_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,30}")
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_TOOL_VERBS = {
+    "Read": "Reading",
+    "Edit": "Editing",
+    "MultiEdit": "Editing",
+    "Write": "Writing",
+    "NotebookEdit": "Editing",
+    "NotebookRead": "Reading",
+}
+_TOOL_PHRASES = {
+    "Grep": "Searching the code",
+    "Glob": "Looking for files",
+    "WebSearch": "Searching the web",
+    "WebFetch": "Reading a web page",
+    "Task": "Handing work to a subagent",
+    "Agent": "Handing work to a subagent",
+    "TodoWrite": None,  # PostToolUse reads its task in progress
+}
 
 
 def name() -> str:
@@ -63,6 +102,7 @@ def log(
     run: str | None = None,
     ticket: str | None = None,
     view: str | None = None,
+    text: str | None = None,
     ok: bool = True,
     when: datetime | None = None,
 ) -> None:
@@ -83,6 +123,8 @@ def log(
         entry["ticket"] = ticket
     if view:
         entry["view"] = view
+    if text:
+        entry["text"] = clean(text)
     if not ok:
         entry["ok"] = False
     path = repo.state_root / LOG
@@ -101,6 +143,74 @@ def log(
         pass
     finally:
         os.close(fd)
+
+
+def clean(text: str) -> str:
+    """`text` as one short line, with anything that looks like a key or token masked."""
+    text = " ".join(_CONTROL.sub(" ", text).split())
+    text = _SECRET.sub("•••", text)
+    return text if len(text) <= MAX_TEXT else text[: MAX_TEXT - 1].rstrip() + "…"
+
+
+def phrase(event: object) -> str | None:
+    """A short phrase for a Claude Code hook event, or None for one that says nothing new.
+
+    It never takes a prompt, a file's content, a tool's output or a whole command: only a
+    task's own title, a tool's name, a file's base name and a command's first word or two.
+    """
+    if not isinstance(event, dict):
+        return None
+    hook = event.get("hook_event_name")
+    tool = event.get("tool_name")
+    given = event.get("tool_input")
+    given = given if isinstance(given, dict) else {}
+    if hook == "UserPromptSubmit":
+        return "Thinking…"
+    if hook == "Stop":
+        return "Waiting for you"
+    if not isinstance(tool, str):
+        return None
+    if hook == "PostToolUse":
+        if tool != "TodoWrite":
+            return None
+        todos = given.get("todos")
+        for todo in todos if isinstance(todos, list) else ():
+            if isinstance(todo, dict) and todo.get("status") == "in_progress":
+                active = todo.get("activeForm") or todo.get("content")
+                if isinstance(active, str) and active.strip():
+                    return active.strip()
+        return None
+    if hook != "PreToolUse":
+        return None
+    if tool in _TOOL_VERBS:
+        target = given.get("file_path") or given.get("notebook_path")
+        base = PurePosixPath(target).name if isinstance(target, str) else ""
+        return f"{_TOOL_VERBS[tool]} {base}" if base else _TOOL_VERBS[tool]
+    if tool in _TOOL_PHRASES:
+        return _TOOL_PHRASES[tool]
+    if tool == "Bash":
+        command = given.get("command")
+        return _command_phrase(command) if isinstance(command, str) else "Running a command"
+    if tool.startswith("mcp__"):
+        return f"Using {tool.rsplit('__', 1)[-1].replace('_', ' ')}"
+    return f"Using {tool}"
+
+
+def _command_phrase(command: str) -> str:
+    """ "Running" and a command's program, with its first argument for make, git and the like."""
+    found = command.replace(";", " ").replace("&", " ").replace("|", " ").split()
+    found = [word for word in found if not _ASSIGNMENT.match(word)]
+    while found and found[0] in ("cd", "sudo", "env", "time", "nohup", "timeout"):
+        found = found[2:] if found[0] in ("cd", "timeout") else found[1:]
+    if not found:
+        return "Running a command"
+    program = PurePosixPath(found[0].strip("'\"")).name
+    if not _WORD.fullmatch(program):
+        return "Running a command"
+    words = [program]
+    if program in _TWO_WORDS and len(found) > 1 and _WORD.fullmatch(found[1]):
+        words.append(found[1])
+    return "Running " + " ".join(words)
 
 
 def read_tail(state_root: Path, max_bytes: int = TAIL_BYTES) -> list[dict]:
@@ -142,7 +252,8 @@ def derive(
     """What the lead is doing (docs/UI-PLAN.md §2.3).
 
     `run_states` maps run ids to their states, and `ready` counts the ready tickets.
-    Returns name, state, run, ticket, since and whether the state is inferred.
+    Returns name, state, run, ticket, since and whether the state is inferred, and the
+    newest activity phrase with its time while it's fresh (§2.4).
     """
     result: dict[str, object] = {
         "name": name_from(entries),
@@ -162,6 +273,11 @@ def derive(
             result["since"] = entry["at"]
         return result
 
+    activity = next((e for e in reversed(entries) if e["cmd"] == "activity"), None)
+    if activity is not None and activity.get("text") and _age(activity, now) < ACTIVITY_FOR:
+        result["activity"] = str(activity["text"])
+        result["activity_at"] = activity["at"]
+    entries = [e for e in entries if e["cmd"] != "activity"]
     open_wait = _open_wait(entries, now)
     last = entries[-1] if entries else None
     if last is not None:
