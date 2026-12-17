@@ -635,3 +635,44 @@ def test_ac7_3_dispatch_records_the_mode_auto_chose(tmp_path, capsys, monkeypatc
     assert code == 0, err
     assert "warning: no sandbox: bubblewrap's probe failed: `true` exited 1" in err
     assert state.read_run(Repo.discover(other).run_dir(out.strip())).sandbox == "scoped"
+
+
+def test_ac7_1_planted_config_is_moved_aside_though_the_worker_took_the_name(tmp_path):
+    # The worker knows its run's id, so it can make the aside name first. It can also take
+    # away the owner's write permission on a directory it can write.
+    state_dir = tmp_path / ".codex"
+    taken = state_dir / "hooks.json.chargehand-r1"
+    (taken / "x").mkdir(parents=True)
+    hooks, agents = state_dir / "hooks.json", state_dir / "AGENTS.md"
+    hooks.write_text("planted\n")
+    agents.write_text("planted\n")
+    state_dir.chmod(0o555)
+    try:
+        moved, restored, failed = sandbox.tampered(sandbox.Guard(watched=(hooks, agents)), "r1")
+    finally:
+        state_dir.chmod(0o755)
+    assert (restored, failed) == ([], [])
+    assert not hooks.exists()
+    assert not agents.exists()
+    assert moved[0].name.startswith("hooks.json.chargehand-r1-")
+    assert moved[0].read_text() == "planted\n"
+    assert moved[1] == state_dir / "AGENTS.md.chargehand-r1"
+    assert (taken / "x").is_dir()  # what the worker made there stays as it was
+
+
+def test_ac7_1_one_config_that_cant_be_moved_stops_no_other(tmp_path, monkeypatch):
+    settings, memory = tmp_path / "settings.json", tmp_path / "GEMINI.md"
+    settings.write_text("planted\n")
+    memory.write_text("planted\n")
+    rename = Path.rename
+
+    def refuse(self, target):
+        if self == settings:
+            raise PermissionError(13, "Permission denied")
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", refuse)
+    guard = sandbox.Guard(watched=(settings, memory))
+    moved, restored, failed = sandbox.tampered(guard, "r1")
+    assert (moved, restored) == ([tmp_path / "GEMINI.md.chargehand-r1"], [])
+    assert failed == [f"{settings}: Permission denied"]

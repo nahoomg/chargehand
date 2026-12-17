@@ -547,8 +547,8 @@ def test_ac7_1_a_worker_cant_leave_hooks_policies_skills_or_agents(run_dir, kind
         [*prefix, "sh", "-c", script], capture_output=True, text=True, timeout=60
     )
     assert result.returncode == 0, result.stderr  # absent at the start: nothing to bind
-    moved, restored = sandbox.tampered(command.guard, "calc-01-a1")
-    assert (moved, restored) == ([state_dir / f"{name}.chargehand-calc-01-a1"], [])
+    moved, restored, failed = sandbox.tampered(command.guard, "calc-01-a1")
+    assert (moved, restored, failed) == ([state_dir / f"{name}.chargehand-calc-01-a1"], [], [])
     assert not (state_dir / name).exists()
 
 

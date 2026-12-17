@@ -15,7 +15,9 @@ through proc; it starts no process itself.
 import collections
 import contextlib
 import os
+import secrets
 import shlex
+import stat
 import sys
 import tempfile
 import urllib.parse
@@ -210,32 +212,58 @@ def _in_sight(real: Path, writable: Sequence[Path]) -> Path | None:
     return None
 
 
-def tampered(guard: Guard, run_id: str) -> tuple[list[Path], list[Path]]:
+def tampered(guard: Guard, run_id: str) -> tuple[list[Path], list[Path], list[str]]:
     """What the worker left in place of `guard`, after it ends (SPEC §6.5): the paths
-    moved aside, and the pinned symlinks put back.
+    moved aside, the pinned symlinks put back, and what couldn't be done, and why.
 
-    A watched path that exists now is moved aside to `<name>.chargehand-<run_id>`, where
-    the host's CLI never loads it, and nothing is lost if someone else made it meanwhile.
-    So is whatever stands where a pinned symlink was, and the symlink is put back.
+    A watched path that exists now is moved aside to `<name>.chargehand-<run_id>`, or that
+    name with a random suffix if it's taken, where the host's CLI never loads it, and
+    nothing is lost if someone else made it meanwhile. So is whatever stands where a pinned
+    symlink was, and the symlink is put back. The worker can take away the owner's write
+    permission on a directory it can write, so that's given back first. One failure stops
+    nothing else.
     """
-    moved, restored = [], []
+    moved: list[Path] = []
+    restored: list[Path] = []
+    failed: list[str] = []
     for path in guard.watched:
         if os.path.lexists(path):
-            moved.append(_move_aside(path, run_id))
+            _move_aside(path, run_id, moved, failed)
     for link, text in guard.pinned:
         if link.is_symlink() and str(link.readlink()) == text:
             continue
-        if os.path.lexists(link):
-            moved.append(_move_aside(link, run_id))
-        link.symlink_to(text)
-        restored.append(link)
-    return moved, restored
+        if os.path.lexists(link) and not _move_aside(link, run_id, moved, failed):
+            continue
+        try:
+            _owner_writable(link.parent)
+            link.symlink_to(text)
+        except OSError as e:
+            failed.append(f"{link}: {e.strerror or e}")
+        else:
+            restored.append(link)
+    return moved, restored, failed
 
 
-def _move_aside(path: Path, run_id: str) -> Path:
+def _move_aside(path: Path, run_id: str, moved: list[Path], failed: list[str]) -> bool:
+    """Rename `path` to a name no CLI loads, which the worker can't have made first."""
     aside = path.with_name(f"{path.name}.chargehand-{run_id}")
-    path.rename(aside)
-    return aside
+    try:
+        _owner_writable(path.parent)
+        while os.path.lexists(aside):  # the worker knows its run's id
+            aside = path.with_name(f"{path.name}.chargehand-{run_id}-{secrets.token_hex(4)}")
+        path.rename(aside)
+    except OSError as e:
+        failed.append(f"{path}: {e.strerror or e}")
+        return False
+    moved.append(aside)
+    return True
+
+
+def _owner_writable(directory: Path) -> None:
+    """Give the owner back write and search permission on `directory`."""
+    mode = directory.stat().st_mode
+    if mode & stat.S_IRWXU != stat.S_IRWXU:
+        directory.chmod(mode | stat.S_IRWXU)
 
 
 def missing(cfg: Sandbox, state_dirs: Sequence[Path] | None = None) -> list[Path]:
