@@ -238,7 +238,7 @@ def plan_phrase(event: object, steps: list[str], status: list[str]) -> str | Non
     if isinstance(start, int) and 1 <= start <= len(status):
         status[:] = ["completed" if s == "in_progress" else s for s in status]
         status[start - 1] = "in_progress"
-    for step, state_ in zip(steps, status):
+    for step, state_ in zip(steps, status, strict=False):
         if state_ == "in_progress" and step.strip():
             return step.strip()
     return None
