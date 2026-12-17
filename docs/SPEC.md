@@ -95,6 +95,14 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC12.6** Only one `run` per feature at a time: a second refuses with exit 4. SIGTERM, SIGHUP or SIGINT make `run` exit 128 plus the signal's number at its next safe point, never inside a dispatch. Its runs keep going, since their supervisors are detached, and the next `run` picks them up.
 - **AC12.7** `run` never reviews, accepts, rejects or pushes, and starts no process other than the supervisors that `dispatch` starts. It calls no model: reviews stay with the lead (ADR 0004).
 
+**F13. MCP server** (§4.9; added 2026-12-17, ADR 0006)
+- **AC13.1** `mcp [--repo P]` serves the Model Context Protocol over stdio: JSON-RPC 2.0, one message per line. It answers `initialize` (versions 2025-11-25, 2025-06-18 and 2025-03-26: it echoes a supported requested version and otherwise offers 2025-11-25), `ping`, `server/discover` (2026-07-28), `tools/list` and `tools/call`. It ignores notifications other than `notifications/cancelled`. A request whose `_meta` names a protocol version other than 2026-07-28 gets error -32022 with the supported versions. A line that isn't JSON gets -32700, a message that isn't a request -32600, an unknown method -32601, and an unknown tool -32602. stdout carries only protocol messages, and diagnostics go to stderr. It exits 0 when stdin closes.
+- **AC13.2** `tools/list` lists exactly `tickets`, `frontier`, `status`, `show`, `dispatch`, `wait`, `run`, `review`, `accept`, `reject`, `cancel`, `doctor` and `usage`. Each has a closed JSON Schema for its arguments (`additionalProperties: false`). No tool pushes, writes `chargehand.toml`, removes runs, runs a command or agent the caller names, or sends a live prompt: there's no `init`, `clean`, `mark-done` or `doctor --live`.
+- **AC13.3** `tools/call` runs the matching CLI command with `--json` as a child process (`python -m chargehand`) in the served repository, through `proc`: in its own process group, with a time limit, and with the group killed when it ends. Text arguments (`note`, `notes`, `feedback`) reach the command through a private temporary file, deleted afterwards. On exit 0, the result's `structuredContent` is the command's JSON, with its warnings under `warnings`. A JSON list comes as `{"result": [...]}`, and `show`'s text as `{"text": ...}`. Its one text block holds the same JSON. On any other exit the result has `isError: true`, and `structuredContent` adds `exit_code` (§4.8), `meaning` and `error` to whatever JSON the command printed. Arguments that don't fit the schema give `isError` with exit code 2 and start no process.
+- **AC13.4** `wait` and `run` block until their command returns, as on the CLI. `timeout_seconds` defaults to 9 minutes for `wait` and 30 minutes for `run`, and is capped at one hour, like `run`'s `max_cooldown_seconds`. While one call blocks, the server keeps answering other requests.
+- **AC13.5** `notifications/cancelled` for an in-flight call stops it, and no response is sent for that call. Its child's group gets SIGTERM within a second, then SIGKILL after 5 seconds. `run` stops at its next safe point (AC12.6), and its runs keep going. `dispatch`, `review`, `reject` and `cancel`, which are short and could be stopped half done, finish instead. When stdin closes, or the server gets SIGTERM, SIGHUP or SIGINT, it cancels every in-flight call the same way before it exits. No process is left behind.
+- **AC13.6** One server serves one repository: `--repo`, or the git top level of its working directory. It exits 1 at start when that isn't a git repository. No tool takes a repository, and no string argument may start with `-`.
+
 ### 3.3 Non-goals
 - Several accounts of one provider, account switching, or pooling quota (ADR 0001, ADR 0004).
 - Reading, copying or forwarding any provider's credentials, or calling its endpoints directly. A worker in API-key mode gets only the one variable named by `api_key_env`.
@@ -131,6 +139,13 @@ Cut in this order: `usage` (F6.2), `verify_merged` (AC5.5, default it to false),
 | `clean [--run R \| --finished] [--purge]` | Removes run clones (AC8.3). Without `--run` it takes every run in a final state. |
 | `usage [--since YYYY-MM-DD]` | Token totals per day, plus cost if `[pricing]` is set. |
 | `doctor [--live]` | Checks the setup: git 2.38 or later; Python 3.12 or later; `agy` found, with its version (1.5.17 or later, from docs/SPIKE.md); `chargehand.toml` valid and verify commands set (warn if empty); sandbox mode and probe; gitleaks 8.16 or later if `required`; tickets parse; the integration branch isn't checked out; `.agents/skills/tdd/SKILL.md` present (warn). In scoped mode it warns that setup and verify run unsandboxed. In bwrap mode it lists configured paths that don't exist, warns when Landlock scopes are missing, and notes the keyring exposure (ADR 0003). `agy --version` runs with the worker's environment. `--live` adds a real "reply ok" prompt, in the worker's sandbox with its bus, and checks the envelope. |
+| `mcp` | Serves the repository to an MCP client over stdio until stdin closes (§4.9). |
+
+With `--json`, the commands that print a line of text print JSON instead (§4.9 relies on it):
+- `dispatch`: `{"run": "calc-01-a1"}`;
+- `review`: `{"run": ..., "verdict": ..., "reviewer": ...}`;
+- `accept`: `{"run": ..., "integration_branch": ..., "integrated_sha": ..., "log": [...]}`, or on a conflict `{"run": ..., "conflicts": [paths]}` before exit 5;
+- `reject` and `cancel`: `{"run": ..., "state": ...}`.
 
 Durations are written `90s`, `15m` or `1h`. Ticket arguments accept `feature/NN`, or `NN` together with `--feature`.
 
@@ -392,6 +407,28 @@ The brief names the result's fields itself. With `--json-schema`, agy enforces t
 | 5 | Merge conflict on `accept` |
 | 128+N | Stopped by signal N (`accept`, §6.7) |
 
+### 4.9 MCP server (`mcp`)
+
+`chargehand mcp` lets any MCP client lead: Claude Code, Codex, Gemini CLI, Cursor, Claude Desktop (ADR 0006). The client starts it as a stdio server, one per repository. It speaks MCP 2026-07-28 (`server/discover`, a protocol version in each request's `_meta`) and the earlier versions that open with `initialize` (AC13.1). Its tools are the CLI commands below, each run as a child `chargehand --repo <repo> --json <command>`, so their logic, refusals and exit codes are the CLI's (AC13.3).
+
+| Tool | Arguments | Runs |
+|---|---|---|
+| `tickets` | `feature?` | `tickets [--feature F]` |
+| `frontier` | `feature?` | `frontier [--feature F]` |
+| `status` | | `status` |
+| `show` | `run`, `view?` (default `result`), `max_lines?` | `show RUN --VIEW --max-lines N` |
+| `dispatch` | `ticket`, `feature?`, `note?` | `dispatch T [--feature F] [--note-file tmp]` |
+| `wait` | `runs?`, `all?`, `timeout_seconds?` (9m, at most 1h) | `wait [--all] --timeout Ns [RUN...]` |
+| `run` | `feature`, `retry?`, `notes_dir?`, `max_cooldown_seconds?`, `timeout_seconds?` (30m, at most 1h) | `run --feature F ...` |
+| `review` | `run`, `verdict`, `notes`, `reviewer?` | `review RUN --verdict V --notes-file tmp` |
+| `accept` | `run` | `accept RUN` |
+| `reject` | `run`, `feedback` | `reject RUN --feedback-file tmp` |
+| `cancel` | `run` | `cancel RUN` |
+| `doctor` | | `doctor` (never `--live`) |
+| `usage` | `since?` | `usage [--since D]` |
+
+A call's child gets 15 minutes, `accept` an hour (a merged verify), and `wait` and `run` their timeout plus a minute; `proc` kills a child that runs over. The result's `meaning` is `error` (1), `usage` (2), `timeout` (3), `refused` (4), `conflict` (5) or `stopped` (128+N). Calls run on their own threads, so `ping` and quick tools are answered while `wait` or `run` blocks, and `notifications/cancelled` stops a call (AC13.5). Clients have their own tool timeouts: give the server one longer than the longest `wait` or `run` you'll ask for (README).
+
 ## 5. Architecture
 
 ```text
@@ -420,6 +457,7 @@ src/chargehand/
   cooldown.py   quota backoff
   usage.py      token totals
   doctor.py     setup checks
+  mcp.py        the MCP server: protocol, tool schemas, each call run as a CLI child
 ```
 
 The supervisor is the same package, started as `python -m chargehand _supervise <run-id> --repo <path>` with `start_new_session=True`, in the run directory, with stdin from `/dev/null` and its output going to `supervisor.log`.
