@@ -487,26 +487,27 @@ def read_result_file(path: Path) -> dict | None:
 
 
 def json_object(text: str | None) -> dict | None:
-    """The last JSON object in `text`, the end of a worker's answer, or None.
+    """The last top-level JSON object in `text`, bare or in a ```json fence, or None: the
+    end of a worker's answer.
 
-    It tries the last fenced block first, as the brief asks gemini for, then the whole
-    text, as codex's answer is, then each top-level brace span, last first. A worker writes
-    the text, so each part is parsed once and the time stays linear in it.
+    The whole text comes first, as codex's answer is, so a fence inside one of its strings
+    is never taken for the answer. Then the fenced blocks and the brace spans, the one that
+    ends last first, and of those ending together the outermost, so an object earlier in
+    the text never wins over a later one. A worker writes the text, so the brace spans
+    tried are the last BRACE_SPANS, and the time stays linear in it.
     """
     if not text:
         return None
     text = text[-RESULT_FILE_MAX:]
+    spans = _brace_spans(text)[:BRACE_SPANS]
     fences = [match.start() for match in re.finditer("```", text)]
-    candidates = []
     for start, end in zip(fences[0::2], fences[1::2], strict=False):
-        body = text[start + 3 : end]
-        candidates.append(body[body.find("\n") + 1 :])  # without the info string, ```json
-    candidates.reverse()
-    candidates.append(text)
-    candidates += [text[start:end] for start, end in _brace_spans(text)[:BRACE_SPANS]]
-    for candidate in candidates:
+        newline = text.find("\n", start + 3, end)  # past the info string, as in ```json
+        spans.append((start + 3 if newline == -1 else newline + 1, end))
+    spans.sort(key=lambda span: (-span[1], span[0]))
+    for start, end in [(0, len(text)), *spans]:
         try:
-            value = classify.loads(candidate)
+            value = classify.loads(text[start:end])
         except ValueError:
             continue
         if isinstance(value, dict):

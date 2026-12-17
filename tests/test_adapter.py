@@ -605,6 +605,21 @@ def test_ac10_7_a_command_agent_in_bwrap(run_dir):
     assert not (run_dir / "stray").exists()  # nothing else of the run directory is
 
 
+def test_ac10_4_the_answer_is_the_last_top_level_json_object(run_dir):
+    # A fence inside codex's answer is part of a string, not the answer.
+    answer = {"status": "done", "summary": "Handles ```{}``` now.", "files_changed": []}
+    assert adapter.json_object(json.dumps(answer)) == answer
+    # gemini may show a fenced example, then end with the answer bare.
+    shown = 'An example:\n```json\n{"example": true}\n```\nDone.\n' + json.dumps(answer)
+    assert adapter.json_object(shown) == answer
+    cfg = kind_settings("codex")
+    reader = adapter.reader(adapter.default_agent(cfg))
+    item = {"type": "agent_message", "text": json.dumps(answer)}
+    reader.feed(json.dumps({"type": "item.completed", "item": item}))
+    reader.feed(json.dumps({"type": "turn.completed", "usage": {}}))
+    assert reader.result(run_dir)["structured_output"] == answer
+
+
 def test_json_object_takes_linear_time_on_a_workers_text():
     # A worker writes this text, and it's read after the worker exits, past the watchdog.
     start = time.monotonic()
