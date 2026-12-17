@@ -390,6 +390,20 @@ def test_ac9_1_guard_blocks_agents_behind_wrappers(kinds_repo, command, shown):
     assert (code, err) == (2, f"Blocked by the Chargehand guard: {message}\n")
 
 
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        ("env - agy -p hi", "agy"),  # a lone - is env's -i
+        ("env - PATH=/usr/bin codex exec hi", "codex"),
+        ("env - -u FOO codex exec hi", "codex"),
+    ],
+)
+def test_ac9_1_guard_blocks_agents_behind_env_dash(kinds_repo, command, shown):
+    message = f"start workers with `chargehand dispatch`, not by running {shown} directly."
+    code, err = guard({**bash(command), "cwd": str(kinds_repo)})
+    assert (code, err) == (2, f"Blocked by the Chargehand guard: {message}\n")
+
+
 @pytest.fixture
 def launcher_repo(tmp_path):
     """A repository whose agents start through launchers: npx, python3 -m and uv run."""

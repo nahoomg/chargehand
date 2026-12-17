@@ -297,10 +297,10 @@ def check_simple(
 
 def command_start(head: str, rest: list[str]) -> tuple[int, str | None]:
     """Where the command that the wrapper `head` runs starts in `rest`, the words after it,
-    and the string `env -S` splits into a command, if any."""
+    and the string `env -S` splits into a command, if any. A lone `-` is env's `-i`."""
     takes_value, fixed = WRAPPER_SYNTAX[head]
     i, split = 0, None
-    while i < len(rest) and rest[i].startswith("-") and rest[i] != "-":
+    while i < len(rest) and rest[i].startswith("-") and (rest[i] != "-" or head == "env"):
         word = rest[i]
         i += 1
         if word == "--":
