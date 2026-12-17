@@ -391,3 +391,31 @@ Append one entry per session, newest at the bottom. Keep each entry short and fa
   1. The human merges this PR and PR #6.
   2. The vetkit trial runs `bundles` to the end on the paid agy account.
   3. Then write Phase 5's PROGRESS entry and decision, and start Phase 6 with `/ship-phase 6`.
+
+### 2026-12-17 — Lead waits in the background (token use)
+- **Done:** the `/chargehand` skill now runs `chargehand wait --any --timeout 3h` as a background Bash task and ends the lead's turn, so Claude Code wakes the lead once per finished run.
+- **Why:** the old loop woke the lead every 9 minutes per wait. Each wake re-reads the lead's whole context, and a gap over 5 minutes misses the prompt cache, so a 25-minute worker run cost about three full context reads for nothing. Waiting on a background task's completion notice costs nothing while idle.
+- **Reviewer:** it now runs on Sonnet, writes its full report and the worker's feedback to `/tmp/chargehand-notes/`, and hands the lead only the verdict, the file paths and a one-line summary. The lead used to receive the whole report and then write it out again itself, paying for it twice.
+- **Kept:** the 9-minute foreground wait, only where background commands aren't available (`claude -p`).
+- **Exact next step:** measure lead tokens per ticket on the next real feature and compare with the vetkit trial.
+
+### 2026-12-17 — Autopilot for the lead (`chargehand run`), ahead of Phase 8
+- **Done:** `chargehand run --feature F` (SPEC F12, AC12.1–AC12.7, §4.6.1, §6.9), on top of PR #11's branch `lead-waits-in-background`.
+  - It dispatches the ready tickets up to the free slots and waits. It dispatches again after `gate_failed`, `worker_error`, `setup_failed`, `stall`, `timeout` and `quota` while attempts remain, adding a "smaller steps" note after `stall` and `timeout`. It re-dispatches `conflict` and `changes_requested` tickets, waits out a cooldown up to `--max-cooldown` (30m), and puts `--notes-dir`'s `<feature>-<NN>.md` into each note.
+  - It returns only at a decision point, with one line of JSON: runs in `review`, a newly `blocked` run with the worker's question, a new `auth` or `permission_denied`, a long cooldown, `done`, `stuck`, or `timeout` (exit 3, default 3h).
+  - Held tickets (`blocked`, `auth`, `permission_denied`, `supervisor_lost`, `canceled`) are reported once (`autopilot-<feature>.json`), then wait for `--retry <ticket>`.
+  - One `run` per feature (a flock, exit 4). SIGTERM, SIGHUP and SIGINT stop it between dispatches; its runs keep going.
+  - The `/chargehand` skill now starts `run` as one background task and handles only what it returns. Reviews stay with the `chargehand-reviewer` subagent, then `review`, `accept` or `reject`.
+  - `tests/fake_agy.py` takes `FAKE_AGY_SCRIPT`, a scenario per ticket attempt, so one test can mix outcomes.
+- **Verification:** `make check`: 740 passed. `tests/test_autopilot.py` drives the toy feature to `done` with fakes, waking the "lead" only for reviews: calc/03's conflict went back out as `calc-03-a2` without it.
+- **Lead wakes per ticket (estimate):**
+  - **Before** (PR #11): one wake per finished run, so 1 + failed attempts per ticket. vetkit's `bundles/01` took 4 wakes (quota, scope gate, two reviews). Each wake also ran `frontier`, `dispatch` and sometimes `status`.
+  - **After:** one wake per review, plus one per question or human stop. Gate, worker, setup, stall and timeout failures, conflicts' re-dispatch and short cooldowns wake nobody, and reviews that land together share a wake. `bundles/01` would take 3 (the long cooldown, two reviews). With about one failed run in three, that's roughly 1.5–2 wakes per ticket before and 1–1.3 after, each with 2–4 fewer tool calls.
+- **Decisions and why:**
+  - It numbers its ACs F12, the number PLAN gives Phase 8, so they don't clash with Phases 6 and 7.
+  - It never reviews: running `claude` itself would use the user's subscription from a product (ADR 0004). An unattended mode could run the reviewer with an API key (`ANTHROPIC_API_KEY` passed only to a `claude -p` review child, like Phase 6's `claude` worker). I'd propose it for Phase 8's no-lead autopilot; it isn't built.
+  - `--retry <ticket>` instead of a blanket retry, so answering one blocked ticket doesn't release another the user hasn't answered.
+  - A blocked run makes `run` return after it fills the free slots, so workers stay busy while the lead decides.
+- **Deviations:** Phase 8's other parts are untouched: the no-lead reviewer step, `--max-runs`, `--dry-run`, `status --watch`, and the lead procedure for other agents.
+- **Open issues:** not yet run from a real Claude Code session; the background-task wake is the same mechanism as PR #11's.
+- **Exact next step:** merge PR #11, then this PR, then measure lead tokens per ticket on the next real feature.
