@@ -524,6 +524,34 @@ def test_ac7_1_symlinked_config_stays_read_only_and_the_sandbox_starts(run_dir, 
     assert (Path.home() / "dotfiles" / "AGENTS.md").read_text() == "Be brief.\n"
 
 
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+@pytest.mark.parametrize(
+    ("kind", "name"),
+    [
+        ("codex", "hooks.json"),  # commands codex runs on the host, loaded by default
+        ("gemini", "policies"),  # a user policy can let a shell command run unasked
+        ("gemini", "skills"),
+        ("gemini", "agents"),
+    ],
+)
+def test_ac7_1_a_worker_cant_leave_hooks_policies_skills_or_agents(run_dir, kind, name):
+    state_dir = Path.home() / f".{kind}"
+    state_dir.mkdir()
+    (run_dir / "ws").mkdir()
+    cfg = kind_settings(kind)
+    command = adapter.build(cfg, "calc-01-a1", run_dir, "bwrap", agent=cfg.agents.get(kind))
+    prefix = list(command.argv[: command.argv.index("--") + 1])
+    script = f'mkdir -p "$HOME/.{kind}/x" && mv "$HOME/.{kind}/x" "$HOME/.{kind}/{name}"'
+    result = subprocess.run(
+        [*prefix, "sh", "-c", script], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr  # absent at the start: nothing to bind
+    moved, restored = sandbox.tampered(command.guard, "calc-01-a1")
+    assert (moved, restored) == ([state_dir / f"{name}.chargehand-calc-01-a1"], [])
+    assert not (state_dir / name).exists()
+
+
 def test_ac10_4_codex_gets_a_strict_schema(run_dir, unwrapped):
     cfg = kind_settings("codex")
     adapter.build(cfg, "calc-01-a1", run_dir, "bwrap")

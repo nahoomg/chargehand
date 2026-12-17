@@ -114,13 +114,18 @@ def build(
     return WorkerCommand(tuple(argv), env, agent.stdin_mode, input_text, binary_dirs, guard)
 
 
-# The files and directories in a kind's state directory that its CLI loads as config,
-# instructions or code: a worker that wrote them would run unsandboxed in the human's next
-# session (SPEC §6.5).
+# The files and directories in a kind's state directory that its CLI loads by default as
+# config, instructions or code: a worker that wrote them would run unsandboxed in the
+# human's next session (SPEC §6.5). codex's hooks.json holds commands it runs on the host;
+# gemini's policies can let a shell command run unasked, and its skills and agents are
+# instructions.
 CONFIG_FILES = {
-    "codex": ("config.toml", "AGENTS.md", "AGENTS.override.md", "prompts", "rules"),
-    "gemini": ("settings.json", "GEMINI.md", ".env", "extensions", "commands"),
-}
+    "codex": ("config.toml", "AGENTS.md", "AGENTS.override.md", "hooks.json", "prompts", "rules"),
+    "gemini": (
+        "settings.json", "GEMINI.md", ".env", "extensions", "commands", "policies", "skills",
+        "agents",
+    ),
+}  # fmt: skip
 
 
 def guarded_paths(agent: Agent) -> tuple[Path, ...]:
