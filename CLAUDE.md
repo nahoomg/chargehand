@@ -30,6 +30,7 @@ Docs, read by path (don't @-import them): spec `docs/SPEC.md`, phases `docs/PLAN
 - `runs` performs `dispatch` (SPEC §6.2) and `clean` (AC8.3) under the state-root lock, from the refusal checks to starting the supervisor. It also handles `cancel`, `wait`, `show` and lost supervisors (AC3.7).
 - `supervise` drives one run: adapter → classify → fetch back → gates → state. `gates`, `classify`, `integrate`, `review`, `cooldown` and `usage` never import `cli`.
 - `state` owns `run.json` reads, writes and transitions. Every state change goes through `state.transition`.
+- `view` and `ui` (the live view, ADR 0005) only read: no writes, no lock, no reaping lost runs, no processes. `ui` serves on 127.0.0.1 only and never imports `cli`. `lead` appends the lead's commands to `lead.ndjson`; `cli` calls it.
 
 ## Rules that differ from defaults
 - Runtime code uses the Python standard library only. Dev tools are `pytest` and `ruff`. Ask the human before adding any dependency.

@@ -12,6 +12,7 @@ import os
 import signal
 import sys
 import traceback
+from dataclasses import replace
 from pathlib import Path
 
 from chargehand import (
@@ -152,6 +153,10 @@ class Supervisor:
             cfg = config.load(self.repo.root)
             # dispatch chose the agent and the mode, and recorded them (AC10.2, AC7.3).
             agent = adapter.agent_named(cfg, current.agent or config.WORKER_AGENT)
+            # The model and effort dispatch chose, which may be the human's pick (§5.8).
+            agent = replace(agent, model=current.model or agent.model)
+            if current.effort is not None:
+                agent = replace(agent, effort=current.effort)
             mode = current.sandbox or sandbox.choose(cfg.sandbox).mode
         except ChargehandError as e:
             self.end("failed", reason="setup_failed", detail=str(e))

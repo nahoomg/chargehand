@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -234,16 +235,15 @@ def test_ac9_2_plugin_manifest_valid():
         listed = json.loads((source / ".claude-plugin" / "plugin.json").read_text())
         assert listed["name"] == entry["name"]
     # Every hook runs a file of the plugin through python3, so the file's mode doesn't
-    # matter, and blocks the call when it can't run at all (Claude Code 2.1.295 or later).
+    # matter. The guard blocks the call when it can't run at all (Claude Code 2.1.295 or
+    # later); the notes hook only adds context, so a failure there must block nothing.
     hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
     entries = [h for groups in hooks.values() for g in groups for h in g["hooks"]]
     assert entries
     for entry in entries:
-        assert (entry["type"], entry["command"], entry["onFailure"]) == (
-            "command",
-            "python3",
-            "block",
-        )
+        assert (entry["type"], entry["command"]) == ("command", "python3")
+        guard = entry["args"] == ["${CLAUDE_PLUGIN_ROOT}/hooks/guard.py"]
+        assert entry.get("onFailure") == ("block" if guard else None)
         (script,) = entry["args"]
         assert script.startswith("${CLAUDE_PLUGIN_ROOT}/")
         assert (PLUGIN / script.removeprefix("${CLAUDE_PLUGIN_ROOT}/")).is_file()
@@ -424,3 +424,91 @@ def test_ac9_1_guard_matches_launchers_by_their_words(launcher_repo, command, sh
     else:
         message = f"start workers with `chargehand dispatch`, not by running {shown} directly."
         assert (code, err) == (2, f"Blocked by the Chargehand guard: {message}\n")
+
+
+def test_ac13_11_notes_hook_hands_notes_to_claude(tmp_path):
+    hook = PLUGIN / "hooks" / "notes.py"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "chargehand"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'echo "$@" >> "$0.calls"\n'
+        'echo \'{"notes": [{"at": "2027-01-20T09:30:00Z", "text": "Do 02 next"}]}\'\n'
+    )
+    fake.chmod(0o755)
+
+    def run(event, path):
+        done = subprocess.run(
+            [sys.executable, str(hook)],
+            input=json.dumps({**event, "cwd": str(tmp_path)}).encode(),
+            capture_output=True,
+            timeout=30,
+            env={"PATH": path},
+            check=False,
+        )
+        assert done.returncode == 0
+        return json.loads(done.stdout) if done.stdout.strip() else None
+
+    path = f"{bin_dir}:{os.environ['PATH']}"
+    stop = run({"hook_event_name": "Stop"}, path)
+    assert stop["decision"] == "block" and "Do 02 next" in stop["reason"]
+    prompt = run({"hook_event_name": "UserPromptSubmit"}, path)
+    assert "Do 02 next" in prompt["hookSpecificOutput"]["additionalContext"]
+    # After a Bash call that didn't run chargehand, it doesn't even look.
+    calls = (bin_dir / "chargehand.calls").read_text().count("--take")
+    assert run({"hook_event_name": "PostToolUse", **bash("ls")}, path) is None
+    assert (bin_dir / "chargehand.calls").read_text().count("--take") == calls
+    used = run({"hook_event_name": "PostToolUse", **bash("chargehand wait")}, path)
+    assert used["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+    # Without chargehand on PATH, or with input it can't read, it stays out of the way.
+    assert run({"hook_event_name": "Stop"}, os.environ["PATH"].replace(str(bin_dir), "")) is None
+
+
+def test_ac13_12_activity_hook_is_fast_and_never_fails(tmp_path):
+    hook = PLUGIN / "hooks" / "activity.py"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "chargehand"
+    fake.write_text('#!/bin/sh\nsleep 2\ncat > "$0.in"\n')  # slow: the hook mustn't wait
+    fake.chmod(0o755)
+
+    def run(stdin: bytes, path: str) -> float:
+        started = time.monotonic()
+        done = subprocess.run(
+            [sys.executable, str(hook)],
+            input=stdin,
+            capture_output=True,
+            timeout=30,
+            env={"PATH": path},
+            check=False,
+        )
+        assert (done.returncode, done.stdout, done.stderr) == (0, b"", b"")
+        return time.monotonic() - started
+
+    event = json.dumps({"hook_event_name": "Stop", "cwd": str(tmp_path)}).encode()
+    assert run(event, f"{bin_dir}:/usr/bin:/bin") < 1.0
+    deadline = time.monotonic() + 10
+    while not (bin_dir / "chargehand.in").exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert (bin_dir / "chargehand.in").read_bytes() == event  # the event got through
+    assert run(event, "/nonexistent") < 1.0  # no chargehand: nothing to do
+    assert run(b"\xff not json", f"{bin_dir}:/usr/bin:/bin") < 1.0
+
+
+def test_ac13_12_hooks_report_activity_without_blocking():
+    hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
+    for event in ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop"):
+        found = [
+            (group.get("matcher"), hook)
+            for group in hooks[event]
+            for hook in group["hooks"]
+            if hook.get("args") == ["${CLAUDE_PLUGIN_ROOT}/hooks/activity.py"]
+        ]
+        assert len(found) == 1, event
+        matcher, hook = found[0]
+        assert "onFailure" not in hook and hook["timeout"] <= 5
+        assert matcher == {
+            "PreToolUse": "*",
+            "PostToolUse": "TodoWrite|TaskUpdate|mcp__ccd_turn__update_plan",
+        }.get(event)
