@@ -79,6 +79,7 @@ class Run:
     sandbox: str | None = None  # the mode dispatch chose (scoped or bwrap); never "auto"
     auth: str
     model: str
+    effort: str | None = None  # the effort it ran with; None in a run from before picks
     supervisor_pid: int | None = None
     worker_pgid: int | None = None
     created_at: str

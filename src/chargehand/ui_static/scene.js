@@ -599,9 +599,10 @@ export class Scene {
         g = el("g", { class: "station", "data-run": run.run, tabindex: 0, role: "button" }, this.objects);
         g.dataset.key = `run:${run.run}`;
         g.dataset.sig = "";
-        g.addEventListener("click", () => this.onSelect({ type: "run", run: g.dataset.run }));
+        // The desk's laptop is the worker's screen: it opens the run at its terminal.
+        g.addEventListener("click", () => this.onSelect({ type: "run", run: g.dataset.run, terminal: true }));
         g.addEventListener("keydown", (e) => {
-          if (e.key === "Enter" || e.key === " ") this.onSelect({ type: "run", run: g.dataset.run });
+          if (e.key === "Enter" || e.key === " ") this.onSelect({ type: "run", run: g.dataset.run, terminal: true });
         });
         g.addEventListener("pointerenter", () => this.onHover({ type: "run", run: g.dataset.run }));
         g.addEventListener("pointerleave", () => this.onHover(null));

@@ -17,12 +17,14 @@ from typing import NoReturn
 
 from chargehand import (
     __version__,
+    adapter,
     classify,
     config,
     cooldown,
     doctor,
     integrate,
     lead,
+    models,
     notes,
     paths,
     review,
@@ -172,6 +174,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="keep only run.json and feedback.md, and delete the run ref",
     )
+    sub = command("models", cmd_models, "list each agent's models, and the ones picked")
+    sub.add_argument("--agent", metavar="A", help="only this agent")
+    sub.add_argument(
+        "--refresh", action="store_true", help="ask the agent's CLI for its models again"
+    )
+    sub = command("pick", cmd_pick, "pick a model and effort for an agent's next runs")
+    sub.add_argument("agent")
+    sub.add_argument("--model", default="", metavar="M", help="a model it offers")
+    sub.add_argument("--effort", default="", metavar="E", help="a thinking level it takes")
+    sub.add_argument("--clear", action="store_true", help="go back to chargehand.toml's")
     command(
         "activity",
         cmd_activity,
@@ -539,6 +551,60 @@ def cmd_usage(args: argparse.Namespace) -> int:
             row.append("-" if spent is None else f"{spent:.4f}")
         rows.append(row)
     _print_table([*header, "COST"] if priced else header, rows)
+    return 0
+
+
+def cmd_models(args: argparse.Namespace) -> int:
+    """Each agent's models, configured and picked ones (UI-PLAN §5.8)."""
+    repo = _repo(args)
+    cfg = config.load(repo.root)
+    agents = [adapter.agent_named(cfg, args.agent)] if args.agent else list(cfg.agents.all)
+    warnings = []
+    if args.refresh:
+        for agent in agents:
+            if agent.kind in models.LISTS:
+                try:
+                    models.refresh(repo, cfg, agent)
+                except ChargehandError as e:
+                    warnings.append(str(e))
+    _warn(warnings)
+    offered = [o for o in models.offer(repo, cfg) if o["agent"] in {a.name for a in agents}]
+    if args.json:
+        _print_json({"agents": offered})
+        return 0
+    rows = []
+    for o in offered:
+        ids = [lv["id"] for f in o["families"] for lv in f["levels"]] or o["suggested"]
+        using = o["using"]
+        rows.append(
+            (
+                o["agent"],
+                o["kind"],
+                using["model"] or "(default)",
+                using["effort"] or "-",
+                "yes" if o["pick"] else "-",
+                ", ".join(ids) or ("-" if o["lists"] else "any"),
+            )
+        )
+    _print_table(("AGENT", "KIND", "MODEL", "EFFORT", "PICKED", "OFFERS"), rows)
+    return 0
+
+
+def cmd_pick(args: argparse.Namespace) -> int:
+    """Pick a model and effort for an agent's next runs, or clear the pick (UI-PLAN §5.8)."""
+    repo = _repo(args)
+    cfg = config.load(repo.root)
+    if args.clear and (args.model or args.effort):
+        raise UsageError("--clear takes no --model or --effort")
+    if not args.clear and not (args.model or args.effort):
+        raise UsageError("give --model, --effort or --clear")
+    picked = models.pick(repo, cfg, args.agent, args.model, args.effort)
+    if args.json:
+        _print_json({"agent": args.agent, **picked})
+    elif args.clear:
+        print(f"{args.agent}: back to chargehand.toml's model and effort")
+    else:
+        print(f"{args.agent}: {picked['model'] or '(its model)'} {picked['effort']}".rstrip())
     return 0
 
 

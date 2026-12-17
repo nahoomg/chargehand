@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from urllib.parse import parse_qs
 
-from chargehand import config, notes, view
+from chargehand import config, models, notes, terminal, view
 from chargehand.config import Config
 from chargehand.errors import ChargehandError
 from chargehand.paths import RUN_ID, Repo
@@ -39,6 +39,9 @@ STATIC = {
     "scene.js": "text/javascript; charset=utf-8",
     "figures.js": "text/javascript; charset=utf-8",
     "vocab.js": "text/javascript; charset=utf-8",
+    "dom.js": "text/javascript; charset=utf-8",
+    "picker.js": "text/javascript; charset=utf-8",
+    "terminal.js": "text/javascript; charset=utf-8",
     "svg.js": "text/javascript; charset=utf-8",
     "icons.js": "text/javascript; charset=utf-8",
     "style.css": "text/css; charset=utf-8",
@@ -49,6 +52,8 @@ CSP = (
     "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 )
 _BRIEF = re.compile(r"/api/brief/([a-z0-9-]+)")
+_TERMINAL = re.compile(r"/api/terminal/([a-z0-9-]+)")
+PICK_BYTES = 1024  # the largest model pick the page may post
 
 
 class Hub:
@@ -129,8 +134,9 @@ class App:
         self.hosts: frozenset[str] = frozenset()
         self.streams = threading.BoundedSemaphore(MAX_STREAMS)
         self.hub = Hub(self._snapshot, self._fingerprint)
+        self.listing = threading.Lock()  # one `agy models` at a time
 
-    def _config(self) -> Config:
+    def config(self) -> Config:
         """The config, reloaded when chargehand.toml changes; the last good one on errors."""
         with contextlib.suppress(ChargehandError):
             self.cfg = config.load(self.repo.root)
@@ -139,7 +145,7 @@ class App:
     def _snapshot(self) -> dict:
         return view.snapshot(
             self.repo,
-            self._config(),
+            self.config(),
             show_output=self.show_output,
             show_prompts=self.show_prompts,
         )
@@ -239,7 +245,8 @@ def _handler(app: App) -> type[BaseHTTPRequestHandler]:
             if name in STATIC:
                 body = resources.files("chargehand").joinpath("ui_static", name).read_bytes()
                 return self._send(HTTPStatus.OK, body, STATIC[name])
-            if path not in ("/api/snapshot", "/api/stream", "/text") and not _BRIEF.fullmatch(path):
+            known = ("/api/snapshot", "/api/stream", "/text")
+            if path not in known and not (_BRIEF.fullmatch(path) or _TERMINAL.fullmatch(path)):
                 return self._refuse(HTTPStatus.NOT_FOUND)
             query = self.path.split("?", 1)[1] if "?" in self.path else ""
             if not (app.authorized(self) or (path == "/text" and _query_token(query, app.token))):
@@ -253,6 +260,8 @@ def _handler(app: App) -> type[BaseHTTPRequestHandler]:
                 text, _ = app.hub.current()
                 page = text_page(json.loads(text))
                 return self._send(HTTPStatus.OK, page.encode(), "text/html; charset=utf-8")
+            if found := _TERMINAL.fullmatch(path):
+                return self._terminal(found[1], parse_qs(query))
             match = _BRIEF.fullmatch(path)
             if match is None or not app.show_prompts or not RUN_ID.fullmatch(match[1]):
                 return self._refuse(HTTPStatus.NOT_FOUND)
@@ -269,6 +278,10 @@ def _handler(app: App) -> type[BaseHTTPRequestHandler]:
                 return self._refuse(HTTPStatus.FORBIDDEN)
             if self.path == "/api/notes":
                 return self._note()
+            if self.path == "/api/picks":
+                return self._pick()
+            if self.path == "/api/models":
+                return self._refresh_models()
             if self.path != "/api/session":
                 return self._refuse(HTTPStatus.METHOD_NOT_ALLOWED)
             given = self.headers.get("Authorization", "")
@@ -278,26 +291,15 @@ def _handler(app: App) -> type[BaseHTTPRequestHandler]:
             self._send(HTTPStatus.NO_CONTENT, extra={"Set-Cookie": cookie})
 
         def _note(self) -> None:
-            """Store a note for the lead (UI-PLAN §5.6): the one route that writes."""
-            if not app.authorized(self):
-                return self._refuse(HTTPStatus.FORBIDDEN)
-            # A JSON body can't come from a plain cross-site form, and Origin was checked.
-            if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
-                return self._refuse(HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
-            try:
-                size = int(self.headers.get("Content-Length", "-1"))
-            except ValueError:
-                size = -1
-            if not 0 < size <= NOTE_BYTES:
-                return self._refuse(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
-            try:
-                body = json.loads(self.rfile.read(size))
-                text = body["text"] if isinstance(body, dict) else None
-                if not isinstance(text, str):
-                    raise ValueError
-                note = notes.add(app.repo, text)
-            except (ValueError, KeyError):
+            """Store a note for the lead (UI-PLAN §5.6)."""
+            body = self._json_body(NOTE_BYTES)
+            if body is None:
+                return None
+            text = body.get("text")
+            if not isinstance(text, str):
                 return self._refuse(HTTPStatus.BAD_REQUEST)
+            try:
+                note = notes.add(app.repo, text)
             except ChargehandError as e:
                 return self._send(HTTPStatus.UNPROCESSABLE_ENTITY, f"{e}\n".encode())
             except OSError:
@@ -305,6 +307,86 @@ def _handler(app: App) -> type[BaseHTTPRequestHandler]:
             app.hub.refresh()
             reply = json.dumps({"id": note["id"], "status": note["status"]}).encode()
             self._send(HTTPStatus.CREATED, reply, "application/json")
+
+        def _terminal(self, run_id: str, query: dict[str, list[str]]) -> None:
+            """New terminal lines of a run after the offsets asked for (UI-PLAN §5.9)."""
+
+            def offset(name: str) -> int:
+                given = (query.get(name) or ["0"])[0]
+                return int(given) if given.isdigit() and len(given) < 16 else 0
+
+            found = terminal.lines(
+                app.repo, run_id, offset("events"), offset("stderr"), app.show_output
+            )
+            if found is None:
+                return self._refuse(HTTPStatus.NOT_FOUND)
+            self._send(HTTPStatus.OK, json.dumps(found).encode(), "application/json")
+
+        def _json_body(self, limit: int) -> dict | None:
+            """The request's JSON object, after the checks every write gets; None once it
+            has answered with a refusal."""
+            if not app.authorized(self):
+                self._refuse(HTTPStatus.FORBIDDEN)
+                return None
+            # A JSON body can't come from a plain cross-site form, and Origin was checked.
+            if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+                self._refuse(HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+                return None
+            try:
+                size = int(self.headers.get("Content-Length", "-1"))
+            except ValueError:
+                size = -1
+            if not 0 < size <= limit:
+                self._refuse(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+                return None
+            try:
+                body = json.loads(self.rfile.read(size))
+            except ValueError:
+                body = None
+            if not isinstance(body, dict):
+                self._refuse(HTTPStatus.BAD_REQUEST)
+                return None
+            return body
+
+        def _pick(self) -> None:
+            """Pick a model and effort for an agent's next runs (UI-PLAN §5.8)."""
+            body = self._json_body(PICK_BYTES)
+            if body is None:
+                return None
+            agent, model, effort = (body.get(k, "") for k in ("agent", "model", "effort"))
+            if not all(isinstance(x, str) for x in (agent, model, effort)) or not agent:
+                return self._refuse(HTTPStatus.BAD_REQUEST)
+            try:
+                picked = models.pick(app.repo, app.config(), agent, model.strip(), effort)
+            except ChargehandError as e:
+                return self._send(HTTPStatus.UNPROCESSABLE_ENTITY, f"{e}\n".encode())
+            except OSError:
+                return self._refuse(HTTPStatus.INTERNAL_SERVER_ERROR)
+            app.hub.refresh()
+            self._send(HTTPStatus.OK, json.dumps(picked).encode(), "application/json")
+
+        def _refresh_models(self) -> None:
+            """Ask an agent's CLI for its models again (UI-PLAN §5.8). It takes a while."""
+            body = self._json_body(PICK_BYTES)
+            if body is None:
+                return None
+            name = body.get("agent")
+            cfg = app.config()
+            agent = cfg.agents.get(name) if isinstance(name, str) else None
+            if agent is None:
+                return self._refuse(HTTPStatus.BAD_REQUEST)
+            if not app.listing.acquire(blocking=False):
+                return self._refuse(HTTPStatus.CONFLICT)  # one list at a time
+            try:
+                found = models.refresh(app.repo, cfg, agent)
+            except ChargehandError as e:
+                return self._send(HTTPStatus.UNPROCESSABLE_ENTITY, f"{e}\n".encode())
+            except OSError:
+                return self._refuse(HTTPStatus.INTERNAL_SERVER_ERROR)
+            finally:
+                app.listing.release()
+            app.hub.refresh()
+            self._send(HTTPStatus.OK, json.dumps({"models": found}).encode(), "application/json")
 
         def _not_allowed(self) -> None:
             self._refuse(HTTPStatus.METHOD_NOT_ALLOWED)

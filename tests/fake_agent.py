@@ -45,6 +45,12 @@ VERSIONS = {
     "gemini": "0.30.0",
     "command": "fake-agent 1.0",
 }
+MODELS = (  # what `agy models` lists for an account with one model at four levels
+    ("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),
+    ("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"),
+    ("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"),
+    ("gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (XHigh)"),
+)
 DOCTOR_PROMPT = "Reply with the single word ok"  # `chargehand doctor --live` sends it
 QUOTA_ERROR = (
     "Individual quota reached. Please upgrade your subscription to increase your limits. "
@@ -146,6 +152,11 @@ def main(kind: str, argv: list[str]) -> int:
     if kind not in KINDS:
         print(f"fake agent: unknown kind {kind!r}", file=sys.stderr)
         return 2
+    if kind == "agy" and argv[:1] == ["models"]:  # `agy models`, as 1.5.30 prints it
+        print("Fetching available models...")
+        for model_id, name in MODELS:
+            print(f"{model_id}\t{name}")
+        return 0
     args = parse(kind, argv)
     if args.version:
         print(VERSIONS[kind])

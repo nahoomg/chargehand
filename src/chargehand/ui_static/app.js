@@ -3,6 +3,9 @@ import { Scene } from "./scene.js";
 import { readPalette, stateColor } from "./svg.js";
 import { ACTIVE, STATE_LABEL, LEAD_ICON, LEAD_WORDS, leadDoing, leadState, duration } from "./vocab.js";
 import { icon, avatar, KINDS } from "./icons.js";
+import { h } from "./dom.js";
+import { modelSection } from "./picker.js";
+import { Terminal } from "./terminal.js";
 
 const LINGER_MS = 60_000; // finished stations stay this long on their pad
 const $ = (id) => document.getElementById(id);
@@ -35,19 +38,6 @@ const ui = {
 const now = () => Date.now() + ui.offset;
 
 // --- small DOM helpers ---
-function h(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (v === null || v === undefined || v === false) continue;
-    if (k === "class") node.className = v;
-    else if (k === "text") node.textContent = v;
-    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
-    else if (k === "style") for (const [sk, sv] of Object.entries(v)) sk.startsWith("--") ? node.style.setProperty(sk, sv) : (node.style[sk] = sv);
-    else node.setAttribute(k, v === true ? "" : v);
-  }
-  for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) node.append(c);
-  return node;
-}
 const tone = (state) => ({ "--tone": stateColor(state) });
 function chipFor(state, extra = "") {
   const node = h("span", { class: "state-chip", text: `${STATE_LABEL[state] || state}${extra}` });
@@ -450,7 +440,7 @@ function runRow(run) {
     avatar(kind, 32),
     h("span", { class: "primary", text: `${run.ticket}${run.title ? ` · ${run.title}` : ""}` }),
     h("span", { class: "meta", text: meta }),
-    h("span", { class: "secondary" }, chipFor(run.state), ` ${run.agent} · attempt ${run.attempt}`),
+    h("span", { class: "secondary" }, chipFor(run.state), ` ${[run.agent, modelOf(run), `attempt ${run.attempt}`].filter(Boolean).join(" · ")}`),
   );
 }
 
@@ -577,6 +567,7 @@ function renderDetail(refresh = false) {
   const scroll = box.querySelector(".detail-body")?.scrollTop || 0;
   const what = ui.selected;
   let title = "";
+  let mounted = null; // what to do once the panel is on the page
   const body = h("div", { class: "detail-body" });
 
   if (what.type === "lead") {
@@ -630,6 +621,7 @@ function renderDetail(refresh = false) {
     if (ACTIVE.has(run.state) && run.last_event_at) fact(dl, "Last output", ago(now() - Date.parse(run.last_event_at)));
     const line = run.last_line || {};
     fact(dl, "Last step", line.text || [line.kind, line.step].filter(Boolean).join(" · "));
+    fact(dl, "Model", [run.model || "its default", run.effort].filter(Boolean).join(" · "));
     fact(dl, "Sandbox", run.sandbox);
     fact(dl, "Tokens", run.tokens ? tokens(run.tokens) : null);
     fact(dl, "Started", run.started_at && new Date(run.started_at).toLocaleString());
@@ -638,6 +630,13 @@ function renderDetail(refresh = false) {
     fact(dl, "Summary", run.summary);
     fact(dl, "Detail", run.detail);
     body.append(dl);
+    const term = Terminal.of(run.run);
+    body.append(h("div", { class: "section-title", text: "Terminal" }), term.el);
+    const jump = ui.selected.terminal && !refresh;
+    mounted = () => {
+      term.follow(ACTIVE.has(run.state));
+      if (jump) term.el.scrollIntoView({ block: "start" });
+    };
     if (run.gates) {
       const icons = { pass: "checkCircle", warn: "warning", fail: "error", skip: "remove" };
       const states = { pass: "integrated", warn: "gating", fail: "failed", skip: "canceled" };
@@ -677,6 +676,7 @@ function renderDetail(refresh = false) {
   box.replaceChildren(h("div", { class: "detail-head" }, back, h("h2", { text: title }), locate), body);
   if (box.hidden) box.hidden = false;
   body.scrollTop = scroll;
+  if (mounted) mounted();
 }
 
 // --- tooltip ---
@@ -812,6 +812,12 @@ function statTile(value, label) {
   return h("div", { class: "stat" }, h("b", { text: value }), h("span", { text: label }));
 }
 
+// The model and effort a run used, short: "hydrogen-high", "gpt-5.5 · high".
+function modelOf(run) {
+  const model = (run.model || "").replace(/^gemini-\d+(\.\d+)?-/, "");
+  return [model, run.effort].filter(Boolean).join(" · ");
+}
+
 function miniRun(run) {
   const meta = ACTIVE.has(run.state) ? duration(elapsedOf(run)) : run.ended_at ? clock(run.ended_at) : "";
   const line = run.last_line || {};
@@ -849,6 +855,8 @@ function agentPop(name) {
       statTile(times.length ? duration(times.reduce((x, y) => x + y, 0) / times.length) : "–", "average run"),
     ),
   ];
+  const offer = (snap.models || []).find((m) => m.agent === name);
+  body.push(...modelSection(offer, (words, ok) => toast(words, ok ? "integrated" : "failed", ok ? "check" : "error")));
   const section = (title, list) => (list.length ? [h("div", { class: "pop-section", text: title }), ...list.map(miniRun)] : []);
   body.push(...section("Working on", active), ...section("Waiting for your review", review), ...section("Recently", finished.slice(0, 4)));
   if (!active.length && !review.length && !finished.length) body.push(h("p", { class: "pop-note", text: "No runs yet." }));

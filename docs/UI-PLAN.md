@@ -179,7 +179,7 @@ The redactor is a second line of defence, not a guarantee. The first is sending 
 ### 4.5 Read-only by construction
 
 - `view.py` opens files read-only and has no write call. A test hashes the whole state root before and after hitting every route, and requires it unchanged.
-- `ui.py` writes nothing to disk. The token lives in memory only.
+- `ui.py` writes only through its three POST routes: a note (§5.6), a pick (§5.8), and the cached model list (§5.8). Each is a small file of its own in the state root; none touches a run. The token lives in memory only.
 
 ## 5. The 2.5D scene
 
@@ -277,6 +277,31 @@ Text on the board changes calmly: a worker's latest step stays up at least 4 s a
 The human's office sits beside the lead's. Clicking it (or N) opens a note pad: the note goes to `POST /api/notes`, the one route that writes (AC13.10), and lands in a tray on the desk. When the lead takes it (`chargehand notes --take`, which the plugin's notes hook runs at Claude's next step), the lead gets up, walks over, picks the note up, carries it back and reads it, and the bubble says so. A note is the human's message to the lead: it's never put in a worker's brief.
 
 The route accepts only JSON with the token or cookie and a same-origin `Origin`, so a page on another site can't post one. Notes are their own files, so writing one takes no lock and leaves runs alone.
+
+### 5.8 Models and thinking levels
+
+Each agent's popup has a **Model** section, so the human can choose what the agent's next runs use without editing `chargehand.toml`, which only the human edits and the lead may not touch:
+
+- **agy** lists its models with `agy models`, the unmodified binary run through `proc` with the worker's environment. The answer is cached in `<state root>/models.json` (`chargehand models --refresh`, or "Refresh the list" in the popup), so the view never waits on it. A model whose id ends in a level, such as `gemini-4-hydrogen-high`, shows as the model "Gemini 4 Hydrogen" with "High" as its **Thinking** choice. Picking a thinking level picks that id, and an effort can't be added on top of one. Only the models the account lists can be picked. agy 1.5.30 lists only the models the signed-in account may use, so an account allowed only Hydrogen sees only Hydrogen; if a later agy marks some as unavailable, `parse_list` is where to read that mark.
+- **Other kinds** have no list command that runs without a prompt, so the human types a model name, with the names their CLIs document as suggestions (`sonnet`, `opus`, `haiku` for claude). Codex also offers its reasoning efforts (`minimal` to `xhigh`).
+- A **pick** lives in `<state root>/picks.json`, written by `POST /api/picks` or `chargehand pick <agent> --model M --effort E`, and cleared with "Use chargehand.toml's" or `pick --clear`. Dispatch applies it to runs started after it; running runs keep theirs. Each run records the model and effort it ran with in `run.json`, and the supervisor passes those to the adapter. A pick that the agent no longer offers, after a config change or a new list, is ignored, and the config wins.
+- `chargehand models` prints each agent's configured model, its pick and what it offers (`--json` too).
+
+Each run's row, its panel and the agent's popup show the model and effort the run used, shortened on rows (`hydrogen-high · low`).
+
+Why not write `chargehand.toml` from the page: it is the human's file, the guard keeps the lead out of it, and a web route that rewrote it would put the whole config (binaries, sandbox, env) behind a port. A pick changes only a model and an effort, checked against what the agent offers.
+
+Like a note, a pick is a small file of its own: writing one takes no lock and leaves runs alone (AC13.13).
+
+### 5.9 The worker's terminal
+
+Each run's panel has a **Terminal**: a dark box, opened by clicking the laptop on the run's desk, which scrolls the panel straight to it, that shows what the worker did, the way its terminal would have:
+
+- `$ flutter test` for a command, `read lib/main.dart` for a file it read, wrote or edited (relative to its clone), the tool's name for any other tool, and `✓ run_command 3.2s` when a step ends.
+- ANSI colours, such as a test runner's green and red, come as `[colour, text]` spans that the page draws as text nodes, never as HTML. Other escape sequences are dropped. A line keeps its colours only if redacting each span gives the same text as redacting the whole line, so a key split by a colour code is still masked.
+- With `ui --show-output`, also the command's output (at most 40 lines a step), the agent's own words, joined from the pieces agy streams into whole lines, and the worker's stderr. Without it, the box shows the steps only and says how to see the rest.
+
+`GET /api/terminal/<run>?events=N&stderr=M` returns the lines after those byte offsets of `events.ndjson` and `stderr.log`, and the offsets to ask from next. `terminal.py` reads whole lines only, at most 256 KiB a request, and passes every line through the redactor. The page asks once a second while the run is active and once for a finished run, keeps one terminal per run so a new snapshot never starts it over, follows the end unless the human scrolls up, and can grow to fill the room. It polls rather than riding the SSE stream: the stream carries one snapshot for every open page, while terminal output is large and wanted for one run at a time, so only an open panel asks for it, and from where it left off. The brief and prompts never appear: the terminal skips the user's turn in every event stream. It reads agy's, codex's, claude's and gemini's stream events, and a command agent's plain output (AC13.14).
 
 ## 6. Snapshot shape (schema 1)
 

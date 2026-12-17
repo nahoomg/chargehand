@@ -452,6 +452,43 @@ kbd {
 .cmd .icon-btn { width: 34px; height: 34px; }
 pre { white-space: pre-wrap; font: 12px/1.5 var(--mono); background: var(--surface-2); padding: 12px; border-radius: 10px; max-height: 50vh; overflow: auto; }
 
+/* A run's terminal (UI-PLAN §5.9): always dark, like the terminal it stands for. */
+.terminal { border-radius: 12px; overflow: hidden; background: #0d1117; color: #c9d1d9; border: 1px solid #30363d; }
+.terminal.big { position: fixed; inset: 80px 24px 24px; z-index: 40; display: flex; flex-direction: column; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5); }
+.term-bar { display: flex; align-items: center; gap: 10px; padding: 4px 4px 4px 12px; background: #161b22; border-bottom: 1px solid #30363d; font-size: 12px; }
+.term-bar .icon-btn { color: #8b949e; width: 32px; height: 32px; }
+.term-dots { display: flex; gap: 5px; }
+.term-dots i { width: 9px; height: 9px; border-radius: 50%; background: #ff5f57; }
+.term-dots i:nth-child(2) { background: #febc2e; }
+.term-dots i:nth-child(3) { background: #28c840; }
+.term-title { font-family: var(--mono); color: #8b949e; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.term-status { color: #8b949e; }
+.term-status.live::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: #3fb950; animation: lit 1.6s ease-in-out infinite; }
+.term-screen { height: 280px; overflow: auto; padding: 10px 12px; font: 12px/1.55 var(--mono); }
+.terminal.big .term-screen { height: auto; flex: 1; }
+.term-screen:focus-visible { outline: 2px solid #58a6ff; outline-offset: -2px; }
+.term-line { white-space: pre-wrap; word-break: break-word; }
+.term-line.cmd { color: #e6edf3; font-weight: 600; margin-top: 6px; }
+.term-line.file { color: #79c0ff; }
+.term-line.tool { color: #d2a8ff; }
+.term-line.done { color: #3fb950; }
+.term-line.out { color: #8b949e; }
+.term-line.say { color: #e6edf3; font-family: var(--font, inherit); margin: 4px 0; }
+.term-line.err { color: #ff7b72; }
+.term-line.info { color: #f0b72f; }
+.ansi-bold { font-weight: 700; color: #e6edf3; }
+.ansi-black { color: #6e7681; } .ansi-red { color: #ff7b72; } .ansi-green { color: #3fb950; } .ansi-yellow { color: #d29922; }
+.ansi-blue { color: #58a6ff; } .ansi-magenta { color: #bc8cff; } .ansi-cyan { color: #39c5cf; } .ansi-white { color: #e6edf3; }
+.term-hint { margin: 0; padding: 8px 12px; font-size: 11.5px; color: #8b949e; border-top: 1px solid #30363d; }
+
+/* The model picker in an agent's popup (UI-PLAN §5.8). */
+.picker { display: grid; gap: 8px; margin-top: 6px; }
+.field { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 10px; font-size: 13px; }
+.field > span:first-child { color: var(--on-variant); }
+.field .select select, .field input { width: 100%; }
+.field input { border: 1px solid var(--outline); border-radius: 8px; padding: 6px 10px; background: var(--surface); font-size: 13px; }
+.field input:focus { outline: none; border-color: var(--primary); }
+
 /* --- popups on the board --- */
 .pop {
   position: fixed; z-index: 15; width: 380px; max-height: min(620px, calc(100vh - 96px)); display: flex; flex-direction: column;

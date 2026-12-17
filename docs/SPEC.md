@@ -121,6 +121,8 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC13.10** `POST /api/notes`, with the token or cookie, an allowed `Origin` and a JSON body `{"text": ...}` of at most 16 KiB, stores one note of at most 4000 characters as `<state root>/notes/<id>.json` with status `waiting`, and answers 201. A body that isn't JSON gets 400, another content type 415, a larger body 413, and an empty note, or a 51st waiting note, 422. The snapshot lists the newest 20 notes, redacted, with their status.
 - **AC13.11** `notes --take` prints the waiting notes and marks them `read`, so each is handed over once, and logs `notes` with the view `take`; the view shows the lead as `reading` for 30 s after it. The plugin's notes hook runs it on `UserPromptSubmit`, on `Stop` (which it then blocks, so Claude reads them) and after a Bash call that ran chargehand, and passes the text on as context. It never blocks for any other reason.
 - **AC13.12** `activity` reads a Claude Code hook event on stdin and logs a short phrase for it (docs/UI-PLAN.md §2.4): never a prompt, content, output, whole command or absolute path, at most 60 characters, with keys masked. It prints nothing and exits 0 whatever it reads. The plugin's activity hook returns within a second without waiting for it, and never blocks a tool call. The step in progress of the lead's task list, from the Claude app's `update_plan` or Claude Code's TodoWrite and TaskUpdate, is the phrase whenever there is one, since it is the text Claude shows beside its spinner. The snapshot carries the phrase for 2 minutes.
+- **AC13.13** `models` lists each agent's configured model and effort, its pick and what it offers; `models --refresh` runs `agy models` through `proc` and caches the list in `<state root>/models.json` (docs/UI-PLAN.md §5.8). `pick` and `POST /api/picks` store a model and effort for an agent's next runs in `<state root>/picks.json`, and refuse a model agy doesn't list, an effort the kind doesn't take, an effort with an agy model that names its own level, and any model for a command agent. Dispatch applies a pick that still holds, the run records the model and effort it ran with, and the worker is started with them; the snapshot shows each run's model and effort. The route takes JSON only, with the token and a same-origin `Origin`.
+- **AC13.14** `GET /api/terminal/<run>` returns a run's worker output as terminal lines after the byte offsets it is given, and the offsets to ask from next (docs/UI-PLAN.md §5.9): commands, files relative to the clone, other tools and how each step ended, from agy's, codex's, claude's and gemini's events. The agent's words, command output and stderr appear only with `ui --show-output`. ANSI colour codes become `[colour, text]` spans, kept only when redacting the spans gives the same text as redacting the line; other escape sequences are dropped. Every line passes through the redactor, a step's output is cut to 40 lines, and a line still being written waits for the next request.
 
 ### 3.3 Non-goals
 - Several accounts of one provider, account switching, or pooling quota (ADR 0001, ADR 0004).
@@ -158,6 +160,8 @@ Cut in this order: `usage` (F6.2), `verify_merged` (AC5.5, default it to false),
 | `usage [--since YYYY-MM-DD]` | Token totals per day and agent, plus cost if `[pricing]` is set. |
 | `notes [--take]` | Lists the notes the human left on the live view (AC13.10). `--take` prints only the waiting ones, as text, and marks them read (AC13.11). |
 | `activity` | Logs what the lead's Claude Code session is doing, from a hook event on stdin (AC13.12). The plugin's hooks run it. |
+| `models [--agent A] [--refresh]` | Lists each agent's model, effort, pick and the models it offers; `--refresh` asks agy for its list again (AC13.13). |
+| `pick <agent> [--model M] [--effort E] [--clear]` | Picks a model and thinking level for an agent's next runs, without editing `chargehand.toml` (AC13.13). |
 | `ui [--port N] [--no-open] [--show-output] [--show-prompts]` | Serves the live 2.5D view on 127.0.0.1 until Ctrl-C (F13). Prints the URL with its token, and opens it unless `--no-open`. |
 | `doctor [--live]` | Checks the setup: git 2.38 or later; Python 3.12 or later; for each agent: its binary found, with its version (agy 1.5.17 or later, from docs/SPIKE.md), and its auth. A `claude` agent, or any agent in `api_key` mode, whose key's variable isn't set is an error, and so is a `codex` or `gemini` agent when the mode chosen is scoped; `chargehand.toml` valid and verify commands set (warn if empty); sandbox mode and probe; gitleaks 8.16 or later if `required`; tickets parse; the integration branch isn't checked out; `.agents/skills/tdd/SKILL.md` present (warn). In scoped mode it warns that setup and verify run unsandboxed. In bwrap mode it lists configured paths that don't exist, warns when Landlock scopes are missing, and notes the keyring exposure (ADR 0003). Each `--version` runs with that agent's worker environment. `--live` sends each agent a real "reply ok" prompt in its worker's sandbox, and checks the result its adapter reads (§6.4). A command agent's prompt also names the file for its JSON answer. |
 
@@ -349,6 +353,7 @@ The derived ticket state is the first that applies:
   "sandbox": "bwrap",
   "auth": "account",
   "model": "",
+  "effort": null,
   "supervisor_pid": 41231,
   "worker_pgid": 41240,
   "created_at": "2027-01-20T09:12:03Z",
@@ -363,6 +368,8 @@ The derived ticket state is the first that applies:
 ```
 
 `agent` names the run's agent (AC10.2). A record without one is the `agy` agent's.
+
+`model` and `effort` are what the worker ran with: the agent's configured values, or the human's pick when one held at dispatch (AC13.13). `effort` is null when the worker got none, so its CLI used its own default, and in records from before picks.
 
 Writes are atomic: write a temp file in the same directory, fsync, then rename.
 

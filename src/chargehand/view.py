@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePath
 
-from chargehand import cooldown, lead, notes, paths, state, supervise, tickets, usage
+from chargehand import cooldown, lead, models, notes, paths, state, supervise, tickets, usage
 from chargehand.config import Agent, Config, account_of
 from chargehand.errors import ChargehandError
 from chargehand.paths import Repo
@@ -306,6 +306,7 @@ def snapshot(
                 "detail": redact(run.detail) if run.detail else None,
                 "sandbox": run.sandbox,
                 "model": run.model or None,
+                "effort": run.effort or None,
                 "created_at": run.created_at,
                 "started_at": run.started_at,
                 "ended_at": run.ended_at,
@@ -389,6 +390,7 @@ def snapshot(
         ],
         "warnings": [redact(w) for w in warnings][:20],
         "options": {"show_output": show_output, "show_prompts": show_prompts},
+        "models": models.offer(repo, cfg),
     }
 
 
@@ -438,6 +440,8 @@ def fingerprint(repo: Repo, cfg: Config) -> tuple:
         repo.done_file,
         repo.state_root / lead.LOG,
         repo.root / "chargehand.toml",
+        repo.state_root / models.PICKS,
+        repo.state_root / models.CACHE,
     ):
         mark(path)
     marks.append(("notes", notes.fingerprint(repo)))
