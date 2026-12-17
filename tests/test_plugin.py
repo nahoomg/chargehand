@@ -508,4 +508,7 @@ def test_ac13_12_hooks_report_activity_without_blocking():
         assert len(found) == 1, event
         matcher, hook = found[0]
         assert "onFailure" not in hook and hook["timeout"] <= 5
-        assert matcher == {"PreToolUse": "*", "PostToolUse": "TodoWrite"}.get(event)
+        assert matcher == {
+            "PreToolUse": "*",
+            "PostToolUse": "TodoWrite|TaskUpdate|mcp__ccd_turn__update_plan",
+        }.get(event)
