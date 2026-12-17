@@ -14,11 +14,13 @@ from typing import NoReturn
 
 from chargehand import (
     __version__,
+    autopilot,
     classify,
     config,
     cooldown,
     doctor,
     integrate,
+    mcp,
     paths,
     review,
     runs,
@@ -104,6 +106,35 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("ticket", help="feature/NN, or NN with --feature")
     sub.add_argument("--feature", metavar="F")
     sub.add_argument("--note-file", type=Path, metavar="P", help="a note for the worker's brief")
+    sub = command("run", cmd_run, "dispatch, wait and retry until a decision point (autopilot)")
+    sub.add_argument("--feature", required=True, metavar="F")
+    sub.add_argument(
+        "--notes-dir",
+        type=Path,
+        metavar="D",
+        help="put D/<feature>-<NN>.md into each ticket's note",
+    )
+    sub.add_argument(
+        "--retry",
+        action="append",
+        default=[],
+        metavar="TICKET",
+        help="dispatch a held ticket once more (repeatable)",
+    )
+    sub.add_argument(
+        "--max-cooldown",
+        type=_duration,
+        default=autopilot.MAX_COOLDOWN,
+        metavar="D",
+        help="wait out a quota cooldown up to D, else return (default 30m)",
+    )
+    sub.add_argument(
+        "--timeout",
+        type=_duration,
+        default=autopilot.TIMEOUT,
+        metavar="D",
+        help="return after D with no decision point (default 3h)",
+    )
     command("status", cmd_status, "list runs, free slots and the cooldown")
     sub = command("wait", cmd_wait, "block until watched runs leave the active states")
     sub.add_argument(
@@ -165,6 +196,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = command("doctor", cmd_doctor, "check tools, config, sandbox and agy")
     sub.add_argument("--live", action="store_true", help="also send agy one tiny real prompt")
+    command("mcp", cmd_mcp, "serve this repository to an MCP client over stdio")
     # The supervisor's entry point (SPEC §5). Without help= it stays out of the listing.
     sub = commands.add_parser("_supervise")
     _add_global_options(sub)
@@ -322,7 +354,10 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
     note = None if args.note_file is None else _read_text(args.note_file, "note")
     run_id, warnings = runs.dispatch(repo, cfg, args.ticket, args.feature, note)
     _warn(warnings)
-    print(run_id)
+    if args.json:
+        _print_json({"run": run_id})
+    else:
+        print(run_id)
     return 0
 
 
@@ -394,6 +429,23 @@ def cmd_wait(args: argparse.Namespace) -> int:
     return EXIT_TIMEOUT if waited.timed_out else 0
 
 
+def cmd_run(args: argparse.Namespace) -> int:
+    repo = _repo(args)
+    cfg = config.load(repo.root)
+    outcome = autopilot.run(
+        repo,
+        cfg,
+        args.feature,
+        notes_dir=args.notes_dir,
+        retry=args.retry,
+        max_cooldown=args.max_cooldown,
+        timeout=args.timeout,
+    )
+    _warn(outcome.warnings)
+    print(json.dumps(outcome.to_json(), separators=(",", ":")))  # one line (SPEC §4.6.1)
+    return EXIT_TIMEOUT if outcome.stop == "timeout" else 0
+
+
 def cmd_show(args: argparse.Namespace) -> int:
     print(runs.show(_repo(args), args.run, args.view, args.max_lines), end="")
     return 0
@@ -404,7 +456,11 @@ def cmd_review(args: argparse.Namespace) -> int:
     run = runs.find_run(repo, args.run)
     notes = _read_text(args.notes_file, "notes")
     updated = review.record(repo, run.run_id, args.verdict, notes, args.reviewer)
-    print(f"{updated.run_id}: {args.verdict}, by {updated.review['reviewer']}")
+    reviewer = updated.review["reviewer"]
+    if args.json:
+        _print_json({"run": updated.run_id, "verdict": args.verdict, "reviewer": reviewer})
+    else:
+        print(f"{updated.run_id}: {args.verdict}, by {reviewer}")
     return 0
 
 
@@ -415,10 +471,23 @@ def cmd_accept(args: argparse.Namespace) -> int:
     try:
         accepted = integrate.accept(repo, cfg, run.run_id)
     except ConflictError as e:
-        for path in e.paths:  # the result: the conflicting paths, one per line (SPEC §4.1)
-            print(path)
+        if args.json:
+            _print_json({"run": run.run_id, "conflicts": list(e.paths)})
+        else:
+            for path in e.paths:  # the result: the conflicting paths, one per line (SPEC §4.1)
+                print(path)
         raise
     done = accepted.run
+    if args.json:
+        _print_json(
+            {
+                "run": done.run_id,
+                "integration_branch": done.integration_branch,
+                "integrated_sha": done.integrated_sha,
+                "log": list(accepted.log),
+            }
+        )
+        return 0
     print(f"{done.run_id}: integrated into {done.integration_branch} at {done.integrated_sha}")
     for line in accepted.log:
         print(line)
@@ -430,13 +499,18 @@ def cmd_reject(args: argparse.Namespace) -> int:
     run = runs.find_run(repo, args.run)
     feedback = _read_text(args.feedback_file, "feedback")
     rejected = integrate.reject(repo, run.run_id, feedback)
-    print(f"{rejected.run_id}: {rejected.state}")
+    if args.json:
+        _print_json({"run": rejected.run_id, "state": rejected.state})
+    else:
+        print(f"{rejected.run_id}: {rejected.state}")
     return 0
 
 
 def cmd_cancel(args: argparse.Namespace) -> int:
     run = runs.cancel(_repo(args), args.run)
-    if run.state == "canceled":
+    if args.json:
+        _print_json({"run": run.run_id, "state": run.state})
+    elif run.state == "canceled":
         print(f"{run.run_id}: canceled")
     else:
         print(f"{run.run_id}: {run.state}, before the cancel took effect")
@@ -483,6 +557,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             print(f"{check.level:<5}  {check.name}: {check.detail}")
         print(f"sandbox: {report.sandbox or 'none'}")
     return 1 if report.errors else 0
+
+
+def cmd_mcp(args: argparse.Namespace) -> int:
+    repo = _repo(args)
+    protocol = sys.stdout.buffer
+    sys.stdout = sys.stderr  # stdout carries protocol messages only (SPEC §4.9)
+    return mcp.serve(repo, sys.stdin.buffer, protocol)
 
 
 def cmd_supervise(args: argparse.Namespace) -> int:

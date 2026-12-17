@@ -38,7 +38,7 @@ Tools such as Bernstein already run many CLIs in parallel. What Chargehand adds 
 - **Leads:**
   - An AI lead drives the CLI with `--json`: Claude Code through the plugin, and Codex, Gemini CLI or `agy` through a procedure file.
   - `chargehand run` is an autopilot that needs no AI lead.
-  - There's no MCP server for now.
+  - There's no MCP server for now. (Replaced by ADR 0006 on 2026-12-17: `chargehand mcp`.)
 - **Adding agents:** the set grows only through adapters for official CLIs. ACP may later serve as a transport for more of them.
 
 ## Consequences

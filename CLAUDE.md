@@ -27,7 +27,9 @@ Docs, read by path (don't @-import them): spec `docs/SPEC.md`, phases `docs/PLAN
 - `workspace` creates, fetches from and removes run clones. It imports `gitx`, `paths` and `proc`, and it never writes to the user's checkout.
 - `tickets` parses the tickets directory and derives ticket states from data it is handed (run summaries, done marks). It reads no other files, and imports nothing from Chargehand except `paths` and `errors`.
 - `runs` performs `dispatch` (SPEC §6.2) and `clean` (AC8.3) under the state-root lock, from the refusal checks to starting the supervisor. It also handles `cancel`, `wait`, `show` and lost supervisors (AC3.7).
+- `autopilot` drives `run` (SPEC §6.9): it starts runs only through `runs.dispatch`, never reviews, accepts or rejects, and calls no model.
 - `supervise` drives one run: adapter → classify → fetch back → gates → state. `gates`, `classify`, `integrate`, `review`, `cooldown` and `usage` never import `cli`.
+- `mcp` serves the lead's commands over stdio (SPEC §4.9). Each tool call runs `python -m chargehand --json <command>` as a child through `proc`, so the logic stays in the CLI. It writes only to the stream `cli` hands it.
 - `state` owns `run.json` reads, writes and transitions. Every state change goes through `state.transition`.
 
 ## Rules that differ from defaults
