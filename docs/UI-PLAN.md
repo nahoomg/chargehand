@@ -246,7 +246,7 @@ Everyone in the room is a small figure whose arms bend at the elbow and legs at 
 - Each desk has a laptop. A run's worker sits at it and types while the run runs; the open lid's back shows the ticket in the run's state colour. A free desk's laptop is shut.
 - While its gates run, it waits for review, or it's merged, a worker leans back, and now and then gets up for a coffee at the machine. An agent with no run sits at a free desk and does the same.
 - An agent on a quota cooldown walks to the lounge and recharges on a beanbag, with a battery filling over its head and the time it's back.
-- The lead walks to a run it reviews, but only once that worker is at its desk, and the worker skips its coffee meanwhile. While it waits for runs, it strolls over now and then to watch someone type.
+- The lead walks to a run it reviews, but only once that worker is at its desk, and the worker skips its coffee meanwhile. It also walks over briefly to hand a ticket to a worker it dispatches. Otherwise, waiting included, it stays at its desk.
 
 How people move:
 - Every walk follows the lanes: out of a room through its door, along the lane in front of the pods, across rows by the nearest aisle, and in through the next door. Each route point is tagged as leading out of a room, along a lane, or into one, so a goal that changes mid-walk leads back out the way the figure came, never through a desk or a glass wall.

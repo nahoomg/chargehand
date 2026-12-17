@@ -9,8 +9,6 @@ import { drawBot } from "./figures.js";
 const WALK_SPEED = 1.6; // tiles a second: a brisk office walk that matches the steps
 const STRIDE_MS = 600; // one walk cycle, as in style.css
 const BREAK_STATES = new Set(["gating", "review", "integrated"]); // a worker may fetch a coffee
-const VISIT_FOR = 16000; // ms the waiting lead spends walking to and watching a worker
-const VISIT_EVERY = 30000; // ms between those visits, give or take 30%
 
 export class Scene {
   constructor(svg, { onSelect, onHover } = {}) {
@@ -734,19 +732,6 @@ export class Scene {
     return this.spotGoal([pad[0] + 0.95, pad[1] + 0.2], "stand", mood, { key: `${why}:${run}` });
   }
 
-  // Now and then a waiting lead strolls over to watch a worker type for a while.
-  pickVisit(view) {
-    const t = Date.now();
-    const v = this.visit;
-    if (v && t < v.until && this.seated(v.run)) return v.run;
-    if (v && t < v.next) return null;
-    const typing = view.visible.filter((r) => r.state === "running" && this.padOf(r.run) && this.seated(r.run));
-    if (!typing.length) return null;
-    const run = typing[Math.floor(Math.random() * typing.length)].run;
-    this.visit = { run, until: t + VISIT_FOR, next: t + VISIT_FOR + VISIT_EVERY * (0.7 + Math.random() * 0.6) };
-    return run;
-  }
-
   // What everyone wants to be doing now.
   wanted(view) {
     const now = view.now;
@@ -803,10 +788,10 @@ export class Scene {
     else if (errand && errand.stage === "read") goal = { ...seat, pose: "read", mood: "focused" };
     else if (lead.state === "reviewing" && lead.run && this.seated(lead.run)) {
       goal = this.besideGoal(lead.run, "focused", "review");
-    } else if (["waiting", "idle"].includes(lead.state)) {
-      const visit = this.pickVisit(view);
-      if (visit) goal = this.besideGoal(visit, "happy", "visit");
+    } else if (lead.state === "dispatching" && lead.run && this.padOf(lead.run)) {
+      goal = this.besideGoal(lead.run, "happy", "hand"); // hands the ticket over, then goes back
     }
+    // Otherwise, waiting or idle included, the lead stays at its desk: it leaves only to review a run or hand one over.
     want.set("lead", { kind: isClaude ? "claude" : "other", color: isClaude ? CLAUDE_COLOR : "#5f6368", letter: (lead.name || "L").slice(0, 1).toUpperCase(), scale: 1.3, lead: true, goal });
     return want;
   }
