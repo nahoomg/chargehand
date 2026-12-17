@@ -86,6 +86,15 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC9.1** The guard hook blocks `git push`, a direct `agy` invocation, `--dangerously-skip-permissions`, and edits to `chargehand.toml` from the lead session. It allows ordinary commands and `chargehand ...`.
 - **AC9.2** The plugin manifest and marketplace file are valid JSON. Every file they reference exists. The skill and agent have valid frontmatter.
 
+**F12. Autopilot** (§4.1, §4.6, §6.9; added ahead of Phase 8)
+- **AC12.1** `run --feature F` dispatches F's ready tickets up to the free slots, waits, and dispatches again as slots free up. A ready ticket is dispatched when it has no run yet, or its newest run ended `conflict`, `changes_requested`, or `failed` with reason `gate_failed`, `worker_error`, `setup_failed`, `stall`, `timeout` or `quota`. After `stall` or `timeout` the note asks for smaller steps (§6.9). With `--notes-dir D`, `D/<feature>-<NN>.md` goes into the note too.
+- **AC12.2** It never dispatches a held ticket, whose newest run ended `failed` with reason `blocked`, `auth`, `permission_denied` or `supervisor_lost`, or `canceled`, unless `--retry T` names it (`feature/NN` or `NN`, repeatable), which releases it for one more dispatch. A ticket that isn't held is unaffected by `--retry`.
+- **AC12.3** It returns only at a decision point, printing one line of the JSON of §4.6.1 and exiting 0: a run of F is in `review`; a run of F has newly ended `blocked` (with the worker's question); a run has newly ended `auth` or `permission_denied` (it then dispatches nothing more); F is done; or nothing of F is active and nothing can be dispatched, either because of a cooldown longer than `--max-cooldown` (default 30m) or because the rest needs the human. Before it returns for a review or a question it fills the free slots. A blocked, auth or permission_denied run is reported once: on later calls its ticket is listed as held.
+- **AC12.4** A quota cooldown that ends within `--max-cooldown` is waited out, and dispatch resumes when it ends. `run` doesn't return for it.
+- **AC12.5** While F's runs are only working, failing and being retried, `run` doesn't return. With no decision point within `--timeout` (default 3h) it prints the JSON with `stop: "timeout"` and exits 3.
+- **AC12.6** Only one `run` per feature at a time: a second refuses with exit 4. SIGTERM, SIGHUP or SIGINT make `run` exit 128 plus the signal's number at its next safe point, never inside a dispatch. Its runs keep going, since their supervisors are detached, and the next `run` picks them up.
+- **AC12.7** `run` never reviews, accepts, rejects or pushes, and starts no process other than the supervisors that `dispatch` starts. It calls no model: reviews stay with the lead (ADR 0004).
+
 ### 3.3 Non-goals
 - Several accounts of one provider, account switching, or pooling quota (ADR 0001, ADR 0004).
 - Reading, copying or forwarding any provider's credentials, or calling its endpoints directly. A worker in API-key mode gets only the one variable named by `api_key_env`.
@@ -111,6 +120,7 @@ Cut in this order: `usage` (F6.2), `verify_merged` (AC5.5, default it to false),
 | `frontier [--feature F]` | Lists ready tickets only, in id order. |
 | `mark-done <ticket>` | Records a ticket as done outside Chargehand. |
 | `dispatch <ticket> [--feature F] [--note-file P]` | Starts a run (§6.2). Prints the run id. The note goes into the brief under "Notes from the lead". |
+| `run --feature F [--notes-dir D] [--retry T]... [--max-cooldown D] [--timeout D]` | The autopilot (§6.9): dispatches, waits and retries until a decision point, then prints one line of the JSON of §4.6.1. Exit 3 on `--timeout`. |
 | `status` | Lists runs (newest first): run, ticket, state, reason, gates, age. Also prints `slots_free` and `cooldown_until`. |
 | `wait [--any \| --all] [--timeout D] [RUN...]` | Blocks until watched runs leave the active states. Without RUN it watches all active runs, and returns at once when there are none. Default `--any --timeout 9m`. It always prints the JSON of §4.6. |
 | `show <run> [--brief \| --result \| --gates \| --diff \| --events \| --stderr \| --review] [--max-lines N]` | Prints one view of a run, truncated per AC8.2. Default `--result`. |
@@ -201,6 +211,8 @@ Notes:
   lock                      flock'd by dispatch, accept and the state transitions that change slots
   cooldown.json             {"until": "<iso8601>", "step": <int>}, kept until a run reaches review (§6.8)
   done.json                 mark-done records: {"<ticket>": {"at": "<iso8601>"}}
+  autopilot-<feature>.lock  flock'd by `run` for its whole life (§6.9)
+  autopilot-<feature>.json  {"reported": [<run-id>, ...]}: held runs `run` has already returned for
   runs/<run-id>/
     .chargehand-run         marker file containing the run id
     run.json                §4.5
@@ -287,6 +299,16 @@ Writes are atomic: write a temp file in the same directory, fsync, then rename.
 
 `status --json` uses the same shape, with every run in `finished` (newest first, at most 50) and `active` filled. For `wait`, `finished` holds the watched runs that left the active states. In both, `active` lists every active run of the repository.
 
+### 4.6.1 `run` JSON
+
+One line, with keys that would be empty or null left out:
+
+```json
+{"stop": "review", "feature": "calc", "review": [{"run": "calc-01-a1", "ticket": "calc/01", "gates": "pass", "summary": "Added sub() with two tests"}], "blocked": [{"run": "calc-03-a1", "ticket": "calc/03", "question": "Should div round half up or half to even?"}], "needs_human": [{"run": "calc-02-a1", "ticket": "calc/02", "reason": "auth", "detail": "authentication required"}], "dispatched": ["calc-02-a2"], "active": ["calc-02-a2"], "held": [{"ticket": "calc/03", "run": "calc-03-a1", "reason": "blocked"}], "exhausted": ["calc/04"], "waiting": ["calc/05"], "cooldown_until": "2027-01-20T10:00:00Z", "integration_branch": "crew/integration/calc", "base": "main"}
+```
+
+`stop` is `review`, `blocked`, `needs_human`, `cooldown`, `done`, `stuck` (nothing active, nothing to dispatch, and F isn't done) or `timeout`. `dispatched` holds the runs this call started. `waiting` lists tickets whose blockers aren't done. `integration_branch` and `base` are always there.
+
 ### 4.7 Worker brief (`brief.md`) and result schema (`schema.json`)
 
 The brief is rendered from this template. `{...}` fields are filled in; sections whose value is empty are left out. When `[verify] commands` is empty, step 3 of "How to work" is left out too, and the steps are renumbered.
@@ -365,8 +387,8 @@ The brief names the result's fields itself. With `--json-schema`, agy enforces t
 | 0 | Success |
 | 1 | Runtime error (git failed, bad config, I/O) |
 | 2 | Usage error (argparse) |
-| 3 | `wait` timed out with nothing finished |
-| 4 | Refused by policy (not ready, slots full, cooldown, attempts, gates, review, checked-out branch) |
+| 3 | `wait` timed out with nothing finished, or `run` reached `--timeout` |
+| 4 | Refused by policy (not ready, slots full, cooldown, attempts, gates, review, checked-out branch, another `run` for the feature) |
 | 5 | Merge conflict on `accept` |
 | 128+N | Stopped by signal N (`accept`, §6.7) |
 
@@ -615,6 +637,18 @@ Attempt counting: the ticket's runs in any final state except `quota`, `auth`, `
 - Cooldown: on a `quota` outcome, `step` is 0 if `cooldown.json` doesn't exist and its stored step plus 1 otherwise, and `until = now + min(5 * 2**step, 60)` minutes. When agy's error says when the quota resets (`Resets in 166h54m51s`, in the result's `error` or on stderr), `until` is that time instead (docs/SPIKE.md P6). The file stays after `until` passes, so the next quota outcome escalates; a cooldown runs only while `until` is in the future. A run reaching `review` deletes `cooldown.json`.
 - Usage: sum `usage` fields grouped by the UTC date of `ended_at`. Cost is `input_tokens / 1e6 * input_per_mtok + output_tokens / 1e6 * output_per_mtok`, and it's shown only if either price is above 0.
 
+### 6.9 Autopilot (`run`)
+
+`run --feature F` saves the lead's tokens: it does in code what the lead's loop did between decisions, so the lead wakes only to review or to decide. It holds `<state root>/autopilot-<feature>.lock` (a non-blocking flock; held means exit 4) and treats SIGTERM, SIGHUP and SIGINT as in `accept`. Each pass, at most once a second:
+1. Mark lost supervisors (AC3.7), then derive F's ticket states. For each ready ticket take its newest run: none, a retryable end (AC12.1), or held (AC12.2). Runs of F in `review`, and held runs not yet named in `<state root>/autopilot-<feature>.json`, are the decision points.
+2. If a held run is newly `auth` or `permission_denied`, return `needs_human`.
+3. If no cooldown runs, dispatch the dispatchable tickets in id order, up to `max_parallel` minus the repository's active runs, each through `dispatch` (§6.2) with its note: the notes file if any, then for `stall` or `timeout`, "The previous attempt ran out of time (<reason>). Work in smaller steps: run the tests and commit after each small change, so progress is saved and the run keeps printing output." A refusal that a cooldown, a full slot or a changed ticket state doesn't explain returns `needs_human`.
+4. If a run is in `review`, return `review`; else if a held run is newly `blocked`, return `blocked`. Record the reported held runs in `autopilot-<feature>.json` first.
+5. With nothing of F active: return `done` if every ticket is done. If tickets are dispatchable but a cooldown stops them, sleep while it ends within `--max-cooldown`, else return `cooldown`. If they wait only on other features' runs for a slot, sleep. Otherwise return `stuck`.
+6. Sleep a second and start over, or return `timeout` once `--timeout` has passed.
+
+The lead's part stays the same: the `chargehand-reviewer` subagent reviews, then the lead runs `review`, `accept` or `reject`, and starts `run` again. The autopilot never calls `claude` or any other model (ADR 0004).
+
 ## 7. Security and compliance rules
 - Workers run only the unmodified `agy` binary (ADR 0001). Chargehand never opens files in the agy state directory. It only bind-mounts that directory in place.
 - One login per machine user. No feature, setting or doc may switch or rotate accounts.
@@ -762,7 +796,9 @@ Tests marked `bwrap` or `gitleaks` skip, with a reason, when the tool is missing
 - It emits agy's shapes (§6.3): `{"event": "init", ...}`, two `{"event": "step_update", ...}` lines and `{"event": "result", "result": {...}}` with usage, or the envelope alone with `--output-format json`.
 - Without a plan entry for the ticket, its actions are to write `fake-<feature>-<NN>.txt`, then commit.
 - If `FAKE_AGY_LOG_DIR` is set, it writes its argv, environment and working directory to `<dir>/<pid>.json`, never into the clone. The record also says whether stdin was a terminal, how the brief arrived, and what the `hang`, `push` and `escape` scenarios did.
-- The worker's environment is scrubbed (AC3.1), so test configs list `FAKE_AGY_SCENARIO`, `FAKE_AGY_PLAN`, `FAKE_AGY_SECONDS` and `FAKE_AGY_LOG_DIR` in `[sandbox] env_allow`. That's the only way those variables reach the fake.
+- The worker's environment is scrubbed (AC3.1), so test configs list `FAKE_AGY_SCENARIO`, `FAKE_AGY_SCRIPT`, `FAKE_AGY_PLAN`, `FAKE_AGY_SECONDS` and `FAKE_AGY_LOG_DIR` in `[sandbox] env_allow`. That's the only way those variables reach the fake.
+
+- `FAKE_AGY_SCRIPT` points to a JSON file mapping ticket id to a list of scenarios, one per attempt (the attempt comes from the brief's run id). It overrides `FAKE_AGY_SCENARIO` for the attempts it lists, so one autopilot test can mix outcomes.
 
 `FAKE_AGY_SCENARIO` selects the behaviour:
 
