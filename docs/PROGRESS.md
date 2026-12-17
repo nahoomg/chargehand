@@ -419,3 +419,35 @@ Append one entry per session, newest at the bottom. Keep each entry short and fa
 - **Deviations:** Phase 8's other parts are untouched: the no-lead reviewer step, `--max-runs`, `--dry-run`, `status --watch`, and the lead procedure for other agents.
 - **Open issues:** not yet run from a real Claude Code session; the background-task wake is the same mechanism as PR #11's.
 - **Exact next step:** merge PR #11, then this PR, then measure lead tokens per ticket on the next real feature.
+
+### 2026-12-17 — MCP server for any lead (`chargehand mcp`), ahead of Phase 8
+- **Done:** `chargehand mcp [--repo P]`, a stdio MCP server, so Codex, Gemini CLI, Cursor and Claude Desktop can lead as well as Claude Code (SPEC F13, AC13.1–AC13.6, §4.9; ADR 0006). It's stacked on PR #12, the autopilot.
+  - **Protocol:** JSON-RPC 2.0, one message per line, standard library only.
+    - Earlier clients get `initialize`, `notifications/initialized` and `ping` (2025-11-25, 2025-06-18, 2025-03-26).
+    - 2026-07-28 clients get `server/discover` and the version in each request's `_meta`. A wrong version gets -32022.
+    - stdout carries protocol messages only: `cli` points `sys.stdout` at stderr before serving.
+  - **Tools:** `tickets`, `frontier`, `status`, `show`, `dispatch`, `wait`, `run`, `review`, `accept`, `reject`, `cancel`, `doctor` and `usage`.
+    - Each runs `python -m chargehand --repo R --json <command>` as a child through `proc.run_streaming`, with its own process group, a time limit and kill-on-end.
+    - Results are compact JSON with the CLI's exit codes, given as `isError` with `exit_code` and `meaning`.
+    - There's no `init`, `clean`, `mark-done` or `doctor --live`, nothing that pushes, and nothing that runs a named command or agent.
+  - **CLI change:** `dispatch`, `review`, `accept` (including its conflict paths), `reject` and `cancel` print JSON with `--json`.
+  - **Waiting:**
+    - `wait` and `run` block on their own threads, defaulting to 9m and 30m, capped at 1h. Meanwhile the server answers `ping` and other calls.
+    - `notifications/cancelled`, end of stdin, SIGTERM, SIGHUP or SIGINT stop a call's group: SIGTERM, then SIGKILL after 5s.
+    - A canceled `dispatch`, `review`, `reject` or `cancel` finishes, and its response is dropped.
+  - **Docs:** the README shows how to add the server to Claude Code, Codex and Gemini CLI, including their tool timeouts. ADR 0004's "no MCP server" now points to ADR 0006.
+- **Verification:** `make check` exited 0 (750 passed). `tests/test_mcp.py` (10 tests) drives the server as a subprocess through a fake client over pipes, with `tests/fake_agy.py` as the worker: both protocol eras, errors, the toy feature through `run`, then reject, run, review and accept, wait timeouts, cancellation, EOF and SIGTERM.
+- **Decisions and why:**
+  - **A child per call, not in-process calls:**
+    - `run`, `accept` and `doctor` stop safely on signals, which Python allows only in the main thread.
+    - Killing a child's group is a clean cancel.
+    - The CLI stays the one source of logic and exit codes.
+  - **ADR number:** 0006, because `ui-live-view` (PR #9) holds a proposed 0005.
+  - **Both protocol eras:** the current spec is 2026-07-28 (stateless, no `initialize` or `ping`), but today's clients still open with `initialize`.
+  - **The stdin reader uses `os.read` on the descriptor:** a daemon thread blocked in a buffered read made Python abort at exit after SIGTERM.
+- **Deviations:** `models` and `pick` aren't on this base (they're in PR #9), so there are no tools for them.
+- **Open issues:**
+  - Not yet tried from a real Codex, Gemini CLI or Claude Code session.
+  - The Gemini CLI `timeout` key (milliseconds) is from its docs and wasn't checked against an installed CLI.
+- **Quota:** no agy prompts.
+- **Exact next step:** merge PR #11, then #12, then this PR. Then add the server to Codex with the README's snippet, and lead the toy feature from there.

@@ -52,6 +52,44 @@ bash scripts/demo.sh
 
 `chargehand status`, `wait`, `show`, `review`, `accept`, `reject`, `cancel`, `usage` and `clean` are the lead's interface. `chargehand --help` lists them, and SPEC §4.1 describes each.
 
+## Lead from any MCP client
+`chargehand mcp` serves one repository's lead tools over stdio: `tickets`, `frontier`, `status`, `show`, `dispatch`, `wait`, `run` (the autopilot), `review`, `accept`, `reject`, `cancel`, `doctor` and `usage` (SPEC §4.9). Nothing in it pushes, edits `chargehand.toml` or runs a command you name.
+
+`wait` and `run` block until something needs you, for up to an hour per call. Raise the client's tool timeout to match, or ask for shorter calls with `timeout_seconds`.
+
+Claude Code (`MCP_TOOL_TIMEOUT` is in milliseconds):
+
+```bash
+claude mcp add chargehand -- chargehand mcp --repo /absolute/path/to/repo
+```
+
+Codex, in `~/.codex/config.toml` or a trusted project's `.codex/config.toml`:
+
+```toml
+[mcp_servers.chargehand]
+command = "chargehand"
+args = ["mcp", "--repo", "/absolute/path/to/repo"]
+tool_timeout_sec = 3700  # the default, 60, is too short for wait and run
+```
+
+Or `codex mcp add chargehand -- chargehand mcp --repo /absolute/path/to/repo`, then add `tool_timeout_sec` to the table it writes.
+
+Gemini CLI, in `~/.gemini/settings.json` or the project's `.gemini/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "chargehand": {
+      "command": "chargehand",
+      "args": ["mcp", "--repo", "/absolute/path/to/repo"],
+      "timeout": 3700000
+    }
+  }
+}
+```
+
+Cursor and Claude Desktop take the same `command` and `args` in their MCP settings.
+
 ## Configuration
 `chargehand.toml` is committed in your repository, and only you edit it: the guard hook stops the lead from changing it. The defaults are in SPEC §4.2. The settings you're most likely to change:
 - `[worker]`: `max_parallel` (default 2), `hard_timeout` and `stall_timeout`, and `model` and `effort`.
