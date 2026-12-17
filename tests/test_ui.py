@@ -482,3 +482,32 @@ def test_ac13_12_snapshot_and_text_page_show_the_activity(repo, server):
     assert snap["lead"]["activity"] == "Building the parser"
     server.app.hub.refresh()
     assert "Building the parser" in request(server, "GET", "/text")[2].decode()
+
+
+def test_ac13_12_activity_follows_the_apps_task_list(repo, capsys, monkeypatch):
+    """The Claude app's task list (`update_plan`) is the text beside its spinner."""
+
+    def send(tool_input: dict, tool: str = lead.PLAN_TOOL) -> None:
+        event = {"hook_event_name": "PostToolUse", "tool_name": tool, "tool_input": tool_input}
+        monkeypatch.setattr("sys.stdin", __import__("io").StringIO(json.dumps(event)))
+        assert run_cli(capsys, "--repo", repo.root, "activity")[0] == 0
+
+    send({"items": [
+        {"content": "Accept ticket 01 and dispatch the next", "status": "in_progress"},
+        {"content": "Review run alarms-02-a1", "status": "pending"},
+    ]})  # fmt: skip
+    send({"advance": True})
+    send({"start": 1})
+    send({"done": [1]})  # nothing in progress: nothing new to show
+    send(
+        {"taskId": "3", "status": "in_progress", "activeForm": "Building the parser"}, "TaskUpdate"
+    )
+    texts = [e.get("text") for e in lead.read_tail(repo.state_root) if e["cmd"] == "activity"]
+    assert texts == [
+        "Accept ticket 01 and dispatch the next",
+        "Review run alarms-02-a1",
+        "Accept ticket 01 and dispatch the next",
+        "Building the parser",
+    ]
+    pre = {"hook_event_name": "PreToolUse", "tool_name": lead.PLAN_TOOL, "tool_input": {}}
+    assert lead.phrase(pre) is None

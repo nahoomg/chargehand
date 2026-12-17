@@ -547,12 +547,24 @@ def cmd_activity(args: argparse.Namespace) -> int:
     every tool call, so it prints nothing and exits 0 whatever happens."""
     try:
         event = json.loads(sys.stdin.read(1 << 20))
-        text = lead.phrase(event)
-        if text is None:
+        if not isinstance(event, dict):
             return 0
         cwd = event.get("cwd") if isinstance(event.get("cwd"), str) else None
         repo = Repo.discover(Path(args.repo or cwd or Path.cwd()))
-        lead.log(repo, "activity", text=text)
+        text = lead.phrase(event)
+        if event.get("tool_name") in (lead.PLAN_TOOL, "TaskUpdate"):
+            plan_path = repo.state_root / lead.PLAN_FILE
+            try:
+                saved = json.loads(plan_path.read_text(encoding="utf-8"))
+                steps, status = list(saved["steps"]), list(saved["status"])
+            except (OSError, ValueError, KeyError, TypeError):
+                steps, status = [], []
+            text = lead.plan_phrase(event, steps, status)
+            plan_path.parent.mkdir(parents=True, exist_ok=True)
+            plan_path.write_text(json.dumps({"steps": steps, "status": status}), encoding="utf-8")
+        if text is None:
+            return 0
+        lead.log(repo, "activity", text=lead.clean(text))
     except (ValueError, OSError, ChargehandError):
         pass
     return 0

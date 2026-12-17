@@ -85,6 +85,10 @@ _TOOL_PHRASES = {
     "Agent": "Handing work to a subagent",
     "TodoWrite": None,  # PostToolUse reads its task in progress
 }
+# The Claude desktop app's task list: its step in progress is the text beside the spinner.
+PLAN_TOOL = "mcp__ccd_turn__update_plan"
+_QUIET_TOOLS = frozenset({PLAN_TOOL, "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"})
+PLAN_FILE = "lead-plan.json"
 
 
 def name() -> str:
@@ -170,6 +174,8 @@ def phrase(event: object) -> str | None:
         return "Waiting for you"
     if not isinstance(tool, str):
         return None
+    if tool in _QUIET_TOOLS:
+        return None  # plan_phrase reads these
     if hook == "PostToolUse":
         if tool != "TodoWrite":
             return None
@@ -194,6 +200,48 @@ def phrase(event: object) -> str | None:
     if tool.startswith("mcp__"):
         return f"Using {tool.rsplit('__', 1)[-1].replace('_', ' ')}"
     return f"Using {tool}"
+
+
+def plan_phrase(event: object, steps: list[str], status: list[str]) -> str | None:
+    """The step in progress after a task-list update, keeping `steps` and `status` in step.
+
+    It reads the Claude desktop app's `update_plan` (a whole list, or advance, done and
+    start by 1-based number) and Claude Code's TaskUpdate. Only step titles are kept.
+    """
+    if not isinstance(event, dict) or event.get("hook_event_name") != "PostToolUse":
+        return None
+    tool = event.get("tool_name")
+    given = event.get("tool_input")
+    given = given if isinstance(given, dict) else {}
+    if tool == "TaskUpdate":
+        if given.get("status") != "in_progress":
+            return None
+        active = given.get("activeForm") or given.get("subject")
+        return active.strip() if isinstance(active, str) and active.strip() else None
+    if tool != PLAN_TOOL:
+        return None
+    items = given.get("items")
+    if isinstance(items, list):
+        steps[:] = [str(i.get("content", "")) if isinstance(i, dict) else "" for i in items]
+        status[:] = [
+            str(i.get("status", "pending")) if isinstance(i, dict) else "pending" for i in items
+        ]
+    for n in given.get("done") or ():
+        if isinstance(n, int) and 1 <= n <= len(status):
+            status[n - 1] = "completed"
+    if given.get("advance") is True and status:
+        if "in_progress" in status:
+            status[status.index("in_progress")] = "completed"
+        if "pending" in status:
+            status[status.index("pending")] = "in_progress"
+    start = given.get("start")
+    if isinstance(start, int) and 1 <= start <= len(status):
+        status[:] = ["completed" if s == "in_progress" else s for s in status]
+        status[start - 1] = "in_progress"
+    for step, state_ in zip(steps, status):
+        if state_ == "in_progress" and step.strip():
+            return step.strip()
+    return None
 
 
 def _command_phrase(command: str) -> str:

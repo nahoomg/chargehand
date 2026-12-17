@@ -44,7 +44,7 @@
         ]
       },
       {
-        "matcher": "TodoWrite",
+        "matcher": "TodoWrite|TaskUpdate|mcp__ccd_turn__update_plan",
         "hooks": [
           {
             "type": "command",
