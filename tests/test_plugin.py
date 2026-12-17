@@ -440,6 +440,51 @@ def test_ac9_1_guard_matches_launchers_by_their_words(launcher_repo, command, sh
         assert (code, err) == (2, f"Blocked by the Chargehand guard: {message}\n")
 
 
+FIXED_ARGS_TOML = """\
+[agents.mine]
+kind = "command"
+binary = "my-agent"
+args = ["run", "--model", "sonnet", "{prompt_file}"]
+
+[agents.script]
+kind = "command"
+binary = "python3"
+args = ["my_agent.py", "--model", "sonnet", "{prompt_file}"]
+
+[agents.uv]
+kind = "command"
+binary = "uv"
+args = ["run", "--quiet", "uv-agent", "{prompt_file}"]
+"""
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        # A command agent is its program: its args change from call to call.
+        ("my-agent --task x", "my-agent"),
+        ("my-agent run x", "my-agent"),
+        ("my-agent exec --model opus x", "my-agent"),
+        # One run by an interpreter or a launcher is the script, module or package it runs.
+        ("python3 my_agent.py x", "python3 my_agent.py"),
+        ("python3 my_agent.py --model opus x", "python3 my_agent.py"),
+        ("uv run uv-agent x", "uv run uv-agent"),
+        ("uv run chargehand status", None),
+        ("python3 other.py --model sonnet", None),
+    ],
+)
+def test_ac9_1_guard_ignores_a_command_agents_changing_args(tmp_path, command, shown):
+    repo = tmp_path / "fixed"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "chargehand.toml").write_text(FIXED_ARGS_TOML)
+    code, err = guard({**bash(command), "cwd": str(repo)})
+    if shown is None:
+        assert (code, err) == (0, "")
+    else:
+        message = f"start workers with `chargehand dispatch`, not by running {shown} directly."
+        assert (code, err) == (2, f"Blocked by the Chargehand guard: {message}\n")
+
+
 SCRIPT_AGENT_TOML = """\
 [agents.mine]
 kind = "command"

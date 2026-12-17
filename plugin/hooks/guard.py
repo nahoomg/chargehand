@@ -93,12 +93,14 @@ CONFIG_KEY = re.compile(r"\s*(binary|kind)\s*=\s*[\"']([^\"']*)[\"']")
 CONFIG_ARGS = re.compile(r"\s*args\s*=\s*\[(.*)\]")  # a one-line array, in the line scan
 QUOTED = re.compile(r"\"([^\"]*)\"|'([^']*)'")
 PLACEHOLDER = re.compile(r"\{[a-z_]+\}")  # a command agent's {prompt_file} and the like
-# Programs that run many things: a command agent run by one alone is told apart only by
-# the fixed words of its args, and isn't blocked when it has none.
+# Programs that run many things: a command agent run by one is told apart by the script,
+# module or package it starts, and isn't blocked when it names none.
 GENERIC = SHELLS | {
     "python", "python3", "node", "nodejs", "deno", "bun", "npx", "npm", "pnpm", "yarn",
     "uv", "uvx", "pipx", "ruby", "perl", "php", "java",
 }  # fmt: skip
+# Words by which a launcher such as `uv run` or `npm exec` starts the program after them.
+LAUNCH_VERBS = {"run", "exec", "x", "dlx", "tool"}
 
 
 def fallback(name: str) -> re.Pattern[str]:
@@ -177,19 +179,33 @@ def configured_binaries(event: dict) -> list[tuple[str, ...]]:
             words = shlex.split(binary)
         except ValueError:
             words = binary.split()
-        entries = []
-        # Its program, then its other words that aren't flags, like npx's package, and for a
-        # command agent its args' fixed words, like a script that python3 runs.
-        fixed = [w for w in words[1:] if not w.startswith("-")]
-        if kind == "command":
-            fixed += [w for w in args if not w.startswith("-") and not PLACEHOLDER.search(w)]
         program = Path(words[0]).name if words else ""
-        if program and not (kind == "command" and program in GENERIC and not fixed):
-            entries.append((program, *fixed))
+        entries = []
+        if kind == "command" and program in GENERIC:  # an interpreter or a launcher
+            if started := identity([*words[1:], *args]):
+                entries.append((program, *started))
+        elif program:  # its program, then its other words that aren't flags, like npx's package
+            entries.append((program, *(word for word in words[1:] if not word.startswith("-"))))
         if kind in KIND_PROGRAMS:  # the kind's own program too, whatever its binary says
             entries.append((kind,))
         found += [entry for entry in entries if entry not in found]
     return found
+
+
+def identity(words: list[str]) -> list[str]:
+    """What tells apart a command agent that an interpreter or launcher runs, from the words
+    after the program in its binary and then its args: any launcher verbs such as uv's
+    `run`, then the first word that's no verb, option or placeholder, the script, module
+    or package. Nothing when there's no such word, since the interpreter alone runs many
+    things. The words after that, like an option's value, can change from call to call."""
+    found = []
+    for word in words:
+        if word.startswith("-") or PLACEHOLDER.search(word):
+            continue
+        found.append(word)
+        if word not in LAUNCH_VERBS:
+            return found
+    return []
 
 
 def runs_binary(head: str, rest: list[str], binary: tuple[str, ...]) -> bool:
