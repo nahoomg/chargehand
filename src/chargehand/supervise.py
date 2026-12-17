@@ -27,7 +27,7 @@ from chargehand import (
     state,
     workspace,
 )
-from chargehand.config import Config, format_duration
+from chargehand.config import Agent, Config, format_duration
 from chargehand.errors import ChargehandError, ProcError
 from chargehand.paths import Repo
 
@@ -36,7 +36,6 @@ from chargehand.paths import Repo
 LOCK_TIMEOUT = 600.0
 SETUP_TAIL = 200  # lines of a failing setup command's output kept for the feedback
 STDERR_TAIL = 1 << 20  # bytes at the end of stderr.log that the classifier reads
-EVENTS_MAX = 1 << 24  # bytes of events.ndjson read when looking for a `json` envelope
 
 
 def spawn(repo: Repo, run_id: str) -> int:
@@ -151,7 +150,8 @@ class Supervisor:
             return
         try:
             cfg = config.load(self.repo.root)
-            # dispatch chose the mode and recorded it (AC7.3).
+            # dispatch chose the agent and the mode, and recorded them (AC10.2, AC7.3).
+            agent = adapter.agent_named(cfg, current.agent or config.WORKER_AGENT)
             mode = current.sandbox or sandbox.choose(cfg.sandbox).mode
         except ChargehandError as e:
             self.end("failed", reason="setup_failed", detail=str(e))
@@ -160,7 +160,7 @@ class Supervisor:
         if self.setup(cfg, mode):
             # What the setup commands left, so only the worker is blamed for later changes.
             setup_config = workspace.git_config(self.repo, self.run_id)
-            self.work(cfg, current, mode, setup_config)
+            self.work(cfg, agent, current, mode, setup_config)
 
     def setup(self, cfg: Config, mode: str) -> bool:
         """Run the `[setup] commands` in the clone, in the run's sandbox (SPEC §6.3 step 2).
@@ -200,20 +200,28 @@ class Supervisor:
                 return False
         return True
 
-    def work(self, cfg: Config, current: state.Run, mode: str, setup_config: bytes | None) -> None:
-        """Run the worker, fetch its branch back, classify the outcome, then gate it.
+    def work(
+        self,
+        cfg: Config,
+        agent: Agent,
+        current: state.Run,
+        mode: str,
+        setup_config: bytes | None,
+    ) -> None:
+        """Run the agent's worker, fetch its branch back, classify the outcome, then gate it.
 
         In bwrap mode the worker's filtered session bus runs only while the worker does.
         """
-        results: list[dict] = []
         events_path, stderr_path = self.run_dir / paths.EVENTS, self.run_dir / paths.STDERR
-        address = sandbox.session_bus() if mode == "bwrap" else None
+        reader = adapter.reader(agent)
+        wanted = mode == "bwrap" and adapter.wants_bus(agent)
+        address = sandbox.session_bus() if wanted else None
         with contextlib.ExitStack() as stack:
             try:
                 bus = stack.enter_context(
                     sandbox.worker_bus(address, log_path=self.run_dir / paths.SUPERVISOR_LOG)
                 )
-                command = adapter.build(cfg, self.run_id, self.run_dir, mode, bus)
+                command = adapter.build(cfg, self.run_id, self.run_dir, mode, bus, agent)
             except (ChargehandError, OSError) as e:
                 self.end("failed", reason="worker_error", detail=f"can't start the worker: {e}")
                 return
@@ -223,14 +231,13 @@ class Supervisor:
             def on_stdout(line: str) -> None:
                 events.write(line + "\n")
                 events.flush()
-                if (found := classify.result_of(line)) is not None:
-                    results.append(found)
+                reader.feed(line)
 
             def on_stderr(line: str) -> None:
                 errors.write(line + "\n")
                 errors.flush()
 
-            log(f"worker in {mode} mode: {command.argv[0]}")
+            log(f"{agent.name} worker in {mode} mode: {command.argv[0]}")
             try:
                 finished = proc.run_streaming(
                     command.argv,
@@ -240,18 +247,22 @@ class Supervisor:
                     input_text=command.input_text,
                     on_stdout=on_stdout,
                     on_stderr=on_stderr,
-                    hard_timeout=cfg.worker.hard_timeout,
-                    stall_timeout=cfg.worker.stall_timeout,
+                    hard_timeout=agent.hard_timeout,
+                    stall_timeout=agent.stall_timeout,
                     on_start=self.started,
                     canceled=self.canceled,
                 )
             except ProcError as e:  # it couldn't start, or its group wouldn't die
                 fetch_back_quietly(self.repo, current)
-                self.end("failed", reason="worker_error", detail=str(e))
+                self.end("failed", reason="worker_error", detail=self.planted(command) or str(e))
                 return
         killed = f", stopped for {finished.killed}" if finished.killed else ""
         log(f"worker exited {finished.returncode}{killed} after {finished.seconds:.1f}s")
-        result = results[-1] if results else classify.envelope(_head(events_path, EVENTS_MAX))
+        if planted := self.planted(command):
+            fetch_back_quietly(self.repo, current)
+            self.end("failed", reason="worker_error", detail=planted)
+            return
+        result = reader.result(self.run_dir)
         if result is not None:
             state.write_json(self.run_dir / paths.RESULT, result)
         output = result.get("structured_output") if result is not None else None
@@ -276,13 +287,15 @@ class Supervisor:
             returncode=finished.returncode,
             result=result,
             stderr=stderr,
-            worker=cfg.worker,
+            worker=agent,
             schema=brief.SCHEMA,
         )
         if outcome.reason == "quota":  # before the run ends, so its end shows the cooldown
             error = str(result.get("error") or "") if result is not None else ""
-            ends = cooldown.start(self.repo, f"{error}\n{stderr}", lock_timeout=LOCK_TIMEOUT)
-            log(f"quota: dispatch waits until {ends}")
+            text = f"{error}\n{stderr}"
+            account = config.account_of(agent)
+            ends = cooldown.start(self.repo, text, lock_timeout=LOCK_TIMEOUT, account=account)
+            log(f"quota: dispatch waits for {account} until {ends}")
         if outcome.reason is None and self.canceled():
             outcome = classify.Outcome("canceled", "canceled after the worker finished")
         if outcome.reason == "canceled":
@@ -294,10 +307,29 @@ class Supervisor:
             )
             return
         current = self.move("gating", **changes)
-        self.gate(cfg, current, git_changes, outcome.output)
+        self.gate(cfg, agent, current, git_changes, outcome.output)
+
+    def planted(self, command: adapter.WorkerCommand) -> str | None:
+        """Why the run fails if the worker created config its CLI would load on the host,
+        which is then moved aside (SPEC §6.5), else None."""
+        try:
+            moved = sandbox.planted(command.watched, self.run_id)
+        except OSError as e:
+            return f"the worker created config outside its sandbox, which can't be moved: {e}"
+        if not moved:
+            return None
+        log(f"moved aside what the worker created in its state directories: {moved}")
+        return "the worker created config its CLI would load: moved aside to " + ", ".join(
+            str(path) for path in moved
+        )
 
     def gate(
-        self, cfg: Config, current: state.Run, git_changes: list[str], output: dict | None
+        self,
+        cfg: Config,
+        agent: Agent,
+        current: state.Run,
+        git_changes: list[str],
+        output: dict | None,
     ) -> None:
         """Run the gates; the run goes to review only when none failed (AC4.6)."""
         report = gates.run_all(
@@ -321,7 +353,9 @@ class Supervisor:
             ]
             self.end("failed", reason="gate_failed", detail=detail, evidence=evidence, gates="fail")
         else:
-            cooldown.clear(self.repo, lock_timeout=LOCK_TIMEOUT)  # a run got through (AC6.1)
+            # A run on its account got through (AC6.1).
+            account = config.account_of(agent)
+            cooldown.clear(self.repo, lock_timeout=LOCK_TIMEOUT, account=account)
             self.move("review", gates="pass")
 
     def started(self, pgid: int) -> None:
@@ -369,14 +403,5 @@ def _tail(path: Path, size: int) -> str:
             f.seek(0, os.SEEK_END)
             f.seek(max(0, f.tell() - size))
             return f.read().decode("utf-8", errors="replace")
-    except FileNotFoundError:
-        return ""
-
-
-def _head(path: Path, size: int) -> str:
-    """The first `size` bytes of a file, decoded with replacement characters."""
-    try:
-        with path.open("rb") as f:
-            return f.read(size).decode("utf-8", errors="replace")
     except FileNotFoundError:
         return ""

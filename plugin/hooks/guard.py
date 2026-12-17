@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """PreToolUse guard for Chargehand lead sessions (AC9.1).
 
-Blocks `git push`, running `agy` directly (also behind `env`, `nohup`, `command`, `exec`
-and the like, or inside `sh -c`), `--dangerously-skip-permissions`, and edits to
-chargehand.toml. Exit 2 blocks the tool call and shows the message to Claude; exit 0
-allows it. It fails closed: input that isn't a JSON object with the expected fields
-blocks the call, and so does any error in the guard itself, since Claude Code treats a
-crash's exit 1 as allow. hooks.json's `"onFailure": "block"` (Claude Code 2.1.295 or
-later) covers a guard that can't start or times out. Set CHARGEHAND_ALLOW_CONFIG_EDIT=1
-when starting Claude Code to let the session edit chargehand.toml.
+Blocks `git push`, running `agy` or any agent binary that the repo's chargehand.toml
+configures directly (also behind `env`, `nohup`, `command`, `exec` and the like, or inside
+`sh -c`), `--dangerously-skip-permissions`, and edits to chargehand.toml. Exit 2 blocks
+the tool call and shows the message to Claude; exit 0 allows it. It fails closed: input
+that isn't a JSON object with the expected fields blocks the call, and so does any error
+in the guard itself, since Claude Code treats a crash's exit 1 as allow. hooks.json's
+`"onFailure": "block"` (Claude Code 2.1.295 or later) covers a guard that can't start or
+times out. Set CHARGEHAND_ALLOW_CONFIG_EDIT=1 when starting Claude Code to let the
+session edit chargehand.toml.
 
 It guards against mistakes, not against someone set on getting around it: a command
 built at run time, such as `$(echo agy)`, gets through. It runs under whatever `python3` is
@@ -22,6 +23,7 @@ import os
 import re
 import shlex
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 PUSH = re.compile(r"\bgit(\s+(-C\s+\S+|-c\s+\S+|--[\w-]+(=\S+)?))*\s+push\b")
@@ -32,11 +34,42 @@ WRITES = re.compile(
 )
 EDIT_TOOLS = ("Edit", "Write", "NotebookEdit")
 
-# Commands that run the words after them as a command.
-WRAPPERS = {
-    "env", "nohup", "command", "exec", "builtin", "time", "nice", "ionice", "setsid",
-    "stdbuf", "timeout", "xargs", "sudo", "doas", "chrt", "taskset", "flock", "unbuffer",
+# Commands that run the words after them as a command: for each, its options that take
+# the next word as their value, and how many words it takes before its command, such as
+# timeout's duration, flock's lock file, chrt's priority and taskset's mask.
+WRAPPER_SYNTAX = {
+    "env": ({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}, 0),
+    "nohup": (set(), 0),
+    "command": (set(), 0),
+    "exec": ({"-a"}, 0),
+    "builtin": (set(), 0),
+    "time": ({"-f", "--format", "-o", "--output"}, 0),
+    "nice": ({"-n", "--adjustment"}, 0),
+    "ionice": (
+        {"-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"},
+        0,
+    ),
+    "setsid": (set(), 0),
+    "stdbuf": ({"-i", "--input", "-o", "--output", "-e", "--error"}, 0),
+    "timeout": ({"-s", "--signal", "-k", "--kill-after"}, 1),
+    "xargs": (
+        {"-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-L", "--max-lines", "-n",
+         "--max-args", "-P", "--max-procs", "-s", "--max-chars", "--process-slot-var"},
+        0,
+    ),
+    "sudo": (
+        {"-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir", "-h", "--host",
+         "-p", "--prompt", "-r", "--role", "-t", "--type", "-U", "--other-user", "-T",
+         "--command-timeout", "-R", "--chroot"},
+        0,
+    ),
+    "doas": ({"-u", "-C"}, 0),
+    "chrt": (set(), 1),
+    "taskset": (set(), 1),
+    "flock": ({"-w", "--wait", "--timeout", "-E", "--conflict-exit-code"}, 1),
+    "unbuffer": (set(), 0),
 }  # fmt: skip
+WRAPPERS = set(WRAPPER_SYNTAX)
 SHELLS = {"sh", "bash", "dash", "zsh", "ksh"}
 # Commands that run a string as a shell command: `-c` and combined forms like -lc, or
 # `script --command`. `script -qc "agy ..." /dev/null` is a common way to give a pty.
@@ -51,12 +84,119 @@ GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--c
 SUBSTITUTION_START = re.compile(r"[$<>]\(")
 BACKQUOTED = re.compile(r"`([^`]*)`")
 MAX_DEPTH = 5  # nesting levels before the guard gives up and blocks
-# The fallback when the command doesn't split into words, as with a heredoc's apostrophe.
-AGY = re.compile(
-    r"(^|[;&|(`\n]|\$\()\s*"
-    rf"(({'|'.join(sorted(WRAPPERS | SHELLS))})\b[^;&|\n]*\s)?"
-    r"['\"]?(\S*/)?agy['\"]?(\s|$)"
-)
+AGY = ("agy",)
+KIND_PROGRAMS = ("agy", "codex", "claude", "gemini")  # each kind's own program
+# Each kind's default binary, all blocked when chargehand.toml can't be read (AC9.1).
+DEFAULT_BINARIES = tuple((kind,) for kind in KIND_PROGRAMS)
+CONFIG_TABLE = re.compile(r"\s*\[\s*([A-Za-z0-9_.-]+)\s*\]")
+CONFIG_KEY = re.compile(r"\s*(binary|kind)\s*=\s*[\"']([^\"']*)[\"']")
+CONFIG_ARGS = re.compile(r"\s*args\s*=\s*\[(.*)\]")  # a one-line array, in the line scan
+QUOTED = re.compile(r"\"([^\"]*)\"|'([^']*)'")
+PLACEHOLDER = re.compile(r"\{[a-z_]+\}")  # a command agent's {prompt_file} and the like
+# Programs that run many things: a command agent run by one alone is told apart only by
+# the fixed words of its args, and isn't blocked when it has none.
+GENERIC = SHELLS | {
+    "python", "python3", "node", "nodejs", "deno", "bun", "npx", "npm", "pnpm", "yarn",
+    "uv", "uvx", "pipx", "ruby", "perl", "php", "java",
+}  # fmt: skip
+
+
+def fallback(name: str) -> re.Pattern[str]:
+    """`name` run as a command, for when the command doesn't split into words, as with a
+    heredoc's apostrophe."""
+    return re.compile(
+        r"(^|[;&|(`\n]|\$\()\s*"
+        rf"(({'|'.join(sorted(WRAPPERS | SHELLS))})\b[^;&|\n]*\s)?"
+        rf"['\"]?(\S*/)?{re.escape(name)}['\"]?(\s|$)"
+    )
+
+
+def find_config(event: dict) -> Path | None:
+    """The repo's chargehand.toml, from the hook's cwd or CLAUDE_PROJECT_DIR upwards to the
+    repository's top."""
+    for start in (event.get("cwd"), os.environ.get("CLAUDE_PROJECT_DIR")):
+        if not isinstance(start, str) or not start:
+            continue
+        for folder in (Path(start), *Path(start).parents):
+            if (folder / "chargehand.toml").is_file():
+                return folder / "chargehand.toml"
+            if (folder / ".git").exists():
+                break
+    return None
+
+
+def agent_binaries(text: str) -> list[tuple[str, str, list[str]]]:
+    """Each agent's `binary`, kind and `args` in chargehand.toml: [worker]'s, and each
+    [agents.<name>] table's, its binary being its kind when it names none. tomllib reads
+    the file where Python has it (3.11 and later), and a line scan, which takes `args`
+    only as a one-line array, where it doesn't. Bad TOML raises ValueError."""
+    try:
+        import tomllib  # absent before Python 3.11
+    except ImportError:
+        tables: dict[str, dict[str, object]] = {}
+        current = None
+        for line in text.splitlines():
+            if match := CONFIG_TABLE.match(line):
+                worker_or_agent = match[1] == "worker" or match[1].startswith("agents.")
+                current = match[1] if worker_or_agent else None
+                tables.setdefault(current or "", {})
+            elif current and (match := CONFIG_KEY.match(line)):
+                tables[current][match[1]] = match[2]
+            elif current and (match := CONFIG_ARGS.match(line)):
+                tables[current]["args"] = [a or b for a, b in QUOTED.findall(match[1])]
+        tables.pop("", None)
+    else:
+        data = tomllib.loads(text)
+        agents = data.get("agents") if isinstance(data.get("agents"), dict) else {}
+        tables = {f"agents.{name}": table for name, table in agents.items()}
+        if isinstance(data.get("worker"), dict):
+            tables["worker"] = data["worker"]
+    found = []
+    for name, table in tables.items():
+        if isinstance(table, dict):
+            kind = "agy" if name == "worker" else str(table.get("kind", ""))
+            args = table.get("args")
+            args = [str(arg) for arg in args] if isinstance(args, list) else []
+            found.append((str(table.get("binary") or kind), kind, args))
+    return [(binary, kind, args) for binary, kind, args in found if binary]
+
+
+def configured_binaries(event: dict) -> list[tuple[str, ...]]:
+    """agy, and the words of each agent binary the repo's chargehand.toml configures. A file
+    that can't be read blocks every kind's default binary."""
+    path = find_config(event)
+    if path is None:
+        return [AGY]
+    try:
+        binaries = agent_binaries(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return list(DEFAULT_BINARIES)
+    found = [AGY]
+    for binary, kind, args in binaries:
+        try:
+            words = shlex.split(binary)
+        except ValueError:
+            words = binary.split()
+        entries = []
+        # Its program, then its other words that aren't flags, like npx's package, and for a
+        # command agent its args' fixed words, like a script that python3 runs.
+        fixed = [w for w in words[1:] if not w.startswith("-")]
+        if kind == "command":
+            fixed += [w for w in args if not w.startswith("-") and not PLACEHOLDER.search(w)]
+        program = Path(words[0]).name if words else ""
+        if program and not (kind == "command" and program in GENERIC and not fixed):
+            entries.append((program, *fixed))
+        if kind in KIND_PROGRAMS:  # the kind's own program too, whatever its binary says
+            entries.append((kind,))
+        found += [entry for entry in entries if entry not in found]
+    return found
+
+
+def runs_binary(head: str, rest: list[str], binary: tuple[str, ...]) -> bool:
+    """Whether a command of program `head` and words `rest` runs `binary`: the same program,
+    with the binary's other words somewhere after it, in their order."""
+    words = iter(rest)
+    return head == binary[0] and all(any(word == wanted for word in words) for wanted in binary[1:])
 
 
 def block(message: str) -> None:
@@ -76,23 +216,25 @@ def words(command: str) -> list[str]:
     return list(lexer)
 
 
-def check(command: str, depth: int = 0) -> str | None:
-    """What `command` would run that the lead mustn't: "agy", "push", or None."""
+def check(command: str, depth: int = 0, binaries: Sequence[tuple[str, ...]] = (AGY,)) -> str | None:
+    """What `command` would run that the lead mustn't: "push", the agent binary it runs
+    (of `binaries`, each a list of words), or None."""
     if depth > MAX_DEPTH:
         return "agy"
     for inner in substitutions(command):
-        if found := check(inner, depth + 1):
+        if found := check(inner, depth + 1, binaries):
             return found
     try:
         found_words = words(command)
     except ValueError:
-        if AGY.search(command):
-            return "agy"
+        for binary in binaries:
+            if fallback(binary[0]).search(command) and all(w in command for w in binary[1:]):
+                return " ".join(binary)
         return "push" if PUSH.search(" ".join(command.split())) else None
     simple: list[str] = []
     for word in [*found_words, ";"]:
         if word and set(word) <= set(";&|()"):
-            if found := check_simple(simple, depth):
+            if found := check_simple(simple, depth, binaries):
                 return found
             simple = []
         else:
@@ -100,7 +242,9 @@ def check(command: str, depth: int = 0) -> str | None:
     return None
 
 
-def check_simple(simple: list[str], depth: int) -> str | None:
+def check_simple(
+    simple: list[str], depth: int, binaries: Sequence[tuple[str, ...]] = (AGY,)
+) -> str | None:
     """What the simple command `simple` runs, itself or through a wrapper or a shell."""
     i = 0
     while i < len(simple):
@@ -117,8 +261,9 @@ def check_simple(simple: list[str], depth: int) -> str | None:
         return None
     head = Path(simple[i]).name
     rest = simple[i + 1 :]
-    if head == "agy":
-        return "agy"
+    for binary in binaries:
+        if runs_binary(head, rest, binary):
+            return " ".join(binary)
     if head == "git":
         return "push" if git_subcommand(rest) == "push" else None
     if head in COMMAND_STRING:
@@ -129,24 +274,56 @@ def check_simple(simple: list[str], depth: int) -> str | None:
                 given = rest[j + 1]
             else:
                 continue
-            if found := check(given, depth + 1):
+            if found := check(given, depth + 1, binaries):
                 return found
         if head not in WRAPPERS:  # flock also runs the words after its lock file
             return None
     if head == "find":
         for j, word in enumerate(rest):
-            if word in FIND_EXEC and (found := check_simple(rest[j + 1 :], depth)):
+            if word in FIND_EXEC and (found := check_simple(rest[j + 1 :], depth, binaries)):
                 return found
         return None
     if head == "eval":
-        return check(" ".join(rest), depth + 1)
+        return check(" ".join(rest), depth + 1, binaries)
     if head == "command" and rest[:1] in (["-v"], ["-V"]):
         return None  # a lookup, not a run
-    if head in WRAPPERS:  # whatever follows may be the command: check each place it could start
-        for j in range(len(rest)):
-            if found := check_simple(rest[j:], depth):
-                return found
+    if head in WRAPPERS:  # its own command starts after its options and arguments
+        start, split = command_start(head, rest)
+        if split is not None and (found := check(split, depth + 1, binaries)):
+            return found
+        return check_simple(rest[start:], depth, binaries)
     return None
+
+
+def command_start(head: str, rest: list[str]) -> tuple[int, str | None]:
+    """Where the command that the wrapper `head` runs starts in `rest`, the words after it,
+    and the string `env -S` splits into a command, if any."""
+    takes_value, fixed = WRAPPER_SYNTAX[head]
+    i, split = 0, None
+    while i < len(rest) and rest[i].startswith("-") and rest[i] != "-":
+        word = rest[i]
+        i += 1
+        if word == "--":
+            break
+        name, has_value, value = word.partition("=")
+        if word.startswith("--"):
+            if name in takes_value and not has_value:
+                value, i = (rest[i] if i < len(rest) else ""), i + 1
+        else:  # short options, alone or clustered like -iu USER: the first that takes a value
+            for j in range(1, len(word)):
+                if "-" + word[j] in takes_value:  # its value is the rest of the word, or the next
+                    name = "-" + word[j]
+                    if j + 1 < len(word):
+                        value = word[j + 1 :]
+                    else:
+                        value, i = (rest[i] if i < len(rest) else ""), i + 1
+                    break
+        if head == "env" and name in ("-S", "--split-string"):
+            split = value
+    if head in ("env", "sudo"):
+        while i < len(rest) and ASSIGNMENT.match(rest[i]):
+            i += 1
+    return i + fixed, split
 
 
 def substitutions(command: str) -> list[str]:
@@ -191,13 +368,13 @@ def main() -> None:
         if not isinstance(command, str):
             block("the Bash call has no command.")
         flat = " ".join(command.split())
-        found = check(command)
+        found = check(command, binaries=configured_binaries(event))
         if found == "push" or PUSH.search(flat):
             block("the lead never pushes. Leave pushing to the human.")
         if SKIP.search(flat):
             block("--dangerously-skip-permissions is only for workers inside the sandbox.")
-        if found == "agy":
-            block("start workers with `chargehand dispatch`, not by running agy directly.")
+        if found is not None:
+            block(f"start workers with `chargehand dispatch`, not by running {found} directly.")
         if not allow_config and CONFIG.search(flat) and WRITES.search(flat):
             block("only the human edits chargehand.toml.")
     elif tool in EDIT_TOOLS:

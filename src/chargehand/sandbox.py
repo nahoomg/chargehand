@@ -46,13 +46,19 @@ class Choice:
 
 @dataclass(frozen=True)
 class Worker:
-    """What only the worker's sandbox gets (SPEC §6.5): agy's state directory (from the
-    config), the directories holding agy, the schema, and the filtered session bus.
+    """What only the worker's sandbox gets (SPEC §6.5): its agent's state directories, the
+    directories holding its binary, the schema, a command agent's brief and result
+    directory, and the filtered session bus.
     """
 
     binary_dirs: tuple[Path, ...] = ()
     schema: Path | None = None
     bus: Path | None = None  # the proxy's socket, bound where agy looks for the bus
+    state_dirs: tuple[Path, ...] | None = None  # None: agy's, from the config
+    brief: Path | None = None  # a command agent's {prompt_file}
+    out: Path | None = None  # where a command agent writes {result_file}
+    hidden: tuple[Path, ...] = ()  # other agents' state directories inside state_dirs
+    guarded: tuple[Path, ...] = ()  # config in state_dirs that its CLI runs: read-only
 
 
 def wrap(
@@ -91,10 +97,19 @@ def bwrap_args(cfg: Sandbox, workdir: Path, worker: Worker | None = None) -> lis
     for path in _existing(cfg.rw_paths):
         args += ["--bind", str(path), str(path)]
     if worker is not None:
-        if cfg.agy_state_dir.exists():
-            args += ["--bind", str(cfg.agy_state_dir), str(cfg.agy_state_dir)]
+        state_dirs = (cfg.agy_state_dir,) if worker.state_dirs is None else worker.state_dirs
+        for path in _existing(state_dirs):
+            args += ["--bind", str(path), str(path)]
+        for path in _existing(worker.hidden):  # another agent's sign-in, inside this one's
+            args += ["--tmpfs", str(path)]
+        for path in _existing(worker.guarded):  # config the host's CLI would run, unsandboxed
+            args += ["--ro-bind", str(path), str(path)]
         if worker.schema is not None:
             args += ["--ro-bind", str(worker.schema), str(worker.schema)]
+        if worker.brief is not None:
+            args += ["--ro-bind", str(worker.brief), str(worker.brief)]
+        if worker.out is not None:
+            args += ["--bind", str(worker.out), str(worker.out)]
         if worker.bus is not None:
             args += ["--bind", str(worker.bus), str(bus_path())]
     args += ["--bind", str(workdir), str(workdir), "--chdir", str(workdir)]
@@ -112,9 +127,30 @@ def _existing(paths: Sequence[Path]) -> list[Path]:
     return [path for path in dict.fromkeys(paths) if path.exists()]
 
 
-def missing(cfg: Sandbox) -> list[Path]:
-    """The configured paths that don't exist, which bwrap mode skips (SPEC §6.5)."""
-    paths = (*cfg.ro_paths, *cfg.rw_paths, cfg.agy_state_dir)
+def planted(watched: Sequence[Path], run_id: str) -> list[Path]:
+    """The paths in `watched`, absent when the worker started, that exist now, each moved
+    aside to `<name>.chargehand-<run_id>` (SPEC §6.5).
+
+    A mount there would create it in the human's own state directory, so the sandbox can
+    only leave it writable. Moved aside, the host's CLI never loads it, and nothing is
+    lost if someone else made it meanwhile.
+    """
+    found = []
+    for path in watched:
+        if os.path.lexists(path):
+            aside = path.with_name(f"{path.name}.chargehand-{run_id}")
+            path.rename(aside)
+            found.append(aside)
+    return found
+
+
+def missing(cfg: Sandbox, state_dirs: Sequence[Path] | None = None) -> list[Path]:
+    """The configured paths that don't exist, which bwrap mode skips (SPEC §6.5).
+
+    `state_dirs` are the agents' state directories; None means agy's.
+    """
+    state = (cfg.agy_state_dir,) if state_dirs is None else tuple(state_dirs)
+    paths = (*cfg.ro_paths, *cfg.rw_paths, *state)
     return [path for path in dict.fromkeys(paths) if not path.exists()]
 
 

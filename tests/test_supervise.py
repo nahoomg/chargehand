@@ -11,13 +11,17 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import fake_agy
 import pytest
 from support import (
     FAKE_AGY,
+    NO_BWRAP,
+    bwrap_works,
     commit,
     copy_toyrepo,
+    fake_agent,
     git,
     new_run,
     run_cli,
@@ -27,7 +31,7 @@ from support import (
     wait_gone,
 )
 
-from chargehand import gates, gitx, proc, runs, state, supervise
+from chargehand import adapter, gates, gitx, proc, runs, state, supervise
 from chargehand.errors import ChargehandError
 from chargehand.paths import Repo
 
@@ -629,3 +633,72 @@ def test_ac4_6_a_failed_gate_ends_the_run(toy, capsys):
         "The commits gate failed: no commits beyond the base; 1 uncommitted change. Its evidence:"
     )
     assert feedback[-2:] == ["    $ git status --porcelain", "    ?? fake-calc-01.txt"]
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        pytest.param("codex", marks=pytest.mark.bwrap),
+        "claude",
+        pytest.param("gemini", marks=pytest.mark.bwrap),
+        "command",
+    ],
+)
+def test_ac10_4_every_kind_runs_to_review(tmp_path, capsys, monkeypatch, kind):
+    mode = "bwrap" if kind in adapter.BWRAP_ONLY else "scoped"
+    if mode == "bwrap" and not bwrap_works():
+        pytest.skip(NO_BWRAP)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a key")  # claude signs in with a key only
+    toy = copy_toyrepo(tmp_path / "toy", sandbox={"mode": mode}, agents=fake_agent(kind))
+    run_id = start_run(capsys, toy, "calc/01")
+    run = wait_for(toy, run_id, "review")
+    assert (run.agent, run.sandbox, run.gates) == (kind, mode, "pass")
+    assert run.worker_summary == "Did calc/01 (ok)"
+    # Every kind's usage comes to 1200 input and 34 output tokens; a command has none.
+    assert run.usage["total_tokens"] == (0 if kind == "command" else 1234)
+    text = (run_dir(toy, run_id) / "brief.md").read_text()
+    if kind == "command":
+        assert "out/result.json as one JSON object" in text
+    else:
+        assert ("```json block" in text) == (kind == "gemini")
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac7_1_a_worker_cant_plant_config_its_cli_loads(tmp_path, capsys, log_dir):
+    # gemini on the host would load what a worker wrote in ~/.gemini, outside any sandbox.
+    gemini_dir = Path.home() / ".gemini"
+    gemini_dir.mkdir()
+    (gemini_dir / "settings.json").write_text("{}\n")
+    sandbox = {"mode": "bwrap", "rw_paths": [str(log_dir)]}
+    toy = copy_toyrepo(tmp_path / "toy", sandbox=sandbox, agents=fake_agent("gemini"))
+    run_id = start_run(capsys, toy, "calc/01", scenario="plant", log_dir=log_dir)
+    run = wait_for(toy, run_id, "failed")
+    planted = fake_record(log_dir, "plant")["plant"]
+    assert planted[".gemini/settings.json"].startswith("refused: ")  # bound read-only
+    assert planted[".gemini/GEMINI.md"] == "written"  # absent at the start: nothing to bind
+    assert planted[".gemini/antigravity-cli/x"] == "written"
+    assert (gemini_dir / "settings.json").read_text() == "{}\n"
+    aside = [
+        gemini_dir / f"{name}.chargehand-{run_id}" for name in ("antigravity-cli", "GEMINI.md")
+    ]
+    assert sorted(gemini_dir.iterdir()) == sorted([gemini_dir / "settings.json", *aside])
+    assert run.reason == "worker_error"
+    assert run.detail == "the worker created config its CLI would load: moved aside to " + (
+        ", ".join(str(path) for path in aside)
+    )
+
+
+def test_ac10_4_deeply_nested_output_fails_the_run_not_the_supervisor(toy, capsys, tmp_path):
+    # Python parses this nesting but can't write it back to result.json (SPEC §6.3).
+    worker = tmp_path / "deep worker.py"
+    worker.write_text(
+        'nested = "[" * 5000 + "]" * 5000\n'
+        'head = \'{"event": "result", "result": {"status": "SUCCESS", "usage": {}, \'\n'
+        'print(head + \'"structured_output": {"status": \' + nested + "}}}")\n'
+    )
+    set_config(toy, worker={"binary": shlex.join([sys.executable, str(worker)])})
+    run_id = start_run(capsys, toy, "calc/01")
+    run = wait_for(toy, run_id, "failed")
+    # worker_error costs an attempt, where supervisor_lost wouldn't (AC5.7).
+    assert (run.reason, run.detail) == ("worker_error", "exit 0 with no result")

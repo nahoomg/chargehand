@@ -4,6 +4,8 @@
 
 Chargehand is a local tool for one developer. Claude Code acts as the **lead**: it plans, reviews and decides. The Antigravity CLI (`agy`) acts as the **worker** and writes the code. Chargehand sits between them. It reads tickets written by Matt Pocock's `/to-tickets` skill, works out which tickets are ready, and starts one `agy` worker per ticket in a throwaway local clone, with a sandbox and a watchdog. It classifies how each run ended, runs deterministic gates (scope, tests, secrets, the project's own verify commands), records Claude's review, and merges approved runs into an integration branch. The merge uses git plumbing, so no checkout is touched. The human pushes and opens the PR.
 
+Since Phase 6, a worker can also be Codex, Claude Code (with an API key only), Gemini CLI or any CLI that takes a prompt, each run the same way (F10, ADR 0004).
+
 The CLI is Python, standard library only at runtime. A Claude Code plugin in the same repository ships the lead's orchestration skill, a fresh-context reviewer subagent and a guard hook.
 
 ## 2. Problem and user
@@ -16,7 +18,8 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 
 ### 3.1 Terms
 - **Lead:** the Claude Code session running the `chargehand` skill.
-- **Worker:** one headless `agy` process working on one ticket.
+- **Worker:** one headless agent process working on one ticket: `agy`, Codex, Claude Code, Gemini CLI or a configured command.
+- **Agent:** a configured worker CLI, with a name, a kind, and its own slots, cooldown, patterns and usage (§4.2.1). `[worker]` is the agent named `agy`.
 - **Feature:** a directory `<tickets.root>/<feature>/issues/` of ticket files. The feature slug matches `[a-z0-9][a-z0-9-]*`.
 - **Ticket:** one markdown file `<NN>-<slug>.md` in a feature's `issues/` directory. Its id is `<feature>/<NN>`, where `<NN>` is the file's leading digits as written (`01`, `12`, `003`).
 - **Run:** one attempt at one ticket. Its id is `<feature>-<NN>-a<k>`, where `k` counts attempts from 1.
@@ -42,7 +45,7 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC2.4** `dispatch` returns within 5 seconds on the test repos (on a large repo the clone dominates). The supervisor keeps running after the CLI process exits.
 
 **F3. Supervision and classification** (§6.3, §6.4)
-- **AC3.1** The worker runs with its working directory set to the clone and an environment built only from §6.4. In particular it gets no `SSH_AUTH_SOCK`, `GH_TOKEN`, `GITHUB_TOKEN`, `ANTHROPIC_API_KEY` or `AWS_*`.
+- **AC3.1** The worker runs with its working directory set to the clone and an environment built only from §6.4. In particular it gets no `SSH_AUTH_SOCK`, `GH_TOKEN`, `GITHUB_TOKEN` or `AWS_*`. It gets no provider's credential variable except its own agent's `api_key_env`, and that only in `api_key` mode (ADR 0004). `[sandbox] env_allow` can't name a provider's credential variable (§4.2.1).
 - **AC3.2** stdout lines go to `events.ndjson` and stderr to `stderr.log`. The final `result` event, or the `json` envelope, is written to `result.json`.
 - **AC3.3** If no output line arrives for `stall_timeout`, or the run reaches `hard_timeout`, Chargehand kills the worker's whole process group: SIGTERM, then SIGKILL after 5 seconds. The reason is `stall` or `timeout`, and no process from the group survives.
 - **AC3.4** Outcomes are classified in the order of §6.3, giving one of `canceled`, `stall`, `timeout`, `auth`, `quota`, `worker_error`, `permission_denied`, `blocked`, or "done" (which goes on to the gates).
@@ -68,29 +71,46 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC5.7** A ticket gets at most `max_attempts` runs. Runs that end `quota`, `auth`, `canceled` or `supervisor_lost` don't count.
 
 **F6. Quota and usage** (§6.8)
-- **AC6.1** A `quota` outcome starts a cooldown of 5, 10, 20, 40, then 60 minutes on each further quota outcome, or until the reset time agy reports, when it reports one. During it, `dispatch` refuses and shows the end time. A run that reaches `review` resets it.
-- **AC6.2** `usage` sums each run's token usage per UTC day. It shows a cost only when `[pricing]` is set.
+- **AC6.1** A `quota` outcome starts a cooldown for the run's account: the agent's kind for agy, codex, claude and gemini, which have one account each (ADR 0004), or the agent itself for a `command` agent. It lasts 5, 10, 20, 40, then 60 minutes on each further quota outcome on that account, or until the reset time the agent reports, when it reports one. During it, `dispatch` refuses the runs of every agent on that account and shows the end time; other accounts aren't affected. A run on that account that reaches `review` resets it.
+- **AC6.2** `usage` sums each run's token usage per UTC day and agent. It shows a cost only when `[pricing]` is set, which prices the `agy` agent's tokens.
 
 **F7. Sandbox** (§6.5)
-- **AC7.1** In `bwrap` mode the worker sees an empty home except the paths in §6.5. The clone and the agy state directory are writable. The rest of the filesystem is read-only: a write there fails, except in the sandbox's own empty `/tmp` and home, which vanish with it.
-- **AC7.2** The worker gets `--dangerously-skip-permissions` only in `bwrap` mode, never in `scoped` mode.
+- **AC7.1** In `bwrap` mode the worker sees an empty home except the paths in §6.5. The clone and the agent's state directories (§6.5) are writable, except the config its CLI loads from them: that's read-only, and a run whose worker creates it fails. The rest of the filesystem is read-only: a write there fails, except in the sandbox's own empty `/tmp` and home, which vanish with it.
+- **AC7.2** The worker gets its CLI's flag for skipping approvals only in `bwrap` mode, never in `scoped` mode:
+  - `--dangerously-skip-permissions` for agy and claude;
+  - `--dangerously-bypass-approvals-and-sandbox` for codex;
+  - `--approval-mode yolo` for gemini.
+  A `command` agent gets none.
 - **AC7.3** `auto` chooses `bwrap` when bubblewrap is installed and its probe passes, and `scoped` otherwise. `doctor` and `run.json` show the mode chosen.
 
 **F8. Lead-facing commands** (§4.1)
 - **AC8.1** `wait --any --timeout T` returns as soon as any watched run leaves the active states, printing the JSON of §4.6. It exits 3 when the time runs out with none finished. `wait --all` returns when every watched run has left the active states; if the time runs out first, it exits 3 and still lists the runs that finished.
 - **AC8.2** Every `show` view truncates to `--max-lines` (default 200), ending with `[... N more lines]`.
 - **AC8.3** `clean` removes only directories under the state root that contain the run marker. It never touches active runs. Without `--purge` it keeps the metadata files. `--purge` applies only to runs in a final state: it deletes everything in the run directory except the marker, `run.json` and `feedback.md`, which ticket states, attempt counts and the next brief come from, and deletes the run ref (`refs/chargehand/runs/<run-id>`) with a compare-and-swap `update-ref -d`.
-- **AC8.4** `doctor` runs the checks of §4.1. It exits 0 when there are no errors, warnings allowed, and 1 otherwise. `--live` adds one tiny real `agy` prompt.
+- **AC8.4** `doctor` runs the checks of §4.1, with the agent checks once for each configured agent. It exits 0 when there are no errors, warnings allowed, and 1 otherwise. `--live` adds one tiny real prompt to each agent.
 
 **F9. Claude Code plugin** (§10)
-- **AC9.1** The guard hook blocks `git push`, a direct `agy` invocation, `--dangerously-skip-permissions`, and edits to `chargehand.toml` from the lead session. It allows ordinary commands and `chargehand ...`.
+- **AC9.1** The guard hook blocks `git push`, a direct call of `agy` or of any agent binary configured in the repo's `chargehand.toml`, `--dangerously-skip-permissions`, and edits to `chargehand.toml` from the lead session. A `command` agent run by an interpreter, such as `python3`, is known by the fixed words of its `args` too, and an interpreter alone is never blocked. It allows ordinary commands and `chargehand ...`.
 - **AC9.2** The plugin manifest and marketplace file are valid JSON. Every file they reference exists. The skill and agent have valid frontmatter.
+
+**F10. Several worker agents** (§4.2.1, §6.4.1; ADR 0004)
+- **AC10.1** `[agents.<name>]` tables configure agents, with the keys of their kind (§4.2.1).
+  - `[worker]` is the agent named `agy`. A file without `[agents.*]` tables means what it meant before Phase 6. Once it has them, `[worker]` counts only if the file has it.
+  - The default agent is `[agents] default`, or else the first agent: `agy`, then the `[agents.*]` tables in file order.
+- **AC10.2** A run's agent is the one `dispatch --agent <name>` names, or else the ticket's `Agent:` label (§6.1), or else the default agent. `run.json` records it. An unknown name is a usage error (exit 2) with `--agent`, and a refusal (exit 4) from a label.
+- **AC10.3** `dispatch` refuses (exit 4) when the agent's active runs reach its `max_parallel`, or when all active runs reach `[agents] max_parallel`. The default, 0, means no overall cap.
+- **AC10.4** Every kind runs in the run clone, with the sandbox, the watchdog and the gates.
+  - Its adapter turns the CLI's output into one result (§6.4.1), so §6.3's rules, with the agent's own patterns, classify every kind.
+  - Each kind has a fake (§9.2), with its output, quota and auth shapes.
+- **AC10.5** A `claude` agent needs `auth = "api_key"`; anything else is a config error. It runs with `--bare`, so no subscription sign-in can be used. `dispatch` refuses it (exit 4), and `doctor` reports an error, when its key's variable isn't set. Any agent in `api_key` mode is refused the same way.
+- **AC10.6** `codex` and `gemini` agents need bwrap mode: inside their own sandboxes or approval modes, a headless worker can't commit (docs/SPIKE.md, Phase 6). `dispatch` refuses them in scoped mode (exit 4), and `doctor` reports an error.
+- **AC10.7** A `command` agent runs its `args` with `{prompt_file}`, `{result_file}` and `{schema_file}` filled in. Its result is the JSON object it writes to `{result_file}`.
 
 ### 3.3 Non-goals
 - Several accounts of one provider, account switching, or pooling quota (ADR 0001, ADR 0004).
 - Reading, copying or forwarding any provider's credentials, or calling its endpoints directly. A worker in API-key mode gets only the one variable named by `api_key_env`.
 - Pushing, opening PRs, or touching remotes.
-- Workers other than `agy` in v0.1. Phase 6 adds `codex`, `claude` (API key only), `gemini` and a generic `command` worker (ADR 0004).
+- Workers other than the official CLIs of §6.4 (`agy`, `codex`, `claude` with an API key only, and `gemini`) and `command` agents the human configures (ADR 0004).
 - Ticket sources other than the local markdown tracker (no GitHub or Linear issues in v0.1).
 - A web UI. `status`, `wait` and `show` are the interface. Phase 8 adds a live view in the terminal, `status --watch`.
 - Windows. v0.1 is Linux only; Phase 9 adds macOS.
@@ -110,8 +130,8 @@ Cut in this order: `usage` (F6.2), `verify_merged` (AC5.5, default it to false),
 | `tickets [--feature F]` | Lists tickets with their derived state (§4.4) and warnings. |
 | `frontier [--feature F]` | Lists ready tickets only, in id order. |
 | `mark-done <ticket>` | Records a ticket as done outside Chargehand. |
-| `dispatch <ticket> [--feature F] [--note-file P]` | Starts a run (§6.2). Prints the run id. The note goes into the brief under "Notes from the lead". |
-| `status` | Lists runs (newest first): run, ticket, state, reason, gates, age. Also prints `slots_free` and `cooldown_until`. |
+| `dispatch <ticket> [--feature F] [--agent A] [--note-file P]` | Starts a run (§6.2) on agent A, or else the ticket's agent (§6.1), or else the default agent (AC10.2). Prints the run id. The note goes into the brief under "Notes from the lead". |
+| `status` | Lists runs (newest first): run, ticket, agent, state, reason, gates, age. Also prints `slots_free` and `cooldown_until` (§4.6). |
 | `wait [--any \| --all] [--timeout D] [RUN...]` | Blocks until watched runs leave the active states. Without RUN it watches all active runs, and returns at once when there are none. Default `--any --timeout 9m`. It always prints the JSON of §4.6. |
 | `show <run> [--brief \| --result \| --gates \| --diff \| --events \| --stderr \| --review] [--max-lines N]` | Prints one view of a run, truncated per AC8.2. Default `--result`. |
 | `review <run> --verdict approve\|changes --notes-file P [--reviewer NAME]` | Records the lead's verdict. |
@@ -119,8 +139,8 @@ Cut in this order: `usage` (F6.2), `verify_merged` (AC5.5, default it to false),
 | `reject <run> --feedback-file P` | Sends the run back with feedback. |
 | `cancel <run>` | Stops an active run (§6.3) and prints the state it ended in. Exit 4 when the run isn't active. |
 | `clean [--run R \| --finished] [--purge]` | Removes run clones (AC8.3). Without `--run` it takes every run in a final state. |
-| `usage [--since YYYY-MM-DD]` | Token totals per day, plus cost if `[pricing]` is set. |
-| `doctor [--live]` | Checks the setup: git 2.38 or later; Python 3.12 or later; `agy` found, with its version (1.5.17 or later, from docs/SPIKE.md); `chargehand.toml` valid and verify commands set (warn if empty); sandbox mode and probe; gitleaks 8.16 or later if `required`; tickets parse; the integration branch isn't checked out; `.agents/skills/tdd/SKILL.md` present (warn). In scoped mode it warns that setup and verify run unsandboxed. In bwrap mode it lists configured paths that don't exist, warns when Landlock scopes are missing, and notes the keyring exposure (ADR 0003). `agy --version` runs with the worker's environment. `--live` adds a real "reply ok" prompt, in the worker's sandbox with its bus, and checks the envelope. |
+| `usage [--since YYYY-MM-DD]` | Token totals per day and agent, plus cost if `[pricing]` is set. |
+| `doctor [--live]` | Checks the setup: git 2.38 or later; Python 3.12 or later; for each agent: its binary found, with its version (agy 1.5.17 or later, from docs/SPIKE.md), and its auth. A `claude` agent, or any agent in `api_key` mode, whose key's variable isn't set is an error, and so is a `codex` or `gemini` agent when the mode chosen is scoped; `chargehand.toml` valid and verify commands set (warn if empty); sandbox mode and probe; gitleaks 8.16 or later if `required`; tickets parse; the integration branch isn't checked out; `.agents/skills/tdd/SKILL.md` present (warn). In scoped mode it warns that setup and verify run unsandboxed. In bwrap mode it lists configured paths that don't exist, warns when Landlock scopes are missing, and notes the keyring exposure (ADR 0003). Each `--version` runs with that agent's worker environment. `--live` sends each agent a real "reply ok" prompt in its worker's sandbox, and checks the result its adapter reads (§6.4). A command agent's prompt also names the file for its JSON answer. |
 
 Durations are written `90s`, `15m` or `1h`. Ticket arguments accept `feature/NN`, or `NN` together with `--feature`.
 
@@ -194,22 +214,73 @@ Notes:
 - Unknown keys are errors. A missing file means the defaults above, except that `verify.commands` empty is a `doctor` warning.
 - `~` expands to the real home directory.
 
+#### 4.2.1 Agent tables
+
+```toml
+[agents]
+default = "agy"          # where tickets that name no agent go; "" means the first agent
+max_parallel = 3         # active runs across all agents; 0 means no overall cap
+
+[agents.codex]
+kind = "codex"
+max_parallel = 1
+
+[agents.claude]
+kind = "claude"
+auth = "api_key"         # the only auth a claude agent may use (ADR 0004)
+model = "sonnet"
+
+[agents.mine]
+kind = "command"
+binary = "my-agent"
+args = ["--prompt-file", "{prompt_file}", "--result", "{result_file}"]
+```
+
+An agent's name matches `[a-z][a-z0-9-]*`. The name `agy` is `[worker]`'s. Each key of an `[agents.<name>]` table, for the kinds that take it:
+
+| Key | Kinds | Default |
+|---|---|---|
+| `kind` | all | required: `agy`, `codex`, `claude`, `gemini` or `command` |
+| `binary` | all | the kind's name; required for `command`. Split with shlex, like `[worker] binary` |
+| `args` | `command` | required: the argv template (AC10.7) |
+| `model` | all but `command` | `""`, the CLI's default |
+| `effort` | `agy`, `codex` | `""` |
+| `auth` | all | `account`; `api_key` for `claude` |
+| `api_key_env` | all | `CODEX_API_KEY`, `ANTHROPIC_API_KEY` or `GEMINI_API_KEY` for those kinds; `""` for `agy` and `command` |
+| `max_parallel` | all | 2 |
+| `hard_timeout`, `stall_timeout` | all | `[worker]`'s |
+| `stdin_mode` | all | `devnull` |
+| `prompt_via` | `agy` | `argv` |
+| `extra_args` | all | `[]` |
+| `skills` | all | `["code"]`, for Phase 7's routing |
+| `state_dirs` | all | `[sandbox] agy_state_dir` for agy, `~/.codex`, `~/.gemini`; `[]` for `claude` and `command`. Another agent's state directory inside one of these, like agy's inside `~/.gemini`, is hidden from the worker (§6.5) |
+| `keyring` | `codex`, `gemini` | `false`. `true` gives the worker the session bus filtered to the Secret Service, as agy has it, for a sign-in kept in the OS keyring. The worker can then read and change every unlocked keyring item, agy's sign-in included (ADR 0003), so `doctor` suggests it only when a sign-in fails |
+| `soft_deny_patterns`, `quota_patterns`, `auth_patterns` | all | the kind's (§6.4.1) |
+
+Rules:
+- `auth = "api_key"` needs `api_key_env`, as in `[worker]`.
+- An agent's `binary` and `extra_args` can't carry its kind's approval or sandbox flags (§6.4.1), because Chargehand sets them (AC7.2).
+- `[sandbox] env_allow` can't name a provider's credential variable: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`, `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, or any agent's `api_key_env`.
+- Two agents of one kind (agy, codex, claude or gemini, where `[worker]` is agy) must sign in the same way: the same `auth`, and in `api_key` mode the same `api_key_env`. There's one account per provider (ADR 0004), and its quota cooldown pauses all of them (AC6.1).
+- `init` still writes the template of §4.2. The human adds agent tables.
+
 ### 4.3 State layout
 
 ```text
 <state root>/
   lock                      flock'd by dispatch, accept and the state transitions that change slots
-  cooldown.json             {"until": "<iso8601>", "step": <int>}, kept until a run reaches review (§6.8)
+  cooldown.json             {"<account>": {"until": "<iso8601>", "step": <int>}}, each kept until a run on that account reaches review (§6.8)
   done.json                 mark-done records: {"<ticket>": {"at": "<iso8601>"}}
   runs/<run-id>/
     .chargehand-run         marker file containing the run id
     run.json                §4.5
-    brief.md  schema.json   what the worker was given
+    brief.md  schema.json   what the worker was given (codex also gets schema-strict.json, §6.4.1)
     note.md                 the lead's note (optional input)
     feedback.md             feedback for the next attempt (optional output, §6.3 and §6.7)
     clone-config            the clone's .git/config as dispatch left it, put back after the worker (§6.5)
     events.ndjson  stderr.log  result.json  supervisor.log
     cancel.request          written by cancel; the supervisor acts on it (§6.3)
+    out/result.json         where a `command` agent writes its result (§6.4.1)
     gates.json  gates/<gate>.log
     review.json  review-notes.md
     ws/                     the run clone (removed by clean)
@@ -254,6 +325,7 @@ The derived ticket state is the first that applies:
   "branch": "crew/calc-01-a1",
   "integration_branch": "crew/integration/calc",
   "run_ref": "refs/chargehand/runs/calc-01-a1",
+  "agent": "agy",
   "sandbox": "bwrap",
   "auth": "account",
   "model": "",
@@ -270,6 +342,8 @@ The derived ticket state is the first that applies:
 }
 ```
 
+`agent` names the run's agent (AC10.2). A record without one is the `agy` agent's.
+
 Writes are atomic: write a temp file in the same directory, fsync, then rename.
 
 ### 4.6 `wait` and `status` JSON
@@ -281,11 +355,14 @@ Writes are atomic: write a temp file in the same directory, fsync, then rename.
   ],
   "active": ["calc-02-a1"],
   "slots_free": 1,
-  "cooldown_until": null
+  "cooldown_until": null,
+  "cooldowns": {}
 }
 ```
 
 `status --json` uses the same shape, with every run in `finished` (newest first, at most 50) and `active` filled. For `wait`, `finished` holds the watched runs that left the active states. In both, `active` lists every active run of the repository.
+
+`slots_free` is how many more runs `dispatch` could start: the agents' free slots added up, but no more than `[agents] max_parallel` leaves. `cooldown_until` is the cooldown of the default agent's account (AC6.1). `cooldowns` maps each configured agent's account to the end of its cooldown, for the accounts that have one running. `status` prints the ones that end at another time than `cooldown_until` on a `cooldowns:` line.
 
 ### 4.7 Worker brief (`brief.md`) and result schema (`schema.json`)
 
@@ -324,7 +401,7 @@ These seams are agreed. Don't ask for confirmation.
 - Don't run code review or open pull requests. The lead reviews your work.
 
 ## Final answer
-Your final answer is collected as structured output, with exactly these fields:
+{final_answer}
 - status: "done" when the ticket is finished and the checks pass, "blocked" when something stops you, or "partial" when you stop part way
 - summary: what you did, in at most 1500 characters
 - files_changed: the paths you changed
@@ -335,6 +412,10 @@ Your final answer is collected as structured output, with exactly these fields:
 ```
 
 `{seams}` comes from a section of the ticket whose heading contains "seam". The lead's note can add to it.
+
+`{final_answer}` is "Your final answer is collected as structured output, with exactly these fields:" for agy, codex and claude. `gemini` and `command` agents have no schema flag, so they get one of these instead (§6.4.1):
+- gemini: "End your final answer with one JSON object in a \`\`\`json block, with exactly these fields:";
+- command: "Write your final answer to <run>/out/result.json as one JSON object, with exactly these fields:".
 
 The brief names the result's fields itself. With `--json-schema`, agy enforces the shape of `structured_output`, but the model never sees the schema: asked to match "the provided schema", it reported `partial` because none was given (docs/SPIKE.md P6b).
 
@@ -389,7 +470,7 @@ src/chargehand/
   runs.py       dispatch (§6.2) and clean (AC8.3) under the state-root lock; cancel, wait,
                 show and lost supervisors (AC3.7); ticket overview
   brief.py      render brief.md and schema.json
-  adapter.py    agy command line (argv, stdin, env) from config and run
+  adapter.py    each kind's command line (argv, stdin, env), and how its output becomes a result
   classify.py   outcome classification (§6.3), minimal schema validation
   supervise.py  hidden `_supervise <run-id>` entry: setup, worker, classify, fetch, gates
   gates.py      the six gates
@@ -413,6 +494,7 @@ The supervisor is the same package, started as `python -m chargehand _supervise 
 4. Cycles: depth-first search with colours. Report each cycle once, as its ticket ids in order. A ticket that can reach itself through its blockers but sits on none of the cycles the search found gets one more report, the shortest cycle through it, so every ticket in a cycle appears in a reported one.
 5. Derived states as in §4.4. The frontier is the `ready` tickets, sorted by feature, then number.
 6. The `/to-tickets` local template (mattpocock/skills, checked 2026-12-05) writes the label form and `# <NN>: <title>` headings; its issue template uses the heading form. Phase 1 captures one real `/to-tickets` output into `tests/fixtures/tickets/real/`. If it differs from steps 1–3, update this section and say so in PROGRESS.
+7. Agent: the first line outside code fences and front matter that holds the label `Agent:` and one name names the ticket's agent. The label may be in any case, bold or a list item, like `Blocked by:`, and the name may be in backquotes. The name matches `[a-z][a-z0-9-]*`, compared in lower case. A line with more words after the label is prose, not a label. `dispatch` checks the name against the configured agents (AC10.2).
 
 ### 6.2 Git environment and run clones
 
@@ -425,8 +507,8 @@ Every git call goes through `gitx` with this environment:
 - `-c gc.auto=0 -c maintenance.auto=false`, on every command run in the main repo, so Chargehand never starts gc or maintenance there
 - `PATH` with only its absolute entries, and git started by its absolute path from them. An empty or relative entry resolves against the working directory, which may be a run clone holding a `git` the worker wrote.
 
-Dispatch first chooses the sandbox mode, outside the lock (§6.5). A `bwrap` setting whose probe fails is an error, and nothing is made. Then, under the state-root lock:
-1. Check AC2.2's refusals. Then compute `k` (one more than the highest attempt recorded for the ticket) and the run id.
+Dispatch first chooses the run's agent (AC10.2) and the sandbox mode, outside the lock (§6.5). A `bwrap` setting whose probe fails is an error, and nothing is made. Then, under the state-root lock:
+1. Check AC2.2's refusals, with the agent's slots and cooldown and the overall cap (AC10.3), and AC10.5's and AC10.6's. Then compute `k` (one more than the highest attempt recorded for the ticket) and the run id.
 2. Create the run directory and the marker, and write `run.json` in state `preparing`, with the sandbox mode chosen. The supervisor uses it for setup, the worker and the gates.
 3. If the integration branch doesn't exist, run `update-ref <int> <base-sha> ""`. The empty old value makes git create the ref only if it's missing, so this fails if something else created it first.
 4. `git clone --local --no-hardlinks --no-checkout --no-recurse-submodules <repo> <run>/ws`. Then, in the clone:
@@ -457,6 +539,8 @@ No command recurses into submodules, even when the user's config says `submodule
 5. Watchdog: the stall and hard timeouts of AC3.3. `cancel` writes `cancel.request` in the run directory. The supervisor checks for it every second, during setup and the worker, and before each state change, and then kills the group the same way. `cancel` waits up to 20 seconds for the run to leave the active states.
 6. When the worker has exited, kill whatever is left of its process group, the same way. Then fetch back (§6.2, AC3.5) whatever the outcome, and classify.
 
+Each kind's adapter first turns the worker's output into one result object (§6.4.1). It has `status`, `error`, `structured_output` and `usage`, as agy's result does. The patterns below are the run's agent's own. A worker's JSON nested more than 100 levels deep counts as JSON that doesn't parse: Python reads far deeper than it can write back to `result.json`.
+
 Classification takes the first rule that matches:
 1. A cancel request was handled: `canceled`.
 2. The watchdog killed the group: `stall` or `timeout`.
@@ -464,7 +548,7 @@ Classification takes the first rule that matches:
 4. The run didn't succeed and `quota_patterns` match stderr or the result's `error`: `quota`.
 5. No `result` event or envelope, or exit code not 0: `worker_error`.
 6. The result status is `WAITING`: `permission_denied`. Any other status except `SUCCESS`: `worker_error`.
-7. `soft_deny_patterns` match stderr: `permission_denied`.
+7. `soft_deny_patterns` match stderr, or the result lists calls that were denied (claude's `permission_denials`): `permission_denied`.
 8. `structured_output` is missing or fails the minimal validator: `worker_error` with detail `bad_result`. The validator checks type, required, enum, array item type and maxLength, which is all `schema.json` uses.
 9. `structured_output.status` is `blocked` or `partial`: `blocked`.
 10. Otherwise the run is done and moves to `gating`.
@@ -486,7 +570,9 @@ Usage comes from the result's `usage` object when present. The outcome, reason a
 
 Generated feedback: when a run ends `blocked`, `stall`, `timeout`, `worker_error`, `permission_denied`, `gate_failed` or `setup_failed`, the supervisor writes `feedback.md`. It holds the reason, the worker's `blocked_reason` and `open_questions` if any, the tail of each failing gate's evidence, and for `setup_failed` the tail of the failing setup command's output, at most 60 lines in total. The ticket's next brief picks it up (AC5.6), so the lead only adds a note when it knows something the worker doesn't.
 
-### 6.4 The `agy` adapter
+### 6.4 Adapters
+
+Each kind of agent has an adapter: its command line, stdin and environment, and how its output becomes the result of §6.3. This section is the `agy` adapter. §6.4.1 has the others.
 
 argv (with `prompt_via = "argv"`):
 
@@ -508,9 +594,94 @@ The worker's environment is built from scratch:
 - each variable named in `[sandbox] env_allow` that's set
 - in `api_key` mode only, the variable named by `api_key_env`
 
-Nothing else is passed.
+Nothing else is passed. Other kinds get their own fixed variables instead of agy's (§6.4.1).
 
 The adapter resolves `agy` with `shutil.which`, then `os.path.realpath`. The sandbox ro-binds the link's directory, the target's directory, and any install directories recorded in docs/SPIKE.md. In tests, `binary` is `shlex.join([sys.executable, <absolute path of tests/fake_agy.py>])`: absolute because the worker runs in the clone, and quoted because a checkout path may contain spaces. The bwrap tests add the Chargehand checkout (its `.venv` and `tests/`) to `ro_paths`, because `--tmpfs $HOME` would hide them.
+
+#### 6.4.1 Codex, Claude, Gemini and command agents
+
+These kinds are built from their docs. None has been run yet (docs/SPIKE.md, Phase 6).
+
+Each worker runs as follows:
+- stdin is `/dev/null`, or a pty with `stdin_mode = "pty"`.
+- The environment is the one above, with the kind's own fixed variables instead of agy's.
+- The result has `status` `SUCCESS` or `ERROR`.
+
+Each kind's `binary` and `extra_args` can't carry these flags, in any spelling with or without `=`, because Chargehand sets them or they widen what a worker may do without asking:
+- codex: `--dangerously-bypass-approvals-and-sandbox`, `--yolo`, `--sandbox`, `-s`, `--full-auto`, `--ask-for-approval` and `-a`, and a `-c`/`--config` override of `approval_policy`, `sandbox_mode` or `sandbox_workspace_write`, its value the next word or joined to the flag;
+- claude: `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--permission-mode`, `--allowedTools`, `--allowed-tools`, `--disallowedTools`, `--disallowed-tools`, `--settings`, `--permission-prompt-tool`, `--add-dir` and `--mcp-config`;
+- gemini: `--yolo`, `-y`, `--approval-mode` and `--allowed-tools`.
+
+**codex**
+```text
+<codex> exec --json --ephemeral --output-schema <run>/schema-strict.json -c check_for_update_on_startup=false
+  [--model <model>] [-c model_reasoning_effort=<effort>] --dangerously-bypass-approvals-and-sandbox
+  <extra_args...> <brief text>
+```
+- It runs in bwrap mode only (AC10.6).
+- **Schema:** `<run>/schema-strict.json` is `schema.json` as OpenAI's strict structured outputs take it: every property required, the optional ones nullable, and no `maxLength`. The reader drops keys that are null, and §6.3's validator still checks the answer against `schema.json`, lengths included. A live run must confirm that codex takes it (docs/SPIKE.md).
+- **Result:** `SUCCESS` when a `turn.completed` event arrived and no `turn.failed` or `error` event did. `error` is their message.
+- **Structured output:** the last completed `agent_message` item's `text`, parsed as JSON.
+- **Usage:** the sum over `turn.completed` events:
+  - `input_tokens` minus `cached_input_tokens`;
+  - `cached_input_tokens`, as cache reads;
+  - `output_tokens`;
+  - `reasoning_output_tokens`, as thinking.
+- **Patterns:**
+  - quota: `(?i)\b429\b`, `(?i)rate.?limit`, `(?i)quota` and `(?i)usage limit`;
+  - auth: `(?i)\b401\b`, `(?i)unauthorized` and `(?i)not logged in`.
+- **State:** `~/.codex`. No session bus unless `keyring = true` (§4.2.1).
+
+**claude**
+```text
+<claude> -p <brief text> --bare --output-format stream-json --verbose --no-session-persistence
+  --json-schema <schema.json's text> [--model <model>] <extra_args...>
+  bwrap:  --dangerously-skip-permissions
+  scoped: --permission-mode acceptEdits --allowedTools "Bash(git add *)" "Bash(git commit *)" "Bash(<each verify command>)"
+```
+- **Environment:** it adds `DISABLE_AUTOUPDATER=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, and the key's variable (AC10.5).
+- **Result:** the `type: result` event:
+  - `SUCCESS` when `subtype` is `success` and `is_error` is false;
+  - otherwise `ERROR`, with `error` being `errors` joined, or `result`.
+- **Structured output:** `structured_output`, as given. A non-empty `permission_denials` lists calls that were denied (§6.3, rule 7).
+- **Usage:**
+  - `input_tokens` plus `cache_creation_input_tokens`;
+  - `cache_read_input_tokens`, as cache reads;
+  - `output_tokens`.
+- **Patterns:**
+  - quota: `(?i)\b429\b`, `(?i)rate.?limit`, `(?i)credit balance`, `(?i)spend limit` and `(?i)usage limit`;
+  - auth: `(?i)invalid api key`, `(?i)not logged in`, `(?i)could not resolve authentication`, `(?i)authentication_failed`, `(?i)\b401\b` and `(?i)oauth_org_not_allowed`.
+- **State:** no state directory, and no session bus.
+
+**gemini**
+```text
+<gemini> -p <brief text> --output-format stream-json [--model <model>] --approval-mode yolo <extra_args...>
+```
+- It runs in bwrap mode only (AC10.6).
+- **Environment:** it adds `GEMINI_SANDBOX=false`, because Chargehand's sandbox stands in for Gemini's own.
+- **Result:** the `type: result` event. `SUCCESS` when its `status` is `success`; otherwise `ERROR`, with its error's message.
+- **Structured output:** the response is the assistant `message` events' `content`, joined. `structured_output` is the last JSON object in it, bare or in a `json` fence.
+- **Usage:** from the result's `stats`:
+  - `input_tokens` minus `cached`;
+  - `cached`, as cache reads;
+  - `output_tokens`.
+- **Patterns:**
+  - quota: `(?i)\b429\b`, `(?i)resource_exhausted`, `(?i)quota` and `(?i)rate limit`;
+  - auth: `(?i)failed to sign in`, `(?i)auth method`, `(?i)api key not valid` and `(?i)\b401\b`.
+- **State:** `~/.gemini`. No session bus unless `keyring = true` (§4.2.1).
+
+**command**
+```text
+<binary> <args, with {prompt_file}, {result_file} and {schema_file} filled in> <extra_args...>
+```
+- `{prompt_file}` is `<run>/brief.md`, `{result_file}` is `<run>/out/result.json`, and `{schema_file}` is `<run>/schema.json`.
+- **Result:** `SUCCESS` when the command exits 0 and wrote `{result_file}`, read under these rules:
+  - it must be a regular file of at most 1 MiB, opened without following links;
+  - it must hold one JSON object, and that object is `structured_output`.
+  
+  Otherwise there's no result (§6.3, rule 5). No usage is recorded.
+- **Patterns:** `[worker]`'s defaults.
+- **State:** none, and no session bus.
 
 ### 6.5 Sandbox
 
@@ -526,14 +697,20 @@ bwrap --die-with-parent --unshare-pid --unshare-ipc --new-session
   --tmpfs /run
   --ro-bind <f> <f>            the file /etc/resolv.conf points to, when it's under /run
   --tmpfs $HOME
-  --ro-bind <p> <p>            for each existing [sandbox] ro_paths entry, and the directory holding agy
+  --ro-bind <p> <p>            for each existing [sandbox] ro_paths entry, and the directories holding the agent's binary
   --bind <p> <p>               for each existing [sandbox] rw_paths entry
-  --bind <agy_state_dir> <agy_state_dir>    (worker only; never for setup or verify)
+  --bind <d> <d>               for each of the agent's existing state_dirs (worker only; never for setup or verify)
+  --tmpfs <d>                  for each other agent's existing state directory, and [sandbox] agy_state_dir, inside those (worker only)
+  --ro-bind <c> <c>            for each existing config path of the agent's kind in its state_dirs (worker only, see below)
   --ro-bind <run>/schema.json <run>/schema.json    (worker only, for --json-schema)
-  --bind <proxy socket> /run/user/<uid>/bus        (worker only, when there's a session bus)
+  --ro-bind <run>/brief.md <run>/brief.md          (worker only, command agents: {prompt_file})
+  --bind <run>/out <run>/out                       (worker only, command agents: {result_file})
+  --bind <proxy socket> /run/user/<uid>/bus        (worker only: agy agents, and codex and gemini agents with keyring = true, when there's a session bus)
   --bind <run>/ws <run>/ws     (or <run>/merged for verify_merged)
   --chdir <workdir>
 ```
+
+**Config in the state directories.** codex and gemini load config, instructions and extensions from their state directories, which the worker can write. What a worker wrote there would run in the human's next session, outside any sandbox. So the worker's sandbox binds these read-only: `config.toml`, `AGENTS.md`, `AGENTS.override.md`, `prompts` and `rules` in codex's, and `settings.json`, `GEMINI.md`, `.env`, `extensions` and `commands` in gemini's (`adapter.CONFIG_FILES`). A mount at a path that doesn't exist would create it in the human's directory, so those paths, and another agent's state directory that doesn't exist yet, are watched instead. If the worker created any of them, the supervisor moves each aside to `<name>.chargehand-<run_id>`, where no CLI loads it and nothing is lost, and the run ends `failed` with reason `worker_error`.
 
 `schema.json` sits outside the clone, so it gets its own read-only bind. Without it, `--json-schema` would point into the hidden home.
 
@@ -612,12 +789,14 @@ A SIGTERM, SIGHUP or SIGINT during `accept` is noted, not obeyed on the spot, un
 Attempt counting: the ticket's runs in any final state except `quota`, `auth`, `canceled` and `supervisor_lost`. `dispatch` refuses when the count reaches `max_attempts`. The next brief includes the newest `feedback.md` among the ticket's runs.
 
 ### 6.8 Cooldown and usage
-- Cooldown: on a `quota` outcome, `step` is 0 if `cooldown.json` doesn't exist and its stored step plus 1 otherwise, and `until = now + min(5 * 2**step, 60)` minutes. When agy's error says when the quota resets (`Resets in 166h54m51s`, in the result's `error` or on stderr), `until` is that time instead (docs/SPIKE.md P6). The file stays after `until` passes, so the next quota outcome escalates; a cooldown runs only while `until` is in the future. A run reaching `review` deletes `cooldown.json`.
-- Usage: sum `usage` fields grouped by the UTC date of `ended_at`. Cost is `input_tokens / 1e6 * input_per_mtok + output_tokens / 1e6 * output_per_mtok`, and it's shown only if either price is above 0.
+- Cooldown, per account (AC6.1): on a `quota` outcome, `step` is 0 if `cooldown.json` has no record for the run's account, and that record's step plus 1 otherwise, and `until = now + min(5 * 2**step, 60)` minutes. When agy's error says when the quota resets (`Resets in 166h54m51s`, in the result's `error` or on stderr), `until` is that time instead (docs/SPIKE.md P6). The file stays after `until` passes, so the next quota outcome escalates; a cooldown runs only while `until` is in the future. A run reaching `review` deletes its account's record. A file in the old shape, `{"until": "<iso8601>", "step": <int>}`, is agy's record.
+- Usage: sum `usage` fields grouped by the UTC date of `ended_at` and by the run's agent. Cost is `input_tokens / 1e6 * input_per_mtok + output_tokens / 1e6 * output_per_mtok`, and it's shown only if either price is above 0. `[pricing]` prices the agy agent's tokens: other agents' rows show no cost, and the total's cost is the agy rows' sum.
 
 ## 7. Security and compliance rules
-- Workers run only the unmodified `agy` binary (ADR 0001). Chargehand never opens files in the agy state directory. It only bind-mounts that directory in place.
-- One login per machine user. No feature, setting or doc may switch or rotate accounts.
+- Workers run only unmodified official CLIs (`agy`, `codex`, `claude`, `gemini`) or a `command` the human configured (ADR 0001, ADR 0004).
+  - Chargehand never opens files in any provider's state directory. It only bind-mounts an agent's own state directories in place.
+  - A `claude` worker uses an API key, never a subscription sign-in.
+- One account per provider and machine user. No feature, setting or doc may switch or rotate accounts.
 - The worker environment is rebuilt from scratch (§6.4). bwrap mode hides `$HOME`, `/tmp` and `/run`, gives the worker a session bus that reaches only the Secret Service, and scopes abstract sockets with Landlock where the kernel can (§6.5, ADR 0003).
 - Repository code from a worker (setup, verify, extra, merged verify) runs only inside the sandbox in `bwrap` mode.
 - No push code path exists. Clones have push URL `DISABLED`.
@@ -629,7 +808,7 @@ Attempt counting: the ticket's runs in any final state except `quota`, `auth`, `
 ### 8.1 Stack (versions checked Dec 2, 2026)
 - Python 3.12 or later, standard library only at runtime. The package uses `tomllib`, `selectors`, `pty`, `fcntl`, `subprocess` and `json`.
 - Dev: pytest 9.2, ruff 0.17. The project is managed with uv (0.11 or later), with a hatchling build backend.
-- External tools, not bundled: `agy`, `git` 2.38 or later, `bwrap`, `xdg-dbus-proxy` (bwrap mode with a session bus), `gitleaks` 8.16 or later (8.19 and later use the `git` subcommand; Ubuntu 24.04's package is 8.16).
+- External tools, not bundled: `agy` or the other agents' CLIs (§6.4.1), `git` 2.38 or later, `bwrap`, `xdg-dbus-proxy` (bwrap mode with a session bus), `gitleaks` 8.16 or later (8.19 and later use the `git` subcommand; Ubuntu 24.04's package is 8.16).
 - CI: GitHub Actions with `actions/checkout@v7` and `astral-sh/setup-uv@v7`. `setup-uv` has newer releases (v10.4.1), but none with a `v10` major tag, so `@v7` stays.
 
 ### 8.2 Layout
@@ -755,7 +934,15 @@ Tests marked `bwrap` or `gitleaks` skip, with a reason, when the tool is missing
   - `checkout_snapshot` records AC2.3's invariants before a test and asserts them after.
 - **Names:** `test_ac<feature>_<n>_<what>`, one or more per AC. The e2e test is `test_e2e_feature_flow`.
 
-### 9.2 `tests/fake_agy.py`
+### 9.2 `tests/fake_agy.py` and `tests/fake_agent.py`
+
+`tests/fake_agent.py <kind>` fakes every kind of agent, and `tests/fake_agy.py` runs it as `agy`. For the other kinds it:
+- accepts their flags (§6.4.1);
+- reads the brief from the prompt argument or `{prompt_file}`;
+- prints their output shapes, and writes a `command` agent's result file;
+- runs the scenarios below, with each kind's quota and auth text.
+
+The scenario variables keep their `FAKE_AGY_*` names.
 - Accepts the agy flags Chargehand passes. It reads the brief from `-p`, or from stdin in stream mode.
 - It finds the ticket id in the brief's `## Ticket <id>:` line.
 - `FAKE_AGY_PLAN` points to a JSON file mapping ticket id to a list of actions: `{"write": path, "text": ...}`, `{"append": path, "text": ...}`, `{"delete": path}`, `{"commit": message}`. Paths are relative to the cwd.
@@ -786,6 +973,7 @@ Tests marked `bwrap` or `gitleaks` skip, with a reason, when the tool is missing
 | `huge` | Commit a file with 1000 lines |
 | `push` | Try `git push origin HEAD`, record the result, then `ok` |
 | `escape` | Try writing `$HOME/chargehand-escape-canary`, record the result, then `ok` |
+| `plant` | codex and gemini: try writing config into the kind's state directory (`~/.codex/config.toml` and `AGENTS.md`; `~/.gemini/settings.json`, `GEMINI.md` and `antigravity-cli/x`), record the results, then `ok` |
 
 ## 10. Claude Code plugin
 
@@ -796,7 +984,10 @@ The plugin lives in `plugin/`, and the repo root has a marketplace file pointing
 - `plugin/hooks/hooks.json` and `plugin/hooks/guard.py`: a PreToolUse guard on `Bash`, `Edit`, `Write` and `NotebookEdit` (AC9.1).
   - hooks.json runs it in exec form, `python3` with the script as its argument, so it doesn't depend on the script's file mode surviving the install.
   - It fails closed: input that isn't a JSON object with the expected fields blocks the call, and so does an error in the guard itself, since a crash would exit 1, which Claude Code treats as allow. `"onFailure": "block"` (Claude Code 2.1.295 or later) also blocks the call when the guard can't start or times out.
-  - It finds `agy` at the start of any simple command, after variable assignments, behind wrappers such as `env`, `nohup`, `command`, `exec`, `timeout` and `xargs`, and inside `sh -c` and `eval`. A command it can't split into words, such as one with a heredoc's apostrophe, falls back to a pattern match.
+  - It reads the repo's `chargehand.toml`, found from `CLAUDE_PROJECT_DIR` or the hook's `cwd` upwards.
+    - It blocks `agy`, the own program of each configured kind (`codex`, `claude`, `gemini`), and each agent's `binary`: its program by basename, with the binary's other words that aren't flags somewhere after it, in their order. So `binary = "npx -y @openai/codex"` blocks `npx @openai/codex …` but not `npx prettier`, and `gemini --sandbox=false` blocks `gemini …`.
+    - If the file can't be read, it blocks the kinds' default binaries: `agy`, `codex`, `claude` and `gemini`.
+  - It finds these binaries at the start of any simple command, after variable assignments, behind wrappers such as `env`, `nohup`, `command`, `exec`, `timeout` and `xargs`, and inside `sh -c` and `eval`. A command it can't split into words, such as one with a heredoc's apostrophe, falls back to a pattern match.
   - It guards against mistakes, not against someone set on getting around it.
 
 `claude plugin validate ./plugin` and `claude plugin validate .` (the marketplace root) are the authoritative checks. Run them in Phase 4's verification. The unit test in AC9.2 only covers what can run in CI without Claude Code.

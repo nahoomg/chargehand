@@ -104,6 +104,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("ticket", help="feature/NN, or NN with --feature")
     sub.add_argument("--feature", metavar="F")
     sub.add_argument("--note-file", type=Path, metavar="P", help="a note for the worker's brief")
+    sub.add_argument(
+        "--agent", metavar="A", help="the agent to run it (default: the ticket's, or the default)"
+    )
     command("status", cmd_status, "list runs, free slots and the cooldown")
     sub = command("wait", cmd_wait, "block until watched runs leave the active states")
     sub.add_argument(
@@ -320,7 +323,7 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
     repo = _repo(args)
     cfg = config.load(repo.root)
     note = None if args.note_file is None else _read_text(args.note_file, "note")
-    run_id, warnings = runs.dispatch(repo, cfg, args.ticket, args.feature, note)
+    run_id, warnings = runs.dispatch(repo, cfg, args.ticket, args.feature, note, args.agent)
     _warn(warnings)
     print(run_id)
     return 0
@@ -355,9 +358,19 @@ def _board(
             for r in finished
         ],
         "active": list(active),
-        "slots_free": max(0, cfg.worker.max_parallel - len(active)),
-        "cooldown_until": cooldown.until(repo),
+        "slots_free": runs.free_slots(cfg, state.load_runs(repo)[0]),
+        "cooldown_until": cooldown.until(
+            repo, account=config.account_of(cfg.agents.get(cfg.agents.default))
+        ),
+        "cooldowns": _cooldowns(cfg, repo),
     }
+
+
+def _cooldowns(cfg: config.Config, repo: Repo) -> dict[str, str]:
+    """Each configured agent's account with a cooldown running, and when it ends (AC6.1)."""
+    accounts = sorted({config.account_of(agent) for agent in cfg.agents.all})
+    found = {account: cooldown.until(repo, account=account) for account in accounts}
+    return {account: until for account, until in found.items() if until is not None}
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -376,12 +389,23 @@ def cmd_status(args: argparse.Namespace) -> int:
     now = datetime.now(UTC)
     if shown:
         rows = [
-            (r.run_id, r.ticket, r.state, r.reason or "-", r.gates or "-", _age(r.created_at, now))
+            (
+                r.run_id,
+                r.ticket,
+                runs.run_agent(r),
+                r.state,
+                r.reason or "-",
+                r.gates or "-",
+                _age(r.created_at, now),
+            )
             for r in shown
         ]
-        _print_table(("RUN", "TICKET", "STATE", "REASON", "GATES", "AGE"), rows)
+        _print_table(("RUN", "TICKET", "AGENT", "STATE", "REASON", "GATES", "AGE"), rows)
     print(f"slots_free: {slots_free}")
     print(f"cooldown_until: {cooldown_until or '-'}")
+    others = {a: u for a, u in board["cooldowns"].items() if u != cooldown_until}
+    if others:  # the other accounts' cooldowns, when one runs
+        print("cooldowns: " + ", ".join(f"{a} until {u}" for a, u in others.items()))
     return 0
 
 
@@ -454,20 +478,22 @@ def cmd_usage(args: argparse.Namespace) -> int:
     def entry(day: usage.Total) -> dict[str, object]:
         values: dict[str, object] = {"runs": day.runs, **day.tokens}
         if priced:
-            values["cost"] = round(usage.cost(day.tokens, cfg.pricing) or 0.0, 6)
+            spent = usage.row_cost(day, days, cfg.pricing)
+            values["cost"] = None if spent is None else round(spent, 6)
         return values
 
     if args.json:
-        _print_json(
-            {"days": [{"date": day.label, **entry(day)} for day in days], "total": entry(total)}
-        )
+        listed = [{"date": day.label, "agent": day.agent, **entry(day)} for day in days]
+        _print_json({"days": listed, "total": entry(total)})
         return 0
-    header = ["DATE", "RUNS", "INPUT", "OUTPUT", "THINKING", "CACHE_READ", "TOTAL"]
+    header = ["DATE", "AGENT", "RUNS", "INPUT", "OUTPUT", "THINKING", "CACHE_READ", "TOTAL"]
     rows = []
     for day in [*days, total]:
-        row = [day.label, str(day.runs), *(str(day.tokens[key]) for key in classify.USAGE_KEYS)]
+        tokens = (str(day.tokens[key]) for key in classify.USAGE_KEYS)
+        row = [day.label, day.agent or "-", str(day.runs), *tokens]
         if priced:
-            row.append(f"{usage.cost(day.tokens, cfg.pricing):.4f}")
+            spent = usage.row_cost(day, days, cfg.pricing)
+            row.append("-" if spent is None else f"{spent:.4f}")
         rows.append(row)
     _print_table([*header, "COST"] if priced else header, rows)
     return 0
