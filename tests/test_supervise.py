@@ -689,6 +689,38 @@ def test_ac7_1_a_worker_cant_plant_config_its_cli_loads(tmp_path, capsys, log_di
     )
 
 
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+@pytest.mark.parametrize("target", ["profiles/work.toml", "profiles/gone.toml"])
+def test_ac7_1_a_worker_cant_plant_config_through_a_symlink(tmp_path, capsys, log_dir, target):
+    # ~/.codex/config.toml names one of several profiles: a symlink the worker could
+    # replace, or write through when what it names doesn't exist.
+    codex_dir = Path.home() / ".codex"
+    (codex_dir / "profiles").mkdir(parents=True)
+    (codex_dir / "profiles" / "work.toml").write_text('model = "work"\n')
+    link = codex_dir / "config.toml"
+    link.symlink_to(target)
+    sandbox = {"mode": "bwrap", "rw_paths": [str(log_dir)]}
+    toy = copy_toyrepo(tmp_path / "toy", sandbox=sandbox, agents=fake_agent("codex"))
+    run_id = start_run(capsys, toy, "calc/01", scenario="plant", log_dir=log_dir)
+    run = wait_for(toy, run_id, "failed")
+    assert fake_record(log_dir, "plant")["plant"][".codex/config.toml"] == "written"
+    assert run.reason == "worker_error"
+    assert link.is_symlink()
+    assert str(link.readlink()) == target  # put back, or never replaced
+    assert (codex_dir / "profiles" / "work.toml").read_text() == 'model = "work"\n'
+    assert not (codex_dir / "profiles" / "gone.toml").exists()
+    asides = sorted(path.name for path in codex_dir.rglob(f"*.chargehand-{run_id}"))
+    if target == "profiles/work.toml":  # it renamed a file over the symlink
+        assert asides == [f"AGENTS.md.chargehand-{run_id}", f"config.toml.chargehand-{run_id}"]
+        assert run.detail.startswith(
+            f"the worker replaced a symlink to config its CLI would load: put back {link}"
+        )
+    else:  # it wrote through the symlink, which made the profile
+        assert asides == [f"AGENTS.md.chargehand-{run_id}", f"gone.toml.chargehand-{run_id}"]
+        assert run.detail.startswith("the worker created config its CLI would load")
+
+
 def test_ac10_4_deeply_nested_output_fails_the_run_not_the_supervisor(toy, capsys, tmp_path):
     # Python parses this nesting but can't write it back to result.json (SPEC §6.3).
     worker = tmp_path / "deep worker.py"

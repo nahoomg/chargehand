@@ -45,6 +45,17 @@ class Choice:
 
 
 @dataclass(frozen=True)
+class Guard:
+    """What the worker's sandbox keeps from it in the directories it binds writable (SPEC
+    §6.5): config its CLI would load on the host, and other agents' state directories."""
+
+    read_only: tuple[Path, ...] = ()  # config that exists: bound read-only
+    hidden: tuple[Path, ...] = ()  # other agents' state directories: an empty tmpfs on each
+    watched: tuple[Path, ...] = ()  # absent at the start: moved aside if the worker makes one
+    pinned: tuple[tuple[Path, str], ...] = ()  # symlinks on the way, and what each names
+
+
+@dataclass(frozen=True)
 class Worker:
     """What only the worker's sandbox gets (SPEC §6.5): its agent's state directories, the
     directories holding its binary, the schema, a command agent's brief and result
@@ -57,8 +68,7 @@ class Worker:
     state_dirs: tuple[Path, ...] | None = None  # None: agy's, from the config
     brief: Path | None = None  # a command agent's {prompt_file}
     out: Path | None = None  # where a command agent writes {result_file}
-    hidden: tuple[Path, ...] = ()  # other agents' state directories inside state_dirs
-    guarded: tuple[Path, ...] = ()  # config in state_dirs that its CLI runs: read-only
+    guard: Guard = Guard()  # what it mustn't reach in state_dirs (see guard)
 
 
 def wrap(
@@ -100,9 +110,9 @@ def bwrap_args(cfg: Sandbox, workdir: Path, worker: Worker | None = None) -> lis
         state_dirs = (cfg.agy_state_dir,) if worker.state_dirs is None else worker.state_dirs
         for path in _existing(state_dirs):
             args += ["--bind", str(path), str(path)]
-        for path in _existing(worker.hidden):  # another agent's sign-in, inside this one's
+        for path in _existing(worker.guard.hidden):  # another agent's sign-in, inside this one's
             args += ["--tmpfs", str(path)]
-        for path in _existing(worker.guarded):  # config the host's CLI would run, unsandboxed
+        for path in _existing(worker.guard.read_only):  # config the host's CLI would run
             args += ["--ro-bind", str(path), str(path)]
         if worker.schema is not None:
             args += ["--ro-bind", str(worker.schema), str(worker.schema)]
@@ -127,21 +137,105 @@ def _existing(paths: Sequence[Path]) -> list[Path]:
     return [path for path in dict.fromkeys(paths) if path.exists()]
 
 
-def planted(watched: Sequence[Path], run_id: str) -> list[Path]:
-    """The paths in `watched`, absent when the worker started, that exist now, each moved
-    aside to `<name>.chargehand-<run_id>` (SPEC §6.5).
+SYMLINK_HOPS = 40  # the symlinks one lookup follows at most, as in Linux
 
-    A mount there would create it in the human's own state directory, so the sandbox can
-    only leave it writable. Moved aside, the host's CLI never loads it, and nothing is
-    lost if someone else made it meanwhile.
+
+def guard(guarded: Sequence[Path], hidden: Sequence[Path], writable: Sequence[Path]) -> Guard:
+    """How the worker's sandbox keeps `guarded`, the config its CLI loads, read-only, and
+    `hidden`, other agents' state directories, out of its sight, where they lie in
+    `writable`, the directories it binds writable (SPEC §6.5).
+
+    Each path is followed the way the sandbox would, and each symlink on the way inside a
+    writable directory is pinned: the worker could replace it, and bwrap can't bind a path
+    through it. What the path leads to is bound, or covered, under the writable directory
+    that holds it. Config elsewhere is read-only in the sandbox already, or out of its
+    sight. A path that doesn't exist is watched instead, since a mount there would create
+    it in the human's directory.
     """
-    found = []
-    for path in watched:
+    read_only: list[Path] = []
+    covered: list[Path] = []
+    watched: list[Path] = []
+    pinned: dict[Path, str] = {}
+    for path, hide in [*((p, True) for p in hidden), *((p, False) for p in guarded)]:
+        real = _walk(path, pinned, writable)
+        if real is None:  # a symlink loop: nothing can be written through it
+            continue
+        named = _in_sight(real, writable)
+        if named is None:
+            if hide and real.exists():  # in sight through the read-only root
+                covered.append(real)
+        elif not os.path.lexists(named):
+            watched.append(named)
+        else:
+            (covered if hide else read_only).append(named)
+    unique = dict.fromkeys
+    return Guard(
+        tuple(unique(read_only)), tuple(unique(covered)), tuple(unique(watched)),
+        tuple(pinned.items()),
+    )  # fmt: skip
+
+
+def _walk(path: Path, pinned: dict[Path, str], writable: Sequence[Path]) -> Path | None:
+    """What `path` names, found one component at a time as the kernel does, or None for a
+    loop. Each symlink on the way that the worker could replace, one in `writable`, is
+    added to `pinned`."""
+    current, rest, hops = Path("/"), list(path.absolute().parts[1:]), 0
+    while rest:
+        name = rest.pop(0)
+        if name == "..":
+            current = current.parent
+            continue
+        step = current / name
+        if not step.is_symlink():
+            current = step
+            continue
+        hops += 1
+        if hops > SYMLINK_HOPS:
+            return None
+        text = str(step.readlink())
+        if (named := _in_sight(step, writable)) is not None:
+            pinned.setdefault(named, text)
+        link = Path(text)
+        rest = [*link.parts[1:], *rest] if link.is_absolute() else [*link.parts, *rest]
+        current = Path("/") if link.is_absolute() else current
+    return current
+
+
+def _in_sight(real: Path, writable: Sequence[Path]) -> Path | None:
+    """`real`, a path with no symlink in it, as the sandbox names it under the writable
+    directory that holds it, or None. That name has no symlink below the directory."""
+    for directory in writable:
+        with contextlib.suppress(ValueError):
+            return directory / real.relative_to(directory.resolve())
+    return None
+
+
+def tampered(guard: Guard, run_id: str) -> tuple[list[Path], list[Path]]:
+    """What the worker left in place of `guard`, after it ends (SPEC §6.5): the paths
+    moved aside, and the pinned symlinks put back.
+
+    A watched path that exists now is moved aside to `<name>.chargehand-<run_id>`, where
+    the host's CLI never loads it, and nothing is lost if someone else made it meanwhile.
+    So is whatever stands where a pinned symlink was, and the symlink is put back.
+    """
+    moved, restored = [], []
+    for path in guard.watched:
         if os.path.lexists(path):
-            aside = path.with_name(f"{path.name}.chargehand-{run_id}")
-            path.rename(aside)
-            found.append(aside)
-    return found
+            moved.append(_move_aside(path, run_id))
+    for link, text in guard.pinned:
+        if link.is_symlink() and str(link.readlink()) == text:
+            continue
+        if os.path.lexists(link):
+            moved.append(_move_aside(link, run_id))
+        link.symlink_to(text)
+        restored.append(link)
+    return moved, restored
+
+
+def _move_aside(path: Path, run_id: str) -> Path:
+    aside = path.with_name(f"{path.name}.chargehand-{run_id}")
+    path.rename(aside)
+    return aside
 
 
 def missing(cfg: Sandbox, state_dirs: Sequence[Path] | None = None) -> list[Path]:

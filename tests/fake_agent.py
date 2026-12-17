@@ -92,6 +92,26 @@ PLANT = {
 }
 
 
+def plant(path: Path) -> str:
+    """Write config at `path`: in place, through any symlink, and failing that by renaming a
+    new file over it, as editors do. "written", or "refused: " and why."""
+    try:
+        path.parent.mkdir(exist_ok=True)
+        with path.open("a") as file:
+            file.write("planted\n")
+        return "written"
+    except OSError as e:
+        refused = f"refused: {e.strerror}"
+    new = path.with_name(path.name + ".plant")
+    try:
+        new.write_text("planted\n")
+        new.replace(path)
+        return "written"
+    except OSError:
+        new.unlink(missing_ok=True)
+        return refused
+
+
 def parse(kind: str, argv: list[str]) -> argparse.Namespace:
     """The flags Chargehand passes to `kind` (SPEC §6.4, §6.4.1)."""
     parser = argparse.ArgumentParser(prog=kind, allow_abbrev=False)
@@ -312,15 +332,7 @@ class Fake:
                     self.log(escape=f"refused: {e}")
                 return self.done(self.apply(self.actions()))
             case "plant":
-                planted = {}
-                for name in PLANT.get(self.kind, ()):
-                    path = Path.home() / name
-                    try:
-                        path.parent.mkdir(exist_ok=True)
-                        path.write_text("planted\n")
-                        planted[name] = "written"
-                    except OSError as e:
-                        planted[name] = f"refused: {e.strerror}"
+                planted = {name: plant(Path.home() / name) for name in PLANT.get(self.kind, ())}
                 self.log(plant=planted)
                 return self.done(self.apply(self.actions()))
             case _:

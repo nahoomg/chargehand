@@ -311,17 +311,21 @@ class Supervisor:
 
     def planted(self, command: adapter.WorkerCommand) -> str | None:
         """Why the run fails if the worker created config its CLI would load on the host,
-        which is then moved aside (SPEC §6.5), else None."""
+        or replaced a symlink on the way to it, else None. What it left is moved aside, and
+        the symlink put back (SPEC §6.5)."""
         try:
-            moved = sandbox.planted(command.watched, self.run_id)
+            moved, restored = sandbox.tampered(command.guard, self.run_id)
         except OSError as e:
             return f"the worker created config outside its sandbox, which can't be moved: {e}"
-        if not moved:
+        if not moved and not restored:
             return None
-        log(f"moved aside what the worker created in its state directories: {moved}")
-        return "the worker created config its CLI would load: moved aside to " + ", ".join(
-            str(path) for path in moved
-        )
+        log(f"the worker left config in its state directories: moved {moved}, put back {restored}")
+        asides = ", ".join(str(path) for path in moved)
+        if not restored:
+            return f"the worker created config its CLI would load: moved aside to {asides}"
+        links = ", ".join(str(path) for path in restored)
+        why = f"the worker replaced a symlink to config its CLI would load: put back {links}"
+        return why + (f"; moved aside to {asides}" if moved else "")
 
     def gate(
         self,

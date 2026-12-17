@@ -492,6 +492,38 @@ def test_ac7_1_an_agents_state_dirs_hide_other_agents(run_dir):
     assert (agy_dir / "secret").read_text() == "agy's sign-in\n"
 
 
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+@pytest.mark.parametrize(
+    ("name", "target"),
+    [
+        ("config.toml", "/etc/passwd"),  # absolute, as home-manager links into /nix/store
+        ("AGENTS.md", "../dotfiles/AGENTS.md"),  # relative and out of sight, as GNU Stow links
+        ("config.toml", "profiles/work.toml"),  # relative, to a file in the state directory
+    ],
+)
+def test_ac7_1_symlinked_config_stays_read_only_and_the_sandbox_starts(run_dir, name, target):
+    codex_dir = Path.home() / ".codex"
+    (codex_dir / "profiles").mkdir(parents=True)
+    (codex_dir / "profiles" / "work.toml").write_text('model = "work"\n')
+    (Path.home() / "dotfiles").mkdir()
+    (Path.home() / "dotfiles" / "AGENTS.md").write_text("Be brief.\n")
+    (codex_dir / name).symlink_to(target)
+    (run_dir / "ws").mkdir()
+    cfg = kind_settings("codex")
+    command = adapter.build(cfg, "calc-01-a1", run_dir, "bwrap", agent=cfg.agents.get("codex"))
+    assert command.guard.pinned == ((codex_dir / name, target),)
+    # bwrap can't bind a path through a symlink, so a sandbox that tried wouldn't start.
+    prefix = list(command.argv[: command.argv.index("--") + 1])
+    script = f'! (echo planted >> "$HOME/.codex/{name}") 2> /dev/null'
+    result = subprocess.run(
+        [*prefix, "sh", "-c", script], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert (codex_dir / "profiles" / "work.toml").read_text() == 'model = "work"\n'
+    assert (Path.home() / "dotfiles" / "AGENTS.md").read_text() == "Be brief.\n"
+
+
 def test_ac10_4_codex_gets_a_strict_schema(run_dir, unwrapped):
     cfg = kind_settings("codex")
     adapter.build(cfg, "calc-01-a1", run_dir, "bwrap")
