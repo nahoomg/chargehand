@@ -48,6 +48,7 @@ def test_ac8_1_wait(toy, capsys):
         "active": [hanging],
         "slots_free": 1,
         "cooldown_until": None,
+        "cooldowns": {},
     }
     # --all runs out of time while one run is still going: exit 3, and the finished one listed.
     code, board, _ = wait_cli(capsys, toy, "--all", "--timeout", "1s", slow, hanging)

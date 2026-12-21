@@ -321,19 +321,21 @@ Each `feat` commit includes the tests for what it adds.
   - the exact quota, auth and soft-deny messages;
   - whether it runs inside bwrap, since Codex and Claude Code have sandboxes of their own;
   - which state directories it needs.
-- [ ] SPEC: new feature F10 with its acceptance criteria. It covers:
+
+  Still open: on 2026-12-13 none of the three CLIs was installed, so docs/SPIKE.md records what their docs say instead ("Phase 6: the codex, claude and gemini CLIs").
+- [x] SPEC: new feature F10 with its acceptance criteria. It covers:
   - `[agents.<name>]` tables: `kind` (`agy`, `codex`, `claude`, `gemini` or `command`), `binary`, `model`, `auth`, `api_key_env`, `max_parallel`, `skills` and extra arguments;
   - today's `[worker]` becomes the default `agy` agent, so existing configs keep working;
   - classification patterns, cooldowns and usage per agent;
   - AC3.1's environment rule, per ADR 0004.
-- [ ] `adapter.py`: one adapter per kind, covering its argv, stdin mode, output parsing (result, usage, structured output) and the state directories that bwrap binds. `command` takes an argv template with `{prompt_file}`, and reads its result from a file.
-- [ ] Tickets can name their agent with an `Agent: codex` label line, and `dispatch --agent` overrides it. `max_parallel` applies per agent, plus a global cap.
-- [ ] A cooldown per agent, so one agent's quota doesn't stop the others.
-- [ ] `usage` per agent and day.
-- [ ] `doctor` checks each configured agent: binary, version and auth mode. A `claude` agent without an API key is an error. `--live` prompts each agent once.
-- [ ] Fakes: generalize `tests/fake_agy.py`, so each kind's output format and error messages have scenarios.
-- [ ] The plugin's guard blocks direct calls of every configured agent's binary, as it does for `agy`.
-- [ ] CLAUDE.md: update the worker and account rules for several agents.
+- [x] `adapter.py`: one adapter per kind, covering its argv, stdin mode, output parsing (result, usage, structured output) and the state directories that bwrap binds. `command` takes an argv template with `{prompt_file}`, and reads its result from a file.
+- [x] Tickets can name their agent with an `Agent: codex` label line, and `dispatch --agent` overrides it. `max_parallel` applies per agent, plus a global cap.
+- [x] A cooldown per agent, so one agent's quota doesn't stop the others.
+- [x] `usage` per agent and day.
+- [x] `doctor` checks each configured agent: binary, version and auth mode. A `claude` agent without an API key is an error. `--live` prompts each agent once.
+- [x] Fakes: generalize `tests/fake_agy.py`, so each kind's output format and error messages have scenarios.
+- [x] The plugin's guard blocks direct calls of every configured agent's binary, as it does for `agy`.
+- [x] CLAUDE.md: update the worker and account rules for several agents.
 
 **Acceptance criteria:** SPEC F10, which is new in this phase, plus the updated AC3.1, AC6.1, AC8.4 and AC9.1.
 
@@ -356,6 +358,8 @@ Each `feat` commit includes the tests for what it adds.
 ---
 
 ## Phase 7: skills, routing and delegation
+**Rethink before starting** (the human's decision, 2026-12-15): Orkestra and Bernstein already have much of Phases 7 and 8 (docs/RESEARCH.md, "Existing orchestrators, compared"). First try Orkestra on a real feature. Then cut, keep or change these two phases.
+
 **Goal:** agents declare skills, and each ticket goes to a free agent that has the skill it needs. A lead can hand one task to the agent best at it, and get the result and its files back.
 
 **Tasks**
@@ -392,7 +396,21 @@ Each `feat` commit includes the tests for what it adds.
 
 ---
 
+## Out of order: live 2.5D view (done 2026-12-16)
+The human asked for it ahead of Phase 8 (ADR 0005, docs/UI-PLAN.md). It's on its own branch, stacked on Phase 6.
+- [x] SPEC F13 and its acceptance criteria.
+- [x] `view.py`: a read-only snapshot and redactor. `lead.py`: the lead's activity log.
+- [x] `ui.py` and `chargehand ui`: a 127.0.0.1 server with a token, Host and Origin checks, a CSP and an event stream.
+- [x] `ui_static/`: the isometric board, animations, side panel, text view and `/text`, with no build step.
+- [x] `scripts/ui_demo.py` and `tests/test_ui.py`.
+
+Phase 8's `status --watch` should reuse `view.snapshot`.
+
+---
+
 ## Phase 8 (after 13 Jan): autopilot and live status
+**Rethink before starting:** see Phase 7.
+
 **Goal:**
 - `chargehand run <feature>` takes a feature from tickets to its integration branch with no AI lead;
 - agents other than Claude Code can lead through the CLI;

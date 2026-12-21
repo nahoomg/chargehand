@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -253,16 +254,15 @@ def test_ac9_2_plugin_manifest_valid():
         listed = json.loads((source / ".claude-plugin" / "plugin.json").read_text())
         assert listed["name"] == entry["name"]
     # Every hook runs a file of the plugin through python3, so the file's mode doesn't
-    # matter, and blocks the call when it can't run at all (Claude Code 2.1.295 or later).
+    # matter. The guard blocks the call when it can't run at all (Claude Code 2.1.295 or
+    # later); the notes hook only adds context, so a failure there must block nothing.
     hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
     entries = [h for groups in hooks.values() for g in groups for h in g["hooks"]]
     assert entries
     for entry in entries:
-        assert (entry["type"], entry["command"], entry["onFailure"]) == (
-            "command",
-            "python3",
-            "block",
-        )
+        assert (entry["type"], entry["command"]) == ("command", "python3")
+        guard = entry["args"] == ["${CLAUDE_PLUGIN_ROOT}/hooks/guard.py"]
+        assert entry.get("onFailure") == ("block" if guard else None)
         (script,) = entry["args"]
         assert script.startswith("${CLAUDE_PLUGIN_ROOT}/")
         assert (PLUGIN / script.removeprefix("${CLAUDE_PLUGIN_ROOT}/")).is_file()
@@ -283,3 +283,353 @@ def test_ac9_2_plugin_manifest_valid():
         assert values["name"] == agent.stem
         assert values["description"]
         assert set(values["tools"].replace(" ", "").split(",")) <= {"Bash", "Read", "Grep", "Glob"}
+
+
+AGENTS_TOML = """\
+[worker]
+binary = "/opt/agy/bin/agy"
+
+[agents.codex]
+kind = "codex"
+
+[agents.claude]
+kind = "claude"
+binary = "npx @anthropic-ai/claude-code"
+
+[agents.mine]
+kind = "command"
+binary = "my-agent --fast"
+args = ["{prompt_file}"]
+"""
+
+
+@pytest.fixture
+def agents_repo(tmp_path):
+    """A repository whose chargehand.toml configures codex, claude and a command agent."""
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "sub").mkdir()
+    (repo / "chargehand.toml").write_text(AGENTS_TOML)
+    return repo
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        ("codex exec hi", "codex"),
+        ("nohup codex exec hi &", "codex"),
+        ("env X=1 /usr/local/bin/codex exec hi", "codex"),
+        ("sh -c 'codex exec hi'", "codex"),
+        ("npx @anthropic-ai/claude-code -p hi", "npx @anthropic-ai/claude-code"),
+        ("my-agent --fast --prompt x", "my-agent"),
+        ("my-agent --slow", "my-agent"),  # the program, whatever its flags
+        ("agy -p hi", "agy"),
+        ("claude plugin validate .", "claude"),  # a claude agent's own program, as any kind's
+        ("cat <<'EOF' | codex exec -\nit's\nEOF", "codex"),  # doesn't split into words
+    ],
+)
+def test_ac9_1_guard_blocks_every_configured_agent(agents_repo, command, shown):
+    message = f"start workers with `chargehand dispatch`, not by running {shown} directly."
+    for cwd in (agents_repo, agents_repo / "sub"):
+        code, err = guard({**bash(command), "cwd": str(cwd)})
+        assert (code, err) == (2, f"Blocked by the Chargehand guard: {message}\n")
+    assert guard(bash(command), CLAUDE_PROJECT_DIR=str(agents_repo))[0] == 2
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["npx prettier --check .", "codex-helper", "my-agents --fast"],
+)
+def test_ac9_1_guard_allows_what_no_agent_runs(agents_repo, command):
+    assert guard({**bash(command), "cwd": str(agents_repo)}) == (0, "")
+
+
+def test_ac9_1_guard_without_a_readable_config(tmp_path):
+    plain = tmp_path / "plain"
+    (plain / ".git").mkdir(parents=True)
+    # No chargehand.toml: only agy is a worker binary.
+    assert guard({**bash("codex exec hi"), "cwd": str(plain)}) == (0, "")
+    assert guard({**bash("agy -p hi"), "cwd": str(plain)})[0] == 2
+    # One that doesn't parse: every kind's default binary is blocked.
+    (plain / "chargehand.toml").write_text("[agents\n")
+    for command in ("claude -p hi", "gemini -p hi", "codex exec hi", "agy -p hi"):
+        assert guard({**bash(command), "cwd": str(plain)})[0] == 2, command
+
+
+@pytest.fixture
+def kinds_repo(tmp_path):
+    """A repository with codex, claude and gemini agents, gemini's binary with a flag."""
+    repo = tmp_path / "kinds"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "chargehand.toml").write_text(
+        '[agents.codex]\nkind = "codex"\n\n[agents.claude]\nkind = "claude"\n\n'
+        '[agents.gem]\nkind = "gemini"\nbinary = "/opt/gemini/bin/gemini --sandbox=false"\n'
+    )
+    return repo
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "env NO_COLOR=1 chargehand dispatch calc/01 --agent codex",
+        "timeout 60 chargehand dispatch calc/01 --agent claude",
+        "nohup chargehand dispatch calc/01 --agent codex &",
+        "time grep -rn claude plugin/",
+        "env LC_ALL=C grep -c claude README.md",
+        "sudo -u bob env FOO=1 chargehand status",
+        "xargs -n 1 echo codex",
+    ],
+)
+def test_ac9_1_guard_allows_chargehand_and_tools_behind_wrappers(kinds_repo, command):
+    assert guard({**bash(command), "cwd": str(kinds_repo)}) == (0, "")
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        ("env FOO=1 codex exec hi", "codex"),
+        ("timeout 5 claude -p hi", "claude"),
+        ("timeout -s KILL 5s claude -p hi", "claude"),
+        ("nohup gemini -p hi", "gemini"),
+        ("gemini -p hi", "gemini"),
+        ("env -S 'codex exec hi'", "codex"),
+        ("flock -n /tmp/lock codex exec hi", "codex"),
+        ("taskset -c 0-3 nice -n 5 claude -p hi", "claude"),
+        ("stdbuf -oL xargs -I{} gemini -p {}", "gemini"),
+        ("sudo -iu bob codex exec hi", "codex"),  # clustered options, the last taking a value
+        ("sudo -Eu bob codex exec hi", "codex"),
+        ("env -iu FOO codex exec hi", "codex"),
+        ("timeout -vk 5 10 codex exec hi", "codex"),
+        ("env -iS 'codex exec hi'", "codex"),
+    ],
+)
+def test_ac9_1_guard_blocks_agents_behind_wrappers(kinds_repo, command, shown):
+    message = f"start workers with `chargehand dispatch`, not by running {shown} directly."
+    code, err = guard({**bash(command), "cwd": str(kinds_repo)})
+    assert (code, err) == (2, f"Blocked by the Chargehand guard: {message}\n")
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        ("env - agy -p hi", "agy"),  # a lone - is env's -i
+        ("env - PATH=/usr/bin codex exec hi", "codex"),
+        ("env - -u FOO codex exec hi", "codex"),
+    ],
+)
+def test_ac9_1_guard_blocks_agents_behind_env_dash(kinds_repo, command, shown):
+    message = f"start workers with `chargehand dispatch`, not by running {shown} directly."
+    code, err = guard({**bash(command), "cwd": str(kinds_repo)})
+    assert (code, err) == (2, f"Blocked by the Chargehand guard: {message}\n")
+
+
+@pytest.fixture
+def launcher_repo(tmp_path):
+    """A repository whose agents start through launchers: npx, python3 -m and uv run."""
+    repo = tmp_path / "launchers"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "chargehand.toml").write_text(
+        '[agents.codex]\nkind = "codex"\nbinary = "npx -y @openai/codex"\n\n'
+        '[agents.py]\nkind = "command"\nbinary = "python3 -m my_agent"\n'
+        'args = ["{prompt_file}"]\n\n'
+        '[agents.uv]\nkind = "command"\nbinary = "uv --quiet run my-agent"\n'
+        'args = ["{prompt_file}"]\n'
+    )
+    return repo
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        ("npx prettier --check .", None),
+        ("python3 -m pytest -q", None),
+        ("uv run chargehand status", None),
+        ("npx -y @openai/codex exec hi", "npx @openai/codex"),
+        ("codex exec hi", "codex"),  # the codex agent's own program
+        ("python3 -m my_agent --task x", "python3 my_agent"),
+        ("uv run my-agent", "uv run my-agent"),
+    ],
+)
+def test_ac9_1_guard_matches_launchers_by_their_words(launcher_repo, command, shown):
+    code, err = guard({**bash(command), "cwd": str(launcher_repo)})
+    if shown is None:
+        assert (code, err) == (0, "")
+    else:
+        message = f"start workers with `chargehand dispatch`, not by running {shown} directly."
+        assert (code, err) == (2, f"Blocked by the Chargehand guard: {message}\n")
+
+
+def test_ac13_11_notes_hook_hands_notes_to_claude(tmp_path):
+    hook = PLUGIN / "hooks" / "notes.py"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "chargehand"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'echo "$@" >> "$0.calls"\n'
+        'echo \'{"notes": [{"at": "2027-01-20T09:30:00Z", "text": "Do 02 next"}]}\'\n'
+    )
+    fake.chmod(0o755)
+
+    def run(event, path):
+        done = subprocess.run(
+            [sys.executable, str(hook)],
+            input=json.dumps({**event, "cwd": str(tmp_path)}).encode(),
+            capture_output=True,
+            timeout=30,
+            env={"PATH": path},
+            check=False,
+        )
+        assert done.returncode == 0
+        return json.loads(done.stdout) if done.stdout.strip() else None
+
+    path = f"{bin_dir}:{os.environ['PATH']}"
+    stop = run({"hook_event_name": "Stop"}, path)
+    assert stop["decision"] == "block" and "Do 02 next" in stop["reason"]
+    prompt = run({"hook_event_name": "UserPromptSubmit"}, path)
+    assert "Do 02 next" in prompt["hookSpecificOutput"]["additionalContext"]
+    # After a Bash call that didn't run chargehand, it doesn't even look.
+    calls = (bin_dir / "chargehand.calls").read_text().count("--take")
+    assert run({"hook_event_name": "PostToolUse", **bash("ls")}, path) is None
+    assert (bin_dir / "chargehand.calls").read_text().count("--take") == calls
+    used = run({"hook_event_name": "PostToolUse", **bash("chargehand wait")}, path)
+    assert used["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+    # Without chargehand on PATH, or with input it can't read, it stays out of the way.
+    assert run({"hook_event_name": "Stop"}, os.environ["PATH"].replace(str(bin_dir), "")) is None
+
+
+def test_ac13_12_activity_hook_is_fast_and_never_fails(tmp_path):
+    hook = PLUGIN / "hooks" / "activity.py"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "chargehand"
+    fake.write_text('#!/bin/sh\nsleep 2\ncat > "$0.in"\n')  # slow: the hook mustn't wait
+    fake.chmod(0o755)
+
+    def run(stdin: bytes, path: str) -> float:
+        started = time.monotonic()
+        done = subprocess.run(
+            [sys.executable, str(hook)],
+            input=stdin,
+            capture_output=True,
+            timeout=30,
+            env={"PATH": path},
+            check=False,
+        )
+        assert (done.returncode, done.stdout, done.stderr) == (0, b"", b"")
+        return time.monotonic() - started
+
+    event = json.dumps({"hook_event_name": "Stop", "cwd": str(tmp_path)}).encode()
+    assert run(event, f"{bin_dir}:/usr/bin:/bin") < 1.0
+    deadline = time.monotonic() + 10
+    while not (bin_dir / "chargehand.in").exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert (bin_dir / "chargehand.in").read_bytes() == event  # the event got through
+    assert run(event, "/nonexistent") < 1.0  # no chargehand: nothing to do
+    assert run(b"\xff not json", f"{bin_dir}:/usr/bin:/bin") < 1.0
+
+
+def test_ac13_12_hooks_report_activity_without_blocking():
+    hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
+    for event in ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop"):
+        found = [
+            (group.get("matcher"), hook)
+            for group in hooks[event]
+            for hook in group["hooks"]
+            if hook.get("args") == ["${CLAUDE_PLUGIN_ROOT}/hooks/activity.py"]
+        ]
+        assert len(found) == 1, event
+        matcher, hook = found[0]
+        assert "onFailure" not in hook and hook["timeout"] <= 5
+        assert matcher == {
+            "PreToolUse": "*",
+            "PostToolUse": "TodoWrite|TaskUpdate|mcp__ccd_turn__update_plan",
+        }.get(event)
+
+
+FIXED_ARGS_TOML = """\
+[agents.mine]
+kind = "command"
+binary = "my-agent"
+args = ["run", "--model", "sonnet", "{prompt_file}"]
+
+[agents.script]
+kind = "command"
+binary = "python3"
+args = ["my_agent.py", "--model", "sonnet", "{prompt_file}"]
+
+[agents.uv]
+kind = "command"
+binary = "uv"
+args = ["run", "--quiet", "uv-agent", "{prompt_file}"]
+"""
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        # A command agent is its program: its args change from call to call.
+        ("my-agent --task x", "my-agent"),
+        ("my-agent run x", "my-agent"),
+        ("my-agent exec --model opus x", "my-agent"),
+        # One run by an interpreter or a launcher is the script, module or package it runs.
+        ("python3 my_agent.py x", "python3 my_agent.py"),
+        ("python3 my_agent.py --model opus x", "python3 my_agent.py"),
+        ("uv run uv-agent x", "uv run uv-agent"),
+        ("uv run chargehand status", None),
+        ("python3 other.py --model sonnet", None),
+    ],
+)
+def test_ac9_1_guard_ignores_a_command_agents_changing_args(tmp_path, command, shown):
+    repo = tmp_path / "fixed"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "chargehand.toml").write_text(FIXED_ARGS_TOML)
+    code, err = guard({**bash(command), "cwd": str(repo)})
+    if shown is None:
+        assert (code, err) == (0, "")
+    else:
+        message = f"start workers with `chargehand dispatch`, not by running {shown} directly."
+        assert (code, err) == (2, f"Blocked by the Chargehand guard: {message}\n")
+
+
+SCRIPT_AGENT_TOML = """\
+[agents.mine]
+kind = "command"
+binary = "python3"
+args = ["my_agent.py", "--fast", "{prompt_file}"]
+
+[agents.bare]
+kind = "command"
+binary = "node"
+args = ["{prompt_file}"]
+"""
+
+
+@pytest.mark.parametrize("tomllib", [True, False])
+@pytest.mark.parametrize(
+    ("command", "blocked"),
+    [
+        ("python3 my_agent.py x", True),
+        ("/usr/bin/python3 my_agent.py --fast x", True),
+        ("python3 -c 'print(1)'", False),
+        ("python3 -m pytest -q", False),
+        ("node build.js", False),  # node alone identifies no agent
+        ("node --version", False),
+    ],
+)
+def test_ac9_1_guard_knows_command_agents_by_their_args(tmp_path, tomllib, command, blocked):
+    repo = tmp_path / "scripts"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "chargehand.toml").write_text(SCRIPT_AGENT_TOML)
+    env = {}
+    if not tomllib:  # the line scan that stands in for tomllib before Python 3.11
+        shadow = tmp_path / "shadow"
+        shadow.mkdir()
+        (shadow / "tomllib.py").write_text("raise ImportError('no tomllib')\n")
+        env["PYTHONPATH"] = str(shadow)
+    code, err = guard({**bash(command), "cwd": str(repo)}, **env)
+    if blocked:
+        message = "start workers with `chargehand dispatch`, not by running python3 my_agent.py"
+        assert (code, err) == (2, f"Blocked by the Chargehand guard: {message} directly.\n")
+    else:
+        assert (code, err) == (0, "")
