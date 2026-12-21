@@ -79,7 +79,7 @@ def _run(repo: Repo, live: bool, stop: proc.Stop) -> Report:
     stop.check()  # a signal during the probe, which stopped it
     checks += found
     checks += [_gitleaks(cfg, stop), _tickets(repo, cfg), _integration(repo, cfg)]
-    checks.append(_tdd_skill(repo))
+    checks.append(_tdd_skill(repo, cfg))
     for agent in cfg.agents.all:
         if agent.kind in adapter.BWRAP_ONLY and mode == "scoped":
             detail = f"a {agent.kind} agent can't commit in its own sandbox, so it needs bwrap mode"
@@ -299,14 +299,45 @@ def _integration(repo: Repo, cfg: Config) -> Check:
     return Check("integration", "ok", "no integration branch is checked out")
 
 
-def _tdd_skill(repo: Repo) -> Check:
-    if (repo.root / TDD_SKILL).is_file():
-        return Check("tdd skill", "ok", str(TDD_SKILL))
+def _tdd_skill(repo: Repo, cfg: Config) -> Check:
+    """The skill where workers start (§6.2): a ticketed feature's integration branch, or
+    `[integration] base` for a feature without one. A worker gets a clone of that commit,
+    so a copy that's only in the working tree never reaches it.
+    """
+    base = cfg.integration.base
+    start = gitx.commit_of(repo.root, base)
+    if start is None:
+        return Check("tdd skill", "warn", f"[integration] base {base!r} names no commit")
+    starts = {base: start}
+    for feature in sorted(_features(repo, cfg)):
+        branch = f"{cfg.integration.branch_prefix}/integration/{feature}"
+        if (head := gitx.commit_of(repo.root, f"refs/heads/{branch}")) is not None:
+            starts[branch] = head
+    missing = [
+        name
+        for name, commit in starts.items()
+        if gitx.rev_parse(repo.root, f"{commit}:{TDD_SKILL.as_posix()}") is None
+    ]
+    if not missing:
+        return Check("tdd skill", "ok", f"{TDD_SKILL} on {', '.join(starts)}")
+    why = (
+        "workers get a clone, so the copy in the working tree doesn't reach them"
+        if (repo.root / TDD_SKILL).is_file()
+        else "the brief tells workers to follow it when it's there"
+    )
     return Check(
         "tdd skill",
         "warn",
-        f"{TDD_SKILL} is missing; the brief tells workers to follow it when it's there",
+        f"{TDD_SKILL} isn't on {', '.join(missing)}, where workers start; {why}",
     )
+
+
+def _features(repo: Repo, cfg: Config) -> set[str]:
+    try:
+        board = tickets.load(repo.root / cfg.tickets.root)
+    except ChargehandError:
+        return set()  # the tickets check reports it
+    return {ticket.feature for ticket in board.tickets}
 
 
 def _live(cfg: Config, agent: Agent, mode: str, stop: proc.Stop) -> Check:

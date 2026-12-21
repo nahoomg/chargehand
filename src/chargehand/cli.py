@@ -485,7 +485,9 @@ def cmd_wait(args: argparse.Namespace) -> int:
 
 
 def cmd_show(args: argparse.Namespace) -> int:
-    print(runs.show(_repo(args), args.run, args.view, args.max_lines), end="")
+    repo = _repo(args)
+    lockfiles = config.load(repo.root).limits.lockfiles if args.view == "diff" else ()
+    print(runs.show(repo, args.run, args.view, args.max_lines, lockfiles), end="")
     return 0
 
 

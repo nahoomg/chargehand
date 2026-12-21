@@ -113,6 +113,17 @@ BLOCKED_COMMANDS = [
     "echo '[worker]' > chargehand.toml",
     "sed -i 's/a/b/' chargehand.toml",
     "rm chargehand.toml",
+    "printf x >> ./chargehand.toml",
+    "echo x 2>/dev/null >chargehand.toml",
+    "cat new.toml | tee chargehand.toml > /dev/null",
+    "cp /tmp/new.toml chargehand.toml",
+    "mv chargehand.toml /tmp/old.toml",
+    "sed -Ei 's/a/b/' chargehand.toml",
+    "perl -pi -e 's/a/b/' chargehand.toml",
+    "dd if=/tmp/x of=chargehand.toml",
+    "bash -c 'echo x > chargehand.toml'",
+    "echo $(rm chargehand.toml)",
+    "cat > chargehand.toml <<'EOF'\n[worker]\nEOF",
 ]
 
 ALLOWED_COMMANDS = [
@@ -128,6 +139,14 @@ ALLOWED_COMMANDS = [
     "which agy",
     "command -v agy",
     "cat chargehand.toml",
+    # Naming the config is no write: these redirect output elsewhere or to no file.
+    "cat chargehand.toml 2>&1 | head",
+    "grep -n verify chargehand.toml 2>/dev/null",
+    "git diff -- chargehand.toml > /tmp/config.diff",
+    "cp chargehand.toml /tmp/backup.toml",
+    "sed -n 1,5p chargehand.toml",
+    "cat > /tmp/notes.md <<'EOF'\nSee chargehand.toml for the verify commands\nEOF",
+    "bash -lc 'grep -c x chargehand.toml' 2>&1",
     "uv run pytest -q",
     "ls # agy comes later",
     'git -C "/home/natnex/agent runner" status',
