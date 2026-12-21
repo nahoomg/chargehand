@@ -52,8 +52,18 @@ bash scripts/demo.sh
 
 `chargehand status`, `wait`, `show`, `review`, `accept`, `reject`, `cancel`, `usage` and `clean` are the lead's interface. `chargehand --help` lists them, and SPEC §4.1 describes each.
 
+## Watch it live
+`chargehand ui` opens a live 2.5D view of the repository in your browser: an office where the lead works at its desk and each agent's workers sit at laptops in their pod. You see each run's ticket, state, elapsed time, last step, gate lights and review verdict, plus the backlog, what has shipped, cooldowns and today's tokens. Workers type while they run and take coffee breaks while their gates run; an agent on a quota cooldown recharges in the lounge; the lead walks over to review a run. Click a desk, an agent, the backlog or the shipped pallet for details. Your own office is in the corner: leave the lead a note there (`N`), and the lead walks over to fetch it at its next step. Press `T` for a text view, `R` to turn the board and `M` to turn animations off.
+
+```bash
+chargehand ui            # serves on 127.0.0.1 and opens the browser
+uv run python scripts/ui_demo.py   # a simulated feature on four agents; calls no agent
+```
+
+The page never dispatches, accepts or cancels. Its one write is a note for the lead, which lands in its own file. It listens on 127.0.0.1 only, and the printed URL carries a token that every data request needs. By default it shows no prompts, logs or worker output text; `--show-output` and `--show-prompts` add them, redacted. See [docs/UI-PLAN.md](docs/UI-PLAN.md) and [ADR 0005](docs/adr/0005-live-view-as-a-local-web-page.md).
+
 ## Lead from any MCP client
-`chargehand mcp` serves one repository's lead tools over stdio: `tickets`, `frontier`, `status`, `show`, `dispatch`, `wait`, `run` (the autopilot), `review`, `accept`, `reject`, `cancel`, `doctor` and `usage` (SPEC §4.9). Nothing in it pushes, edits `chargehand.toml` or runs a command you name.
+`chargehand mcp` serves one repository's lead tools over stdio: `tickets`, `frontier`, `status`, `show`, `dispatch`, `wait`, `run` (the autopilot), `review`, `accept`, `reject`, `cancel`, `doctor`, `usage`, `models` and `pick` (SPEC §4.9). Nothing in it pushes, edits `chargehand.toml` or runs a command you name.
 
 `wait` and `run` block until something needs you, for up to an hour per call. Raise the client's tool timeout to match, or ask for shorter calls with `timeout_seconds`.
 

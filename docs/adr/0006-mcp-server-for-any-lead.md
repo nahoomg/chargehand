@@ -14,26 +14,26 @@ The MCP spec has two eras:
 
 Clients in use today still speak the earlier versions.
 
-**Numbering:** branch `ui-live-view` (PR #9) already has a proposed ADR 0005, the live view as a local web page. This ADR takes 0006 so the two don't clash, whichever merges first.
+**Numbering:** ADR 0005 is the live view as a local web page (PR #9), and its ACs are F13, so this server is ADR 0006 and F14.
 
 ## Decision
-- **Command:** `chargehand mcp [--repo P]` is a stdio MCP server for one repository (SPEC §4.9, F13).
+- **Command:** `chargehand mcp [--repo P]` is a stdio MCP server for one repository (SPEC §4.9, F14).
 - **No dependency:** it's written with the standard library only, like the rest of the runtime.
 - **Both eras:** it answers `initialize` and `ping` (2025-11-25, 2025-06-18, 2025-03-26), and `server/discover` with per-request `_meta` versions (2026-07-28).
 - **Tools:**
   - Each tool runs one CLI command, `python -m chargehand --repo <repo> --json <command>`, as a child through `proc`. It gets its own process group, a time limit, and the group killed when it ends.
   - The server holds no Chargehand logic. Refusals, exit codes and output are the CLI's, and so is the `--json` shape. `dispatch`, `review`, `accept`, `reject` and `cancel` gained a JSON output for this.
   - A child process also keeps signal handling where it works: `run`, `accept` and `doctor` stop at safe points on SIGTERM, which Python allows only in a main thread.
-- **Tool set:** `tickets`, `frontier`, `status`, `show`, `dispatch`, `wait`, `run`, `review`, `accept`, `reject`, `cancel`, `doctor` and `usage`.
+- **Tool set:** `tickets`, `frontier`, `status`, `show`, `dispatch`, `wait`, `run`, `review`, `accept`, `reject`, `cancel`, `doctor`, `usage`, `models` and `pick`.
 - **Left out:**
   - `init` writes `chargehand.toml`, which only the human edits.
   - `clean` and `mark-done` change records the human should decide on.
-  - `doctor --live` spends quota.
+  - `doctor --live` spends quota, and `models --refresh` runs the agent's CLI.
   - There is no push, no command runner, and no tool that names an agent or a binary.
 - **Waiting:**
   - `wait` and `run` block as on the CLI, capped at an hour per call, with no polling helpers.
   - `notifications/cancelled` and the end of stdin stop a call's process group: SIGTERM, then SIGKILL after 5 seconds.
-  - `dispatch`, `review`, `reject` and `cancel` are short and not safe to interrupt, so a cancel lets them finish and only drops the response.
+  - `dispatch`, `review`, `reject`, `cancel` and `pick` are short and not safe to interrupt, so a cancel lets them finish and only drops the response.
 - **Claude Code:** the plugin and the `/chargehand` skill stay its primary lead. The server is for everything else, and for Claude Code users who prefer tools to Bash.
 
 ## Consequences

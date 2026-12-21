@@ -25,6 +25,7 @@ from chargehand.paths import Repo
 SPEC = Path(__file__).resolve().parent.parent / "docs" / "SPEC.md"
 TOYREPO = Path(__file__).resolve().parent / "fixtures" / "toyrepo"
 FAKE_AGY = Path(__file__).resolve().parent / "fake_agy.py"
+FAKE_AGENT = Path(__file__).resolve().parent / "fake_agent.py"
 # The only way these reach the fake through the scrubbed worker environment (SPEC §9.2).
 FAKE_ENV = (
     "FAKE_AGY_SCENARIO",
@@ -57,6 +58,19 @@ def fake_worker() -> dict[str, dict[str, object]]:
     }
 
 
+def fake_binary(kind: str) -> str:
+    """An agent's `binary` that runs the fake of `kind` (SPEC §9.2)."""
+    return shlex.join([sys.executable, str(FAKE_AGENT), kind])
+
+
+def fake_agent(kind: str, **settings: object) -> dict[str, object]:
+    """An [agents] table whose default agent, named `kind`, is that kind's fake."""
+    table: dict[str, object] = {"kind": kind, "binary": fake_binary(kind)}
+    if kind == "command":
+        table["args"] = ["--prompt-file", "{prompt_file}", "--result-file", "{result_file}"]
+    return {"default": kind, kind: {**table, **settings}}
+
+
 def merged(base: dict, overrides: dict) -> dict:
     """`base` with each table of `overrides` merged into the table of the same name."""
     result = {name: dict(values) for name, values in base.items()}
@@ -77,9 +91,18 @@ def toml_text(sections: dict[str, dict[str, object]]) -> str:
             return json.dumps(item)  # a JSON string is a valid TOML basic string
         return repr(item)
 
-    lines = []
+    lines: list[str] = []
+
+    def table(name: str, values: dict[str, object]) -> None:
+        scalars = {key: item for key, item in values.items() if not isinstance(item, dict)}
+        lines.extend([f"[{name}]", *(f"{key} = {value(item)}" for key, item in scalars.items())])
+        lines.append("")
+        for key, item in values.items():
+            if isinstance(item, dict):  # a nested table, such as [agents.codex]
+                table(f"{name}.{key}", item)
+
     for name, values in sections.items():
-        lines += [f"[{name}]", *(f"{key} = {value(item)}" for key, item in values.items()), ""]
+        table(name, values)
     return "\n".join(lines)
 
 

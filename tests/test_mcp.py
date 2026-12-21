@@ -1,4 +1,4 @@
-"""F13: `chargehand mcp`, driven as a subprocess by a small fake MCP client over pipes."""
+"""F14: `chargehand mcp`, driven as a subprocess by a small fake MCP client over pipes."""
 
 import json
 import queue
@@ -131,7 +131,7 @@ def cli_children(server: Client) -> list[int]:
     return found
 
 
-def test_ac13_1_speaks_both_protocol_eras_and_only_protocol_on_stdout(toy, client):
+def test_ac14_1_speaks_both_protocol_eras_and_only_protocol_on_stdout(toy, client):
     server = client("--repo", toy, cwd=toy)
     result = server.initialize(LEGACY)
     assert result["protocolVersion"] == LEGACY
@@ -172,7 +172,7 @@ def test_ac13_1_speaks_both_protocol_eras_and_only_protocol_on_stdout(toy, clien
         assert line.endswith(b"\n") and json.loads(line)["jsonrpc"] == "2.0"
 
 
-def test_ac13_2_lists_exactly_the_lead_tools_with_closed_schemas(toy, client):
+def test_ac14_2_lists_exactly_the_lead_tools_with_closed_schemas(toy, client):
     server = client("--repo", toy, cwd=toy)
     server.initialize()
     tools = server.ask("tools/list")["result"]["tools"]
@@ -191,6 +191,8 @@ def test_ac13_2_lists_exactly_the_lead_tools_with_closed_schemas(toy, client):
         "cancel",
         "doctor",
         "usage",
+        "models",
+        "pick",
     ]
     for tool in tools:
         schema = tool["inputSchema"]
@@ -206,7 +208,7 @@ def test_ac13_2_lists_exactly_the_lead_tools_with_closed_schemas(toy, client):
     assert live["isError"] and live["structuredContent"]["exit_code"] == 2
 
 
-def test_ac13_3_tools_run_the_cli_and_keep_its_exit_codes(toy, client, isolated_env):
+def test_ac14_3_tools_run_the_cli_and_keep_its_exit_codes(toy, client, isolated_env):
     with fake_env("slow", seconds=60, plan=PLAN):
         server = client("--repo", toy, cwd=toy)
         server.initialize()
@@ -246,7 +248,7 @@ def test_ac13_3_tools_run_the_cli_and_keep_its_exit_codes(toy, client, isolated_
     assert not list(tmp.glob("chargehand-mcp-*"))  # the note's private file is gone
 
 
-def test_ac13_4_wait_blocks_with_a_capped_timeout_while_the_server_answers(toy, client):
+def test_ac14_4_wait_blocks_with_a_capped_timeout_while_the_server_answers(toy, client):
     assert "3600s" in mcp._wait_argv({"timeout_seconds": 10**6}, None)
     assert "540s" in mcp._wait_argv({}, None)
     run_argv = mcp._run_argv({"feature": "calc", "timeout_seconds": 10**6}, None)
@@ -275,7 +277,7 @@ def test_ac13_4_wait_blocks_with_a_capped_timeout_while_the_server_answers(toy, 
     assert server.close() == 0
 
 
-def test_ac13_4_run_returns_at_the_autopilots_decision_point(toy, client):
+def test_ac14_4_run_returns_at_the_autopilots_decision_point(toy, client):
     with fake_env("ok", plan=PLAN):
         server = client("--repo", toy, cwd=toy)
         server.initialize()
@@ -307,7 +309,7 @@ def test_ac13_4_run_returns_at_the_autopilots_decision_point(toy, client):
     assert server.close() == 0
 
 
-def test_ac13_5_cancel_stops_a_blocking_call_and_sends_no_response(toy, client):
+def test_ac14_5_cancel_stops_a_blocking_call_and_sends_no_response(toy, client):
     with fake_env("slow", seconds=60, plan=PLAN):
         server = client("--repo", toy, cwd=toy)
         server.initialize()
@@ -343,7 +345,7 @@ def test_ac13_5_cancel_stops_a_blocking_call_and_sends_no_response(toy, client):
 
 
 @pytest.mark.parametrize("stop", ["eof", "sigterm"])
-def test_ac13_5_closing_stdin_or_a_signal_cancels_calls_in_flight(toy, client, stop):
+def test_ac14_5_closing_stdin_or_a_signal_cancels_calls_in_flight(toy, client, stop):
     with fake_env("slow", seconds=60, plan=PLAN):
         server = client("--repo", toy, cwd=toy)
         server.initialize()
@@ -367,7 +369,7 @@ def test_ac13_5_closing_stdin_or_a_signal_cancels_calls_in_flight(toy, client, s
             cancel_active(toy)
 
 
-def test_ac13_6_serves_one_repository(tmp_path, toy, client):
+def test_ac14_6_serves_one_repository(tmp_path, toy, client):
     plain = tmp_path / "plain"
     plain.mkdir()
     server = client("--repo", plain, cwd=plain)
@@ -391,9 +393,33 @@ def test_ac13_6_serves_one_repository(tmp_path, toy, client):
         assert "repo" not in tool.properties
 
 
-def test_ac13_6_no_string_argument_may_start_with_a_dash():
+def test_ac14_6_no_string_argument_may_start_with_a_dash():
     for tool in mcp.TOOLS:
         for name, schema in tool.properties.items():
             if schema.get("type") == "string":
                 with pytest.raises(mcp._BadArguments):
                     mcp._check({name: "-x"}, tool.schema(), "arguments")
+
+
+def test_ac14_3_models_pick_and_dispatch_to_a_named_agent(toy, client):
+    with fake_env("slow", seconds=60, plan=PLAN):
+        server = client("--repo", toy, cwd=toy)
+        server.initialize()
+        try:
+            listed = server.call("models")
+            assert listed["isError"] is False, listed
+            agents = listed["structuredContent"]["agents"]
+            name = agents[0]["agent"]
+            picked = server.call("pick", agent=name, effort="no-such-level")
+            assert picked["isError"] and picked["structuredContent"]["exit_code"] == 2
+            cleared = server.call("pick", agent=name, clear=True)
+            assert cleared["isError"] is False, cleared
+            assert cleared["structuredContent"]["agent"] == name
+            nobody = server.call("dispatch", ticket="calc/01", agent="nobody")
+            assert nobody["isError"] and nobody["structuredContent"]["exit_code"] != 0
+            started = server.call("dispatch", ticket="calc/01", agent=name)
+            assert started["isError"] is False, started
+            assert started["structuredContent"]["run"] == "calc-01-a1"
+        finally:
+            cancel_active(toy)
+    assert server.close() == 0

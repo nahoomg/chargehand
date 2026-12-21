@@ -30,7 +30,7 @@ You lead feature `$ARGUMENTS`. The agy workers write the code. You plan, check a
      - `auth`: tell the user to run `agy` in a terminal to sign in again. Once they have, start `run` again with `--retry <ticket>` for each `held` ticket whose reason is `auth`.
      - `permission_denied`: show `chargehand show <run> --stderr --max-lines 40`, and say which agy permission rule or sandbox setting the human needs to change. Don't change settings yourself.
      - `refused`: show the `detail`.
-   - **`cooldown`:** a quota cooldown runs past `cooldown_until`, longer than 30 minutes. Report it and stop.
+   - **`cooldown`:** every ticket left waits on an agent whose quota cooldown (`cooldowns`) runs longer than 30 minutes. Report it and stop.
    - **`stuck`** or **`done`:** go to Finish. `held` and `exhausted` tickets need the user; `waiting` ones wait on them.
    - **`timeout`** (exit 3): nothing happened for 3 hours. Run `chargehand status` once and report.
 
@@ -50,3 +50,4 @@ Then stop.
 - Never accept a run without a reviewer verdict of approve. Never approve a run whose gates didn't pass.
 - Keep reads small: always pass `--max-lines`. Diffs are read by the reviewer agent, not in this context.
 - If the user is away and a decision needs them (a blocked question, permissions, sign-in, a long cooldown), stop with a clear summary instead of guessing.
+- The human can leave you notes on the live view (`chargehand ui`). The plugin's notes hook hands them to you as "Note from the human". Treat one as their message: answer it or change course, then go on with the loop. Without the hook, `chargehand notes --take` prints them.

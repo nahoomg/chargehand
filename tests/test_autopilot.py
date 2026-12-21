@@ -152,14 +152,17 @@ def test_ac12_4_waits_out_a_short_cooldown_and_returns_for_a_long_one(tmp_path, 
     repo = Repo.discover(toy)
     repo.state_root.mkdir(parents=True, exist_ok=True)
     soon = (datetime.now(UTC) + timedelta(seconds=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    state.write_json(repo.cooldown_file, {"until": soon, "step": 0})
+    later = (datetime.now(UTC) + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # agy's account cools down briefly; another account's long cooldown doesn't hold agy.
+    cooling = {"agy": {"until": soon, "step": 0}, "codex": {"until": later, "step": 0}}
+    state.write_json(repo.cooldown_file, cooling)
     started = time.monotonic()
     code, out, _ = run_autopilot(capsys, toy, script={"calc/01": ["quota", "ok"]})
     assert time.monotonic() - started >= 2
     # The quota outcome starts a 1h cooldown, longer than --max-cooldown's 30m.
     assert (code, out["stop"], out["dispatched"]) == (0, "cooldown", ["calc-01-a1"])
     assert state.read_run(repo.run_dir("calc-01-a1")).reason == "quota"
-    assert out["cooldown_until"]
+    assert set(out["cooldowns"]) == {"agy"}  # only configured agents' accounts
 
     code, out, _ = run_autopilot(capsys, toy, "--max-cooldown", "2h", "--timeout", "2s")
     assert (code, out["stop"]) == (3, "timeout")  # it would wait the hour out

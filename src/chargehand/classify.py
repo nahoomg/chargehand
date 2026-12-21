@@ -7,7 +7,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from chargehand.config import Worker, format_duration
+from chargehand.config import Agent, Worker, format_duration
 
 # Reasons whose run writes feedback.md for the next attempt (SPEC §6.3).
 FEEDBACK_REASONS = frozenset(
@@ -30,6 +30,7 @@ USAGE_KEYS = (
     "total_tokens",
 )
 _DETAIL_CHARS = 300
+JSON_DEPTH = 100  # the deepest nesting of a worker's JSON that Chargehand reads (SPEC §6.3)
 
 
 @dataclass(frozen=True)
@@ -49,7 +50,7 @@ def classify(
     returncode: int,
     result: dict | None,
     stderr: str,
-    worker: Worker,
+    worker: Agent | Worker,
     schema: dict,
 ) -> Outcome:
     """Apply SPEC §6.3's rules in order. The first rule that matches decides.
@@ -82,6 +83,10 @@ def classify(
         )
     if line := first_match(worker.soft_deny_patterns, stderr):
         return Outcome("permission_denied", line)
+    if isinstance(denied := result.get("denied"), list) and denied:  # claude's denied calls
+        return Outcome(
+            "permission_denied", one_line(f"calls denied: {', '.join(map(str, denied))}")
+        )
     output = result.get("structured_output")
     problems = validate(output, schema) if output is not None else ["structured_output is missing"]
     if problems:
@@ -113,7 +118,7 @@ def result_of(line: str) -> dict | None:
     if '"result"' not in line:
         return None
     try:
-        event = json.loads(line)
+        event = loads(line)
     except ValueError:
         return None
     if isinstance(event, dict) and event.get("event") == "result":
@@ -125,10 +130,37 @@ def result_of(line: str) -> dict | None:
 def envelope(text: str) -> dict | None:
     """The `json` output format's envelope, when all of stdout is one object with a status."""
     try:
-        data = json.loads(text)
+        data = loads(text)
     except ValueError:
         return None
     return data if isinstance(data, dict) and "status" in data and "event" not in data else None
+
+
+def loads(text: str) -> object:
+    """json.loads for JSON a worker wrote. Nesting deeper than JSON_DEPTH is an error like
+    any other bad JSON (ValueError): Python parses far deeper than json.dump can write back
+    to result.json, and a crash there would cost the run no attempt.
+    """
+    try:
+        value = json.loads(text)
+    except RecursionError:
+        raise ValueError("JSON nested too deeply") from None
+    if too_deep(value):
+        raise ValueError("JSON nested too deeply")
+    return value
+
+
+def too_deep(value: object, limit: int = JSON_DEPTH) -> bool:
+    """True when `value` nests objects or arrays more than `limit` levels deep."""
+    stack = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, dict | list):
+            if depth > limit:
+                return True
+            children = item.values() if isinstance(item, dict) else item
+            stack.extend((child, depth + 1) for child in children)
+    return False
 
 
 def usage(result: dict | None) -> dict[str, int]:

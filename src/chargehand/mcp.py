@@ -33,7 +33,7 @@ SERVER_INFO_KEY = "io.modelcontextprotocol/serverInfo"
 SERVER_INFO = {"name": "chargehand", "title": "Chargehand", "version": __version__}
 LIST_TTL_MS = 3_600_000  # the tool list never changes while the server runs
 
-MAX_BLOCK = 3600  # seconds: the cap on `wait` and `run` timeouts (AC13.4)
+MAX_BLOCK = 3600  # seconds: the cap on `wait` and `run` timeouts (AC14.4)
 WAIT_DEFAULT = 9 * 60
 RUN_DEFAULT = 30 * 60
 CALL_TIMEOUT = 15 * 60.0  # seconds a quick command's child may take
@@ -60,13 +60,16 @@ INSTRUCTIONS = (
     "Nothing here pushes: the human pushes the integration branch."
 )
 
-# Patterns for string arguments. None of them lets a value start with "-" (AC13.6).
+# Patterns for string arguments. None of them lets a value start with "-" (AC14.6).
 FEATURE = "^[a-z0-9][a-z0-9-]*$"
 TICKET = "^(?:[a-z0-9][a-z0-9-]*/)?[0-9]{1,3}$"
 RUN_ID = "^[a-z0-9][a-z0-9-]*-[0-9]{2,3}-a[1-9][0-9]*$"
 DAY = "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
 NOT_AN_OPTION = "^[^-]"
 NAME = "^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,63}$"
+AGENT = "^[a-z][a-z0-9-]*$"  # an agent's name in chargehand.toml
+MODEL = "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,79}$"  # models.MODEL
+EFFORT = "^[a-z][a-z0-9-]{0,15}$"
 
 
 class _RpcError(Exception):
@@ -94,6 +97,7 @@ def _seconds(description: str) -> dict:
 
 
 RUN_ARG = _string("a run id, like calc-01-a1", RUN_ID)
+AGENT_ARG = _string("an agent's name, as [agents] in chargehand.toml names it", AGENT)
 FEATURE_ARG = _string("a feature: the directory name under the tickets root", FEATURE)
 
 
@@ -106,7 +110,7 @@ class Tool:
     required: tuple[str, ...] = ()
     read_only: bool = False
     # False for the short commands that a signal could stop half done: a cancel lets them
-    # finish and only drops the response (AC13.5).
+    # finish and only drops the response (AC14.5).
     interruptible: bool = True
     # argv after `chargehand --repo R --json`, from the checked arguments. The second
     # argument writes a text argument to a private file and returns its path.
@@ -169,6 +173,7 @@ def _show_argv(args: dict, _file: Callable[[str, str], str]) -> list[str]:
 
 def _dispatch_argv(args: dict, file: Callable[[str, str], str]) -> list[str]:
     argv = ["dispatch", args["ticket"], *_optional(args, "feature", "--feature")]
+    argv += _optional(args, "agent", "--agent")
     if "note" in args:
         argv += ["--note-file", file("note.md", args["note"])]
     return argv
@@ -178,6 +183,12 @@ def _review_argv(args: dict, file: Callable[[str, str], str]) -> list[str]:
     argv = ["review", args["run"], "--verdict", args["verdict"]]
     argv += ["--notes-file", file("notes.md", args["notes"])]
     return argv + _optional(args, "reviewer", "--reviewer")
+
+
+def _pick_argv(args: dict, _file: Callable[[str, str], str]) -> list[str]:
+    argv = ["pick", args["agent"], *_optional(args, "model", "--model")]
+    argv += _optional(args, "effort", "--effort")
+    return [*argv, "--clear"] if args.get("clear") else argv
 
 
 def _reject_argv(args: dict, file: Callable[[str, str], str]) -> list[str]:
@@ -232,6 +243,9 @@ TOOLS = (
             "ticket": _string("feature/NN, or NN with feature", TICKET),
             "feature": FEATURE_ARG,
             "note": _string("a note for the worker's brief", maxLength=MAX_TEXT),
+            "agent": _string(
+                "the agent to run it (default: the ticket's, or the default agent)", AGENT
+            ),
         },
         ("ticket",),
         interruptible=False,
@@ -328,10 +342,36 @@ TOOLS = (
     Tool(
         "usage",
         "Token usage",
-        "Token totals per UTC day, and the cost when [pricing] is set.",
+        "Token totals per UTC day and agent, and the cost when [pricing] is set.",
         {"since": _string("leave out days before this one (YYYY-MM-DD)", DAY)},
         read_only=True,
         argv=lambda a, f: ["usage", *_optional(a, "since", "--since")],
+    ),
+    Tool(
+        "models",
+        "List models",
+        "Each agent's configured model and effort, the human's pick if any, and the models "
+        "it offers, from the list last cached. It never runs an agent: refreshing the list "
+        "is `chargehand models --refresh`, for the human.",
+        {"agent": AGENT_ARG},
+        read_only=True,
+        argv=lambda a, f: ["models", *_optional(a, "agent", "--agent")],
+    ),
+    Tool(
+        "pick",
+        "Pick a model",
+        "Use a model and thinking effort for an agent's next runs, or clear the pick to go "
+        "back to chargehand.toml's. It writes only the state root, never chargehand.toml. "
+        "Refused (exit 2) for a model the agent doesn't list or an effort it doesn't take.",
+        {
+            "agent": AGENT_ARG,
+            "model": _string("a model the agent offers (see models)", MODEL),
+            "effort": _string("a thinking level the agent's kind takes", EFFORT),
+            "clear": {"type": "boolean", "description": "drop the pick"},
+        },
+        ("agent",),
+        interruptible=False,
+        argv=_pick_argv,
     ),
 )
 TOOLS_BY_NAME = {tool.name: tool for tool in TOOLS}
@@ -465,7 +505,7 @@ class Server:
             raise _RpcError(METHOD_NOT_FOUND, f"Method not found: {method}")
 
     def version(self, method: str, params: dict) -> bool:
-        """Check a 2026-07-28 request's _meta. True when the request is one (AC13.1)."""
+        """Check a 2026-07-28 request's _meta. True when the request is one (AC14.1)."""
         meta = params.get("_meta")
         if not isinstance(meta, dict) or VERSION_KEY not in meta:
             if method == "server/discover":
@@ -530,7 +570,7 @@ class Server:
         finally:
             with self.lock:
                 self.calls.pop(rid, None)
-        if not call.canceled.is_set():  # no response for a canceled call (AC13.5)
+        if not call.canceled.is_set():  # no response for a canceled call (AC14.5)
             self.reply(rid, self.complete(result, modern))
 
     def cancel(self, rid: object) -> None:
@@ -540,7 +580,7 @@ class Server:
             call.canceled.set()
 
     def shutdown(self) -> None:
-        """Cancel every call in flight and wait for its process group to go (AC13.5)."""
+        """Cancel every call in flight and wait for its process group to go (AC14.5)."""
         with self.lock:
             calls = list(self.calls.values())
         for call in calls:
@@ -651,7 +691,7 @@ def _read_lines(fd: int, lines: "queue.Queue[bytes | None]") -> None:
 
 
 def serve(repo: Repo, instream: BinaryIO, out: BinaryIO) -> int:
-    """Serve `repo` until `instream` closes or a stop signal comes (AC13.1, AC13.5).
+    """Serve `repo` until `instream` closes or a stop signal comes (AC14.1, AC14.5).
 
     Lines are read on a thread, so this one, the main thread, can take stop signals.
     However it ends, every call still in flight is canceled and its group reaped first.

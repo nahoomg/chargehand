@@ -301,20 +301,14 @@ def head_branch(repo: Path | Clone) -> str | None:
     return run(repo, "symbolic-ref", "--quiet", "HEAD", ok=(0, 1)).stdout.strip() or None
 
 
-def diff_patch(repo: Path, base: str, head: str) -> str:
-    """`git diff --stat --patch base head`, with no color, external diff or textconv."""
-    return run(
-        repo,
-        "diff",
-        "--stat",
-        "--patch",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        base,
-        head,
-        "--",
-    ).stdout
+def diff_patch(repo: Path, base: str, head: str, leave_out: Sequence[str] = ()) -> str:
+    """`git diff --stat --patch base head`, with no color, external diff or textconv. The
+    stat lists every path; the patch leaves out the paths in `leave_out`."""
+    flags = ("--no-color", "--no-ext-diff", "--no-textconv")
+    stat = run(repo, "diff", "--stat", *flags, base, head, "--").stdout
+    excluded = [f":(exclude,literal){path}" for path in leave_out]
+    patch = run(repo, "diff", "--patch", *flags, base, head, "--", ".", *excluded).stdout
+    return stat + patch
 
 
 def status_porcelain(repo: Path | Clone) -> list[str]:
