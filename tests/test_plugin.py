@@ -390,6 +390,20 @@ def test_ac9_1_guard_blocks_agents_behind_wrappers(kinds_repo, command, shown):
     assert (code, err) == (2, f"Blocked by the Chargehand guard: {message}\n")
 
 
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        ("env - agy -p hi", "agy"),  # a lone - is env's -i
+        ("env - PATH=/usr/bin codex exec hi", "codex"),
+        ("env - -u FOO codex exec hi", "codex"),
+    ],
+)
+def test_ac9_1_guard_blocks_agents_behind_env_dash(kinds_repo, command, shown):
+    message = f"start workers with `chargehand dispatch`, not by running {shown} directly."
+    code, err = guard({**bash(command), "cwd": str(kinds_repo)})
+    assert (code, err) == (2, f"Blocked by the Chargehand guard: {message}\n")
+
+
 @pytest.fixture
 def launcher_repo(tmp_path):
     """A repository whose agents start through launchers: npx, python3 -m and uv run."""
@@ -512,3 +526,91 @@ def test_ac13_12_hooks_report_activity_without_blocking():
             "PreToolUse": "*",
             "PostToolUse": "TodoWrite|TaskUpdate|mcp__ccd_turn__update_plan",
         }.get(event)
+
+
+FIXED_ARGS_TOML = """\
+[agents.mine]
+kind = "command"
+binary = "my-agent"
+args = ["run", "--model", "sonnet", "{prompt_file}"]
+
+[agents.script]
+kind = "command"
+binary = "python3"
+args = ["my_agent.py", "--model", "sonnet", "{prompt_file}"]
+
+[agents.uv]
+kind = "command"
+binary = "uv"
+args = ["run", "--quiet", "uv-agent", "{prompt_file}"]
+"""
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        # A command agent is its program: its args change from call to call.
+        ("my-agent --task x", "my-agent"),
+        ("my-agent run x", "my-agent"),
+        ("my-agent exec --model opus x", "my-agent"),
+        # One run by an interpreter or a launcher is the script, module or package it runs.
+        ("python3 my_agent.py x", "python3 my_agent.py"),
+        ("python3 my_agent.py --model opus x", "python3 my_agent.py"),
+        ("uv run uv-agent x", "uv run uv-agent"),
+        ("uv run chargehand status", None),
+        ("python3 other.py --model sonnet", None),
+    ],
+)
+def test_ac9_1_guard_ignores_a_command_agents_changing_args(tmp_path, command, shown):
+    repo = tmp_path / "fixed"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "chargehand.toml").write_text(FIXED_ARGS_TOML)
+    code, err = guard({**bash(command), "cwd": str(repo)})
+    if shown is None:
+        assert (code, err) == (0, "")
+    else:
+        message = f"start workers with `chargehand dispatch`, not by running {shown} directly."
+        assert (code, err) == (2, f"Blocked by the Chargehand guard: {message}\n")
+
+
+SCRIPT_AGENT_TOML = """\
+[agents.mine]
+kind = "command"
+binary = "python3"
+args = ["my_agent.py", "--fast", "{prompt_file}"]
+
+[agents.bare]
+kind = "command"
+binary = "node"
+args = ["{prompt_file}"]
+"""
+
+
+@pytest.mark.parametrize("tomllib", [True, False])
+@pytest.mark.parametrize(
+    ("command", "blocked"),
+    [
+        ("python3 my_agent.py x", True),
+        ("/usr/bin/python3 my_agent.py --fast x", True),
+        ("python3 -c 'print(1)'", False),
+        ("python3 -m pytest -q", False),
+        ("node build.js", False),  # node alone identifies no agent
+        ("node --version", False),
+    ],
+)
+def test_ac9_1_guard_knows_command_agents_by_their_args(tmp_path, tomllib, command, blocked):
+    repo = tmp_path / "scripts"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "chargehand.toml").write_text(SCRIPT_AGENT_TOML)
+    env = {}
+    if not tomllib:  # the line scan that stands in for tomllib before Python 3.11
+        shadow = tmp_path / "shadow"
+        shadow.mkdir()
+        (shadow / "tomllib.py").write_text("raise ImportError('no tomllib')\n")
+        env["PYTHONPATH"] = str(shadow)
+    code, err = guard({**bash(command), "cwd": str(repo)}, **env)
+    if blocked:
+        message = "start workers with `chargehand dispatch`, not by running python3 my_agent.py"
+        assert (code, err) == (2, f"Blocked by the Chargehand guard: {message} directly.\n")
+    else:
+        assert (code, err) == (0, "")

@@ -163,3 +163,20 @@ def test_ac6_1_an_account_named_until_is_not_the_old_shape(repo):
     assert cooldown.until(repo, now=NOW) is None  # agy's: none
     cooldown.clear(repo, account="codex")
     assert cooldown.until(repo, now=NOW, account="until") == at(5)
+
+
+def test_ac6_1_status_shows_every_accounts_cooldown(toy, capsys):
+    # agy is the default agent; codex, another account, cools down on its own.
+    set_config(toy, agents={"codex": fake_agent("codex")["codex"]})
+    repo = Repo.discover(toy)
+    ends = cooldown.start(repo, "Resets in 1h0m0s", account="codex")
+    code, out, _ = run_cli(capsys, "--repo", toy, "status", "--json")
+    board = json.loads(out)
+    assert (code, board["cooldown_until"], board["cooldowns"]) == (0, None, {"codex": ends})
+    text = run_cli(capsys, "--repo", toy, "status")[1]
+    assert text.endswith(f"cooldown_until: -\ncooldowns: codex until {ends}\n")
+    agy_ends = cooldown.start(repo, "Resets in 2h0m0s")
+    code, out, _ = run_cli(capsys, "--repo", toy, "status", "--json")
+    assert json.loads(out)["cooldowns"] == {"agy": agy_ends, "codex": ends}
+    text = run_cli(capsys, "--repo", toy, "status")[1]
+    assert text.endswith(f"cooldown_until: {agy_ends}\ncooldowns: codex until {ends}\n")

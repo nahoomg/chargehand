@@ -75,7 +75,7 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC6.2** `usage` sums each run's token usage per UTC day and agent. It shows a cost only when `[pricing]` is set, which prices the `agy` agent's tokens.
 
 **F7. Sandbox** (§6.5)
-- **AC7.1** In `bwrap` mode the worker sees an empty home except the paths in §6.5. The clone and the agent's state directories (§6.5) are writable. The rest of the filesystem is read-only: a write there fails, except in the sandbox's own empty `/tmp` and home, which vanish with it.
+- **AC7.1** In `bwrap` mode the worker sees an empty home except the paths in §6.5. The clone and the agent's state directories (§6.5) are writable, except the config its CLI loads from them: that's read-only, and a run whose worker creates it fails. The rest of the filesystem is read-only: a write there fails, except in the sandbox's own empty `/tmp` and home, which vanish with it.
 - **AC7.2** The worker gets its CLI's flag for skipping approvals only in `bwrap` mode, never in `scoped` mode:
   - `--dangerously-skip-permissions` for agy and claude;
   - `--dangerously-bypass-approvals-and-sandbox` for codex;
@@ -90,7 +90,7 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC8.4** `doctor` runs the checks of §4.1, with the agent checks once for each configured agent. It exits 0 when there are no errors, warnings allowed, and 1 otherwise. `--live` adds one tiny real prompt to each agent.
 
 **F9. Claude Code plugin** (§10)
-- **AC9.1** The guard hook blocks `git push`, a direct call of `agy` or of any agent binary configured in the repo's `chargehand.toml`, `--dangerously-skip-permissions`, and edits to `chargehand.toml` from the lead session. It allows ordinary commands and `chargehand ...`.
+- **AC9.1** The guard hook blocks `git push`, a direct call of `agy` or of any agent binary configured in the repo's `chargehand.toml`, `--dangerously-skip-permissions`, and edits to `chargehand.toml` from the lead session. A `command` agent run by an interpreter or a launcher, such as `python3` or `uv run`, is known by the script, module or package it starts, from its binary or its `args`, and an interpreter alone is never blocked. It allows ordinary commands and `chargehand ...`.
 - **AC9.2** The plugin manifest and marketplace file are valid JSON. Every file they reference exists. The skill and agent have valid frontmatter.
 
 **F10. Several worker agents** (§4.2.1, §6.4.1; ADR 0004)
@@ -382,13 +382,14 @@ Writes are atomic: write a temp file in the same directory, fsync, then rename.
   ],
   "active": ["calc-02-a1"],
   "slots_free": 1,
-  "cooldown_until": null
+  "cooldown_until": null,
+  "cooldowns": {}
 }
 ```
 
 `status --json` uses the same shape, with every run in `finished` (newest first, at most 50) and `active` filled. For `wait`, `finished` holds the watched runs that left the active states. In both, `active` lists every active run of the repository.
 
-`slots_free` is how many more runs `dispatch` could start: the agents' free slots added up, but no more than `[agents] max_parallel` leaves. `cooldown_until` is the cooldown of the default agent's account (AC6.1).
+`slots_free` is how many more runs `dispatch` could start: the agents' free slots added up, but no more than `[agents] max_parallel` leaves. `cooldown_until` is the cooldown of the default agent's account (AC6.1). `cooldowns` maps each configured agent's account to the end of its cooldown, for the accounts that have one running. `status` prints the ones that end at another time than `cooldown_until` on a `cooldowns:` line.
 
 ### 4.7 Worker brief (`brief.md`) and result schema (`schema.json`)
 
@@ -637,10 +638,10 @@ Each worker runs as follows:
 - The environment is the one above, with the kind's own fixed variables instead of agy's.
 - The result has `status` `SUCCESS` or `ERROR`.
 
-Each kind's `binary` and `extra_args` can't carry these flags, in any spelling with or without `=`:
-- codex: `--dangerously-bypass-approvals-and-sandbox`, `--yolo`, `--sandbox` and `-s`;
-- claude: `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions` and `--permission-mode`;
-- gemini: `--yolo`, `-y` and `--approval-mode`.
+Each kind's `binary` and `extra_args` can't carry these flags, in any spelling with or without `=`, because Chargehand sets them or they widen what a worker may do without asking:
+- codex: `--dangerously-bypass-approvals-and-sandbox`, `--yolo`, `--sandbox`, `-s`, `--full-auto`, `--ask-for-approval` and `-a`, and a `-c`/`--config` override of `approval_policy`, `sandbox_mode` or `sandbox_workspace_write`, its value the next word or joined to the flag;
+- claude: `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--permission-mode`, `--allowedTools`, `--allowed-tools`, `--disallowedTools`, `--disallowed-tools`, `--settings`, `--permission-prompt-tool`, `--add-dir` and `--mcp-config`;
+- gemini: `--yolo`, `-y`, `--approval-mode` and `--allowed-tools`.
 
 **codex**
 ```text
@@ -730,7 +731,8 @@ bwrap --die-with-parent --unshare-pid --unshare-ipc --new-session
   --ro-bind <p> <p>            for each existing [sandbox] ro_paths entry, and the directories holding the agent's binary
   --bind <p> <p>               for each existing [sandbox] rw_paths entry
   --bind <d> <d>               for each of the agent's existing state_dirs (worker only; never for setup or verify)
-  --tmpfs <d>                  for each other agent's state directory, and [sandbox] agy_state_dir, inside those (worker only)
+  --tmpfs <d>                  for each other agent's existing state directory, and [sandbox] agy_state_dir, inside those, followed through any symlink (worker only, see below)
+  --ro-bind <c> <c>            for each existing config path of the agent's kind in its state_dirs, followed through any symlink (worker only, see below)
   --ro-bind <run>/schema.json <run>/schema.json    (worker only, for --json-schema)
   --ro-bind <run>/brief.md <run>/brief.md          (worker only, command agents: {prompt_file})
   --bind <run>/out <run>/out                       (worker only, command agents: {result_file})
@@ -738,6 +740,12 @@ bwrap --die-with-parent --unshare-pid --unshare-ipc --new-session
   --bind <run>/ws <run>/ws     (or <run>/merged for verify_merged)
   --chdir <workdir>
 ```
+
+**Config in the state directories.** codex and gemini load config, instructions and extensions from their state directories, which the worker can write. What a worker wrote there would run in the human's next session, outside any sandbox. So the worker's sandbox binds these read-only: `config.toml`, `AGENTS.md`, `AGENTS.override.md`, `hooks.json`, `prompts` and `rules` in codex's, and `settings.json`, `GEMINI.md`, `.env`, `extensions`, `commands`, `policies`, `skills` and `agents` in gemini's (`adapter.CONFIG_FILES`). These are what the CLIs' docs say they load by default. codex's `hooks.json` holds commands it runs on the host, gemini's `policies` can let a shell command run without asking, and its `skills` and `agents` are instructions. Config they load only on request isn't listed: codex's `<profile>.config.toml` (with `--profile`), and gemini's `trustedFolders.json` (with folder trust on). A mount at a path that doesn't exist would create it in the human's directory, so those paths, and another agent's state directory that doesn't exist yet, are watched instead. If the worker created any of them, the supervisor moves each aside to `<name>.chargehand-<run_id>`, where no CLI loads it and nothing is lost, and the run ends `failed` with reason `worker_error`. The worker knows its run's id and can make that name first, so a taken name gets a random suffix. It can also take away the owner's permissions on a directory it can write, which would stop the move or hide what it left there, so the supervisor gives them back, from the writable directory down, before it looks. One move that fails stops no other, and the run's detail names what's still in place, to remove by hand.
+
+Each of these paths is followed the way the sandbox would follow it (`sandbox.guard`), since dotfile managers often make config a symlink. bwrap resolves a symlinked mount point against its own root rather than the sandbox's, so it can't bind a path through one, and the worker could replace a symlink in a directory it can write. So each symlink on the way inside a writable directory is pinned, and what the path leads to is bound, covered or watched under the writable directory that holds it. When it lies elsewhere, it's already read-only in the sandbox (the root) or out of its sight (the home). If a pinned symlink no longer names what it named, the supervisor moves what stands there aside, puts the symlink back, and the run fails the same way.
+
+**One run's check.** Runs of one agent share its state directories, so nothing tells which run's worker left a planted file, and a run that started after it appeared would bind it read-only as the human's config and load it. So from before the supervisor works out a run's guard until its check after the worker, it holds `flock` locks (`sandbox.lock_modes`). Each directory the worker's sandbox binds writable is locked exclusively when the run watches or pins a path in it, and shared otherwise. The directories above those, and above each of the agent's state directories, are locked shared, since agy's `~/.gemini/antigravity-cli` lies in gemini's `~/.gemini`. A run whose locks are held waits, logs that it waits, and ends `canceled` if it's canceled before its worker starts. Serialising is the simplest way to keep each check to one run: a copy of the state directories per run would have to copy sign-in state back, which no spike has tried. The cost: runs of one codex or gemini agent take turns while any of their config paths is missing, which is usual, and agy and gemini runs take turns with each other. Locks are on the directories themselves, so they hold across repositories. A file system that can't lock a directory exclusively, such as NFS, fails such a run with `worker_error` before its worker starts.
 
 `schema.json` sits outside the clone, so it gets its own read-only bind. Without it, `--json-schema` would point into the hidden home.
 
@@ -817,7 +825,7 @@ Attempt counting: the ticket's runs in any final state except `quota`, `auth`, `
 
 ### 6.8 Cooldown and usage
 - Cooldown, per account (AC6.1): on a `quota` outcome, `step` is 0 if `cooldown.json` has no record for the run's account, and that record's step plus 1 otherwise, and `until = now + min(5 * 2**step, 60)` minutes. When agy's error says when the quota resets (`Resets in 166h54m51s`, in the result's `error` or on stderr), `until` is that time instead (docs/SPIKE.md P6). The file stays after `until` passes, so the next quota outcome escalates; a cooldown runs only while `until` is in the future. A run reaching `review` deletes its account's record. A file in the old shape, `{"until": "<iso8601>", "step": <int>}`, is agy's record.
-- Usage: sum `usage` fields grouped by the UTC date of `ended_at` and by the run's agent. Cost is `input_tokens / 1e6 * input_per_mtok + output_tokens / 1e6 * output_per_mtok`, and it's shown only if either price is above 0.
+- Usage: sum `usage` fields grouped by the UTC date of `ended_at` and by the run's agent. Cost is `input_tokens / 1e6 * input_per_mtok + output_tokens / 1e6 * output_per_mtok`, and it's shown only if either price is above 0. `[pricing]` prices the agy agent's tokens: other agents' rows show no cost, and the total's cost is the agy rows' sum.
 
 ## 7. Security and compliance rules
 - Workers run only unmodified official CLIs (`agy`, `codex`, `claude`, `gemini`) or a `command` the human configured (ADR 0001, ADR 0004).
@@ -975,7 +983,7 @@ The scenario variables keep their `FAKE_AGY_*` names.
 - `FAKE_AGY_PLAN` points to a JSON file mapping ticket id to a list of actions: `{"write": path, "text": ...}`, `{"append": path, "text": ...}`, `{"delete": path}`, `{"commit": message}`. Paths are relative to the cwd.
 - It emits agy's shapes (§6.3): `{"event": "init", ...}`, two `{"event": "step_update", ...}` lines and `{"event": "result", "result": {...}}` with usage, or the envelope alone with `--output-format json`.
 - Without a plan entry for the ticket, its actions are to write `fake-<feature>-<NN>.txt`, then commit.
-- If `FAKE_AGY_LOG_DIR` is set, it writes its argv, environment and working directory to `<dir>/<pid>.json`, never into the clone. The record also says whether stdin was a terminal, how the brief arrived, and what the `hang`, `push` and `escape` scenarios did.
+- If `FAKE_AGY_LOG_DIR` is set, it writes its argv, environment and working directory to `<dir>/<pid>.json`, never into the clone. The record also says whether stdin was a terminal, how the brief arrived, what a codex or gemini fake sees in its kind's state directory, and what the `hang`, `push`, `escape` and `plant` scenarios did.
 - The worker's environment is scrubbed (AC3.1), so test configs list `FAKE_AGY_SCENARIO`, `FAKE_AGY_PLAN`, `FAKE_AGY_SECONDS` and `FAKE_AGY_LOG_DIR` in `[sandbox] env_allow`. That's the only way those variables reach the fake.
 
 `FAKE_AGY_SCENARIO` selects the behaviour:
@@ -1000,6 +1008,7 @@ The scenario variables keep their `FAKE_AGY_*` names.
 | `huge` | Commit a file with 1000 lines |
 | `push` | Try `git push origin HEAD`, record the result, then `ok` |
 | `escape` | Try writing `$HOME/chargehand-escape-canary`, record the result, then `ok` |
+| `plant` | codex and gemini: try writing config into the kind's state directory (`~/.codex/config.toml` and `AGENTS.md`; `~/.gemini/settings.json`, `GEMINI.md` and `antigravity-cli/x`), in place through any symlink and else by renaming a new file over it, record the results, wait `FAKE_AGY_SECONDS` (default 0), then `ok` |
 
 ## 10. Claude Code plugin
 
@@ -1011,7 +1020,8 @@ The plugin lives in `plugin/`, and the repo root has a marketplace file pointing
   - hooks.json runs it in exec form, `python3` with the script as its argument, so it doesn't depend on the script's file mode surviving the install.
   - It fails closed: input that isn't a JSON object with the expected fields blocks the call, and so does an error in the guard itself, since a crash would exit 1, which Claude Code treats as allow. `"onFailure": "block"` (Claude Code 2.1.295 or later) also blocks the call when the guard can't start or times out.
   - It reads the repo's `chargehand.toml`, found from `CLAUDE_PROJECT_DIR` or the hook's `cwd` upwards.
-    - It blocks `agy`, the own program of each configured kind (`codex`, `claude`, `gemini`), and each agent's `binary`: its program by basename, with the binary's other words that aren't flags somewhere after it, in their order. So `binary = "npx -y @openai/codex"` blocks `npx @openai/codex …` but not `npx prettier`, and `gemini --sandbox=false` blocks `gemini …`.
+    - It blocks `agy`, the own program of each configured kind (`codex`, `claude`, `gemini`), and each agent's `binary`: its program by basename, with the binary's other words that aren't flags somewhere after it, in their order. So `binary = "npx -y @openai/codex"` blocks `npx @openai/codex …` but not `npx prettier`, and `gemini --sandbox=false` blocks `gemini …`. A `command` agent's `args` change from call to call, so they don't count, except as below.
+    - A `command` agent whose program is an interpreter or a launcher (`python3`, `node`, `uv`, `npx`, a shell and the like) is known by the program, any launcher verbs (`run`, `exec`, `x`, `dlx`, `tool`), and the first word after the program, in its binary and then its `args`, that's no verb, flag or placeholder: the script, module or package it starts. So `binary = "python3"` with `args = ["my_agent.py", "--model", "sonnet", "{prompt_file}"]` blocks `python3 my_agent.py …`, `binary = "uv run my-agent"` blocks `uv run my-agent …` but not `uv run chargehand …`, and an agent that names no such word blocks nothing.
     - If the file can't be read, it blocks the kinds' default binaries: `agy`, `codex`, `claude` and `gemini`.
   - It finds these binaries at the start of any simple command, after variable assignments, behind wrappers such as `env`, `nohup`, `command`, `exec`, `timeout` and `xargs`, and inside `sh -c` and `eval`. A command it can't split into words, such as one with a heredoc's apostrophe, falls back to a pattern match.
   - It guards against mistakes, not against someone set on getting around it.

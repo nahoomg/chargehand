@@ -90,6 +90,17 @@ KIND_PROGRAMS = ("agy", "codex", "claude", "gemini")  # each kind's own program
 DEFAULT_BINARIES = tuple((kind,) for kind in KIND_PROGRAMS)
 CONFIG_TABLE = re.compile(r"\s*\[\s*([A-Za-z0-9_.-]+)\s*\]")
 CONFIG_KEY = re.compile(r"\s*(binary|kind)\s*=\s*[\"']([^\"']*)[\"']")
+CONFIG_ARGS = re.compile(r"\s*args\s*=\s*\[(.*)\]")  # a one-line array, in the line scan
+QUOTED = re.compile(r"\"([^\"]*)\"|'([^']*)'")
+PLACEHOLDER = re.compile(r"\{[a-z_]+\}")  # a command agent's {prompt_file} and the like
+# Programs that run many things: a command agent run by one is told apart by the script,
+# module or package it starts, and isn't blocked when it names none.
+GENERIC = SHELLS | {
+    "python", "python3", "node", "nodejs", "deno", "bun", "npx", "npm", "pnpm", "yarn",
+    "uv", "uvx", "pipx", "ruby", "perl", "php", "java",
+}  # fmt: skip
+# Words by which a launcher such as `uv run` or `npm exec` starts the program after them.
+LAUNCH_VERBS = {"run", "exec", "x", "dlx", "tool"}
 
 
 def fallback(name: str) -> re.Pattern[str]:
@@ -116,14 +127,15 @@ def find_config(event: dict) -> Path | None:
     return None
 
 
-def agent_binaries(text: str) -> list[tuple[str, str]]:
-    """Each agent's `binary` in chargehand.toml: [worker]'s, and each [agents.<name>]
-    table's, or its kind when it names none. tomllib reads the file where Python has it
-    (3.11 and later), and a line scan where it doesn't. Bad TOML raises ValueError."""
+def agent_binaries(text: str) -> list[tuple[str, str, list[str]]]:
+    """Each agent's `binary`, kind and `args` in chargehand.toml: [worker]'s, and each
+    [agents.<name>] table's, its binary being its kind when it names none. tomllib reads
+    the file where Python has it (3.11 and later), and a line scan, which takes `args`
+    only as a one-line array, where it doesn't. Bad TOML raises ValueError."""
     try:
         import tomllib  # absent before Python 3.11
     except ImportError:
-        tables: dict[str, dict[str, str]] = {}
+        tables: dict[str, dict[str, object]] = {}
         current = None
         for line in text.splitlines():
             if match := CONFIG_TABLE.match(line):
@@ -132,6 +144,8 @@ def agent_binaries(text: str) -> list[tuple[str, str]]:
                 tables.setdefault(current or "", {})
             elif current and (match := CONFIG_KEY.match(line)):
                 tables[current][match[1]] = match[2]
+            elif current and (match := CONFIG_ARGS.match(line)):
+                tables[current]["args"] = [a or b for a, b in QUOTED.findall(match[1])]
         tables.pop("", None)
     else:
         data = tomllib.loads(text)
@@ -143,8 +157,10 @@ def agent_binaries(text: str) -> list[tuple[str, str]]:
     for name, table in tables.items():
         if isinstance(table, dict):
             kind = "agy" if name == "worker" else str(table.get("kind", ""))
-            found.append((str(table.get("binary") or kind), kind))
-    return [(binary, kind) for binary, kind in found if binary]
+            args = table.get("args")
+            args = [str(arg) for arg in args] if isinstance(args, list) else []
+            found.append((str(table.get("binary") or kind), kind, args))
+    return [(binary, kind, args) for binary, kind, args in found if binary]
 
 
 def configured_binaries(event: dict) -> list[tuple[str, ...]]:
@@ -158,18 +174,38 @@ def configured_binaries(event: dict) -> list[tuple[str, ...]]:
     except (OSError, ValueError):
         return list(DEFAULT_BINARIES)
     found = [AGY]
-    for binary, kind in binaries:
+    for binary, kind, args in binaries:
         try:
             words = shlex.split(binary)
         except ValueError:
             words = binary.split()
+        program = Path(words[0]).name if words else ""
         entries = []
-        if words:  # its program, then its other words that aren't flags, like npx's package
-            entries.append((Path(words[0]).name, *(w for w in words[1:] if not w.startswith("-"))))
+        if kind == "command" and program in GENERIC:  # an interpreter or a launcher
+            if started := identity([*words[1:], *args]):
+                entries.append((program, *started))
+        elif program:  # its program, then its other words that aren't flags, like npx's package
+            entries.append((program, *(word for word in words[1:] if not word.startswith("-"))))
         if kind in KIND_PROGRAMS:  # the kind's own program too, whatever its binary says
             entries.append((kind,))
         found += [entry for entry in entries if entry not in found]
     return found
+
+
+def identity(words: list[str]) -> list[str]:
+    """What tells apart a command agent that an interpreter or launcher runs, from the words
+    after the program in its binary and then its args: any launcher verbs such as uv's
+    `run`, then the first word that's no verb, option or placeholder, the script, module
+    or package. Nothing when there's no such word, since the interpreter alone runs many
+    things. The words after that, like an option's value, can change from call to call."""
+    found = []
+    for word in words:
+        if word.startswith("-") or PLACEHOLDER.search(word):
+            continue
+        found.append(word)
+        if word not in LAUNCH_VERBS:
+            return found
+    return []
 
 
 def runs_binary(head: str, rest: list[str], binary: tuple[str, ...]) -> bool:
@@ -277,10 +313,10 @@ def check_simple(
 
 def command_start(head: str, rest: list[str]) -> tuple[int, str | None]:
     """Where the command that the wrapper `head` runs starts in `rest`, the words after it,
-    and the string `env -S` splits into a command, if any."""
+    and the string `env -S` splits into a command, if any. A lone `-` is env's `-i`."""
     takes_value, fixed = WRAPPER_SYNTAX[head]
     i, split = 0, None
-    while i < len(rest) and rest[i].startswith("-") and rest[i] != "-":
+    while i < len(rest) and rest[i].startswith("-") and (rest[i] != "-" or head == "env"):
         word = rest[i]
         i += 1
         if word == "--":

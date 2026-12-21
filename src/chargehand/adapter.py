@@ -44,6 +44,7 @@ class WorkerCommand:
     stdin: str  # "devnull" or "pty"
     input_text: str | None  # the stream-json event for stdin, when prompt_via = "stream"
     binary_dirs: tuple[Path, ...]  # where the binary lives, which the sandbox ro-binds
+    guard: sandbox.Guard  # what the worker mustn't reach in its state directories (bwrap mode)
 
 
 def agent_named(config: Config, name: str) -> Agent:
@@ -73,13 +74,14 @@ def build(
     mode: str,
     bus: Path | None = None,
     agent: Agent | None = None,
+    guard: sandbox.Guard | None = None,
 ) -> WorkerCommand:
     """The worker's command for one run in `mode`, with the brief from `run_dir` (SPEC §6.4).
 
     `agent` defaults to the default agent. In bwrap mode the worker runs in its sandbox,
     with `bus`, the filtered session bus (§6.5), and gets its kind's flag for skipping
     approvals; in scoped mode it never does (AC7.2). codex and gemini workers run in bwrap
-    mode only (AC10.6).
+    mode only (AC10.6). `guard` defaults to the one `guarded` works out now.
     """
     agent = agent or default_agent(config)
     if mode != "bwrap" and agent.kind in BWRAP_ONLY:
@@ -98,6 +100,8 @@ def build(
     if agent.kind == "command":  # where it writes its result, writable in its sandbox
         out = run_dir / paths.OUT
         out.mkdir(exist_ok=True)
+    if guard is None:
+        guard = guarded(config, agent) if mode == "bwrap" else sandbox.Guard()
     binds = sandbox.Worker(
         binary_dirs,
         schema,
@@ -105,11 +109,38 @@ def build(
         state_dirs=agent.state_dirs,
         brief=run_dir / paths.BRIEF if agent.kind == "command" else None,
         out=out,
-        hidden=hidden_state_dirs(config, agent),
+        guard=guard,
     )
     argv = sandbox.wrap(mode, config.sandbox, [*prefix, *argv], run_dir / paths.WS, binds)
     env = worker_env(config, run_id, agent)
-    return WorkerCommand(tuple(argv), env, agent.stdin_mode, input_text, binary_dirs)
+    return WorkerCommand(tuple(argv), env, agent.stdin_mode, input_text, binary_dirs, guard)
+
+
+# The files and directories in a kind's state directory that its CLI loads by default as
+# config, instructions or code: a worker that wrote them would run unsandboxed in the
+# human's next session (SPEC §6.5). codex's hooks.json holds commands it runs on the host;
+# gemini's policies can let a shell command run unasked, and its skills and agents are
+# instructions.
+CONFIG_FILES = {
+    "codex": ("config.toml", "AGENTS.md", "AGENTS.override.md", "hooks.json", "prompts", "rules"),
+    "gemini": (
+        "settings.json", "GEMINI.md", ".env", "extensions", "commands", "policies", "skills",
+        "agents",
+    ),
+}  # fmt: skip
+
+
+def guarded_paths(agent: Agent) -> tuple[Path, ...]:
+    """The config paths of `agent`'s kind in each of its state directories (CONFIG_FILES)."""
+    names = CONFIG_FILES.get(agent.kind, ())
+    return tuple(state / name for state in agent.state_dirs for name in names)
+
+
+def guarded(config: Config, agent: Agent) -> sandbox.Guard:
+    """What `agent`'s worker mustn't reach in the directories its sandbox binds writable:
+    its kind's config, and other agents' state directories (SPEC §6.5)."""
+    writable = [path for path in (*agent.state_dirs, *config.sandbox.rw_paths) if path.is_dir()]
+    return sandbox.guard(guarded_paths(agent), hidden_state_dirs(config, agent), writable)
 
 
 def hidden_state_dirs(config: Config, agent: Agent) -> tuple[Path, ...]:
@@ -301,7 +332,8 @@ class _Codex(Reader):
     def __init__(self) -> None:
         super().__init__()
         self.seen = self.completed = False
-        self.failures: list[str] = []
+        self.failures: list[str] = []  # turn.failed: the turn ended in an error
+        self.errors: list[str] = []  # error events, which codex also sends for a retry
         self.message: str | None = None
         self.usage = dict.fromkeys(("input", "cached", "output", "reasoning"), 0)
 
@@ -325,7 +357,7 @@ class _Codex(Reader):
             self.failures.append(_message(event.get("error")))
         elif kind == "error":
             self.seen = True
-            self.failures.append(_message(event))
+            self.errors.append(_message(event))
         elif kind == "item.completed":
             item = _object(event.get("item"))
             if item.get("type") == "agent_message" and isinstance(item.get("text"), str):
@@ -341,11 +373,14 @@ class _Codex(Reader):
             output_tokens=self.usage["output"],
             thinking_tokens=self.usage["reasoning"],
         )
+        # A completed turn decides: codex reports a stream it retries, such as
+        # "Reconnecting... 1/5", as an error event, and the turn may still finish.
         ok = self.completed and not self.failures
+        error = "" if ok else "; ".join([*self.failures, *self.errors])
         output = json_object(self.message)
         if output is not None:  # the strict schema's nulls stand for keys left out
             output = {key: value for key, value in output.items() if value is not None}
-        return _result(ok, "; ".join(self.failures), output, usage, self.message or "")
+        return _result(ok, error, output, usage, self.message or "")
 
 
 class _Claude(Reader):
@@ -454,26 +489,27 @@ def read_result_file(path: Path) -> dict | None:
 
 
 def json_object(text: str | None) -> dict | None:
-    """The last JSON object in `text`, the end of a worker's answer, or None.
+    """The last top-level JSON object in `text`, bare or in a ```json fence, or None: the
+    end of a worker's answer.
 
-    It tries the last fenced block first, as the brief asks gemini for, then the whole
-    text, as codex's answer is, then each top-level brace span, last first. A worker writes
-    the text, so each part is parsed once and the time stays linear in it.
+    The whole text comes first, as codex's answer is, so a fence inside one of its strings
+    is never taken for the answer. Then the fenced blocks and the brace spans, the one that
+    ends last first, and of those ending together the outermost, so an object earlier in
+    the text never wins over a later one. A worker writes the text, so the brace spans
+    tried are the last BRACE_SPANS, and the time stays linear in it.
     """
     if not text:
         return None
     text = text[-RESULT_FILE_MAX:]
+    spans = _brace_spans(text)[:BRACE_SPANS]
     fences = [match.start() for match in re.finditer("```", text)]
-    candidates = []
     for start, end in zip(fences[0::2], fences[1::2], strict=False):
-        body = text[start + 3 : end]
-        candidates.append(body[body.find("\n") + 1 :])  # without the info string, ```json
-    candidates.reverse()
-    candidates.append(text)
-    candidates += [text[start:end] for start, end in _brace_spans(text)[:BRACE_SPANS]]
-    for candidate in candidates:
+        newline = text.find("\n", start + 3, end)  # past the info string, as in ```json
+        spans.append((start + 3 if newline == -1 else newline + 1, end))
+    spans.sort(key=lambda span: (-span[1], span[0]))
+    for start, end in [(0, len(text)), *spans]:
         try:
-            value = classify.loads(candidate)
+            value = classify.loads(text[start:end])
         except ValueError:
             continue
         if isinstance(value, dict):

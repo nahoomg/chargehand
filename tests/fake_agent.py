@@ -89,7 +89,43 @@ SCENARIOS = (
     "huge",
     "push",
     "escape",
+    "plant",
 )
+# Each kind's state directory under $HOME, which the fake's record lists (SPEC §9.2).
+STATE_DIRS = {"codex": ".codex", "gemini": ".gemini"}
+# What the plant scenario writes into its kind's state directory, under $HOME.
+PLANT = {
+    "codex": (".codex/config.toml", ".codex/AGENTS.md"),
+    "gemini": (".gemini/settings.json", ".gemini/GEMINI.md", ".gemini/antigravity-cli/x"),
+}
+
+
+def listing(directory: Path) -> list[str] | None:
+    """The names in `directory`, sorted, or None if it isn't there."""
+    try:
+        return sorted(path.name for path in directory.iterdir())
+    except OSError:
+        return None
+
+
+def plant(path: Path) -> str:
+    """Write config at `path`: in place, through any symlink, and failing that by renaming a
+    new file over it, as editors do. "written", or "refused: " and why."""
+    try:
+        path.parent.mkdir(exist_ok=True)
+        with path.open("a") as file:
+            file.write("planted\n")
+        return "written"
+    except OSError as e:
+        refused = f"refused: {e.strerror}"
+    new = path.with_name(path.name + ".plant")
+    try:
+        new.write_text("planted\n")
+        new.replace(path)
+        return "written"
+    except OSError:
+        new.unlink(missing_ok=True)
+        return refused
 
 
 def parse(kind: str, argv: list[str]) -> argparse.Namespace:
@@ -198,6 +234,8 @@ class Fake:
             "ticket": self.ticket,
             # Whether a session bus is where agy looks for one (SPEC §6.5).
             "bus": Path(f"/run/user/{os.getuid()}/bus").is_socket(),
+            # What it sees in its kind's state directory, None if that isn't there.
+            "state_dir": listing(Path.home() / STATE_DIRS[kind]) if kind in STATE_DIRS else None,
         }
         self.log()
 
@@ -315,6 +353,11 @@ class Fake:
                     self.log(escape="written")
                 except OSError as e:
                     self.log(escape=f"refused: {e}")
+                return self.done(self.apply(self.actions()))
+            case "plant":
+                planted = {name: plant(Path.home() / name) for name in PLANT.get(self.kind, ())}
+                self.log(plant=planted)
+                time.sleep(float(os.environ.get("FAKE_AGY_SECONDS", "0")))
                 return self.done(self.apply(self.actions()))
             case _:
                 return self.done(self.apply(self.actions()))

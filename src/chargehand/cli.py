@@ -424,7 +424,15 @@ def _board(
         "cooldown_until": cooldown.until(
             repo, account=config.account_of(cfg.agents.get(cfg.agents.default))
         ),
+        "cooldowns": _cooldowns(cfg, repo),
     }
+
+
+def _cooldowns(cfg: config.Config, repo: Repo) -> dict[str, str]:
+    """Each configured agent's account with a cooldown running, and when it ends (AC6.1)."""
+    accounts = sorted({config.account_of(agent) for agent in cfg.agents.all})
+    found = {account: cooldown.until(repo, account=account) for account in accounts}
+    return {account: until for account, until in found.items() if until is not None}
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -457,6 +465,9 @@ def cmd_status(args: argparse.Namespace) -> int:
         _print_table(("RUN", "TICKET", "AGENT", "STATE", "REASON", "GATES", "AGE"), rows)
     print(f"slots_free: {slots_free}")
     print(f"cooldown_until: {cooldown_until or '-'}")
+    others = {a: u for a, u in board["cooldowns"].items() if u != cooldown_until}
+    if others:  # the other accounts' cooldowns, when one runs
+        print("cooldowns: " + ", ".join(f"{a} until {u}" for a, u in others.items()))
     return 0
 
 

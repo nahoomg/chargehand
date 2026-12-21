@@ -1,5 +1,6 @@
 """Loading chargehand.toml: strict keys, durations, `~` expansion and defaults (SPEC §4.2)."""
 
+import json
 import re
 from pathlib import Path
 
@@ -283,6 +284,18 @@ def test_ac10_1_bad_agent_tables_rejected(text, message):
         ("gemini", "--yolo"),
         ("gemini", "-y"),
         ("gemini", "--approval-mode=yolo"),
+        # Flags that widen what a worker may do without asking.
+        ("codex", "--full-auto"),
+        ("codex", "--ask-for-approval=never"),
+        ("codex", "-a"),
+        ("claude", "--allowedTools"),
+        ("claude", "--allowed-tools=Bash"),
+        ("claude", "--disallowedTools"),
+        ("claude", "--settings"),
+        ("claude", "--permission-prompt-tool"),
+        ("claude", "--add-dir=/"),
+        ("claude", "--mcp-config"),
+        ("gemini", "--allowed-tools=run_shell_command"),
     ],
 )
 def test_ac7_2_agents_cant_pass_their_approval_flags(kind, flag):
@@ -290,6 +303,30 @@ def test_ac7_2_agents_cant_pass_their_approval_flags(kind, flag):
         with pytest.raises(ConfigError, match="Chargehand sets the"):
             config.parse(f'[agents.a]\nkind = "{kind}"\n{given}\n')
     assert config.parse(COMMAND + f'args = ["{{prompt_file}}", "{flag}"]\n').agents.all
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        ["-c", "approval_policy=never"],
+        ["--config", "sandbox_mode=danger-full-access"],
+        ["-c=approval_policy=never"],
+        ["--config=sandbox_workspace_write.network_access=true"],
+        ["-capproval_policy=never"],
+        ["-c", " sandbox_mode = 'danger-full-access'"],
+    ],
+)
+def test_ac7_2_codex_config_cant_set_approvals_or_the_sandbox(words):
+    with pytest.raises(ConfigError, match="Chargehand sets the codex approval flags"):
+        config.parse(f'[agents.a]\nkind = "codex"\nextra_args = {json.dumps(words)}\n')
+
+
+@pytest.mark.parametrize(
+    "words", [["-c", "model_reasoning_effort=high"], ["--config=model=o4"], ["-c"]]
+)
+def test_ac7_2_codex_config_may_set_other_keys(words):
+    text = f'[agents.a]\nkind = "codex"\nextra_args = {json.dumps(words)}\n'
+    assert config.parse(text).agents.get("a").extra_args == tuple(words)
 
 
 @pytest.mark.parametrize(

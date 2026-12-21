@@ -492,6 +492,66 @@ def test_ac7_1_an_agents_state_dirs_hide_other_agents(run_dir):
     assert (agy_dir / "secret").read_text() == "agy's sign-in\n"
 
 
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+@pytest.mark.parametrize(
+    ("name", "target"),
+    [
+        ("config.toml", "/etc/passwd"),  # absolute, as home-manager links into /nix/store
+        ("AGENTS.md", "../dotfiles/AGENTS.md"),  # relative and out of sight, as GNU Stow links
+        ("config.toml", "profiles/work.toml"),  # relative, to a file in the state directory
+    ],
+)
+def test_ac7_1_symlinked_config_stays_read_only_and_the_sandbox_starts(run_dir, name, target):
+    codex_dir = Path.home() / ".codex"
+    (codex_dir / "profiles").mkdir(parents=True)
+    (codex_dir / "profiles" / "work.toml").write_text('model = "work"\n')
+    (Path.home() / "dotfiles").mkdir()
+    (Path.home() / "dotfiles" / "AGENTS.md").write_text("Be brief.\n")
+    (codex_dir / name).symlink_to(target)
+    (run_dir / "ws").mkdir()
+    cfg = kind_settings("codex")
+    command = adapter.build(cfg, "calc-01-a1", run_dir, "bwrap", agent=cfg.agents.get("codex"))
+    assert command.guard.pinned == ((codex_dir / name, target),)
+    # bwrap can't bind a path through a symlink, so a sandbox that tried wouldn't start.
+    prefix = list(command.argv[: command.argv.index("--") + 1])
+    script = f'! (echo planted >> "$HOME/.codex/{name}") 2> /dev/null'
+    result = subprocess.run(
+        [*prefix, "sh", "-c", script], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert (codex_dir / "profiles" / "work.toml").read_text() == 'model = "work"\n'
+    assert (Path.home() / "dotfiles" / "AGENTS.md").read_text() == "Be brief.\n"
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+@pytest.mark.parametrize(
+    ("kind", "name"),
+    [
+        ("codex", "hooks.json"),  # commands codex runs on the host, loaded by default
+        ("gemini", "policies"),  # a user policy can let a shell command run unasked
+        ("gemini", "skills"),
+        ("gemini", "agents"),
+    ],
+)
+def test_ac7_1_a_worker_cant_leave_hooks_policies_skills_or_agents(run_dir, kind, name):
+    state_dir = Path.home() / f".{kind}"
+    state_dir.mkdir()
+    (run_dir / "ws").mkdir()
+    cfg = kind_settings(kind)
+    command = adapter.build(cfg, "calc-01-a1", run_dir, "bwrap", agent=cfg.agents.get(kind))
+    prefix = list(command.argv[: command.argv.index("--") + 1])
+    script = f'mkdir -p "$HOME/.{kind}/x" && mv "$HOME/.{kind}/x" "$HOME/.{kind}/{name}"'
+    result = subprocess.run(
+        [*prefix, "sh", "-c", script], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr  # absent at the start: nothing to bind
+    moved, restored, failed = sandbox.tampered(command.guard, "calc-01-a1")
+    assert (moved, restored, failed) == ([state_dir / f"{name}.chargehand-calc-01-a1"], [], [])
+    assert not (state_dir / name).exists()
+
+
 def test_ac10_4_codex_gets_a_strict_schema(run_dir, unwrapped):
     cfg = kind_settings("codex")
     adapter.build(cfg, "calc-01-a1", run_dir, "bwrap")
@@ -545,6 +605,21 @@ def test_ac10_7_a_command_agent_in_bwrap(run_dir):
     assert not (run_dir / "stray").exists()  # nothing else of the run directory is
 
 
+def test_ac10_4_the_answer_is_the_last_top_level_json_object(run_dir):
+    # A fence inside codex's answer is part of a string, not the answer.
+    answer = {"status": "done", "summary": "Handles ```{}``` now.", "files_changed": []}
+    assert adapter.json_object(json.dumps(answer)) == answer
+    # gemini may show a fenced example, then end with the answer bare.
+    shown = 'An example:\n```json\n{"example": true}\n```\nDone.\n' + json.dumps(answer)
+    assert adapter.json_object(shown) == answer
+    cfg = kind_settings("codex")
+    reader = adapter.reader(adapter.default_agent(cfg))
+    item = {"type": "agent_message", "text": json.dumps(answer)}
+    reader.feed(json.dumps({"type": "item.completed", "item": item}))
+    reader.feed(json.dumps({"type": "turn.completed", "usage": {}}))
+    assert reader.result(run_dir)["structured_output"] == answer
+
+
 def test_json_object_takes_linear_time_on_a_workers_text():
     # A worker writes this text, and it's read after the worker exits, past the watchdog.
     start = time.monotonic()
@@ -555,3 +630,28 @@ def test_json_object_takes_linear_time_on_a_workers_text():
         "status": "done"
     }
     assert adapter.json_object('use { then {"b": 1}') == {"b": 1}
+
+
+def test_ac10_4_codex_retry_errors_before_a_completed_turn_are_no_failure(run_dir):
+    # codex sends an `error` event for a stream it retries; the completed turn decides.
+    answer = {"status": "done", "summary": "s", "files_changed": [], "commits": [], "tests": "t"}
+    lines = [
+        {"type": "thread.started", "thread_id": "t"},
+        {"type": "turn.started"},
+        {"type": "error", "message": "Reconnecting... 1/5"},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(answer)}},
+        {"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 2}},
+    ]
+    reader = adapter.reader(adapter.default_agent(kind_settings("codex")))
+    for line in lines:
+        reader.feed(json.dumps(line))
+    result = reader.result(run_dir)
+    assert result["status"] == "SUCCESS"
+    assert "error" not in result
+
+    unfinished = adapter.reader(adapter.default_agent(kind_settings("codex")))
+    for line in lines[:3]:
+        unfinished.feed(json.dumps(line))
+    result = unfinished.result(run_dir)
+    assert result["status"] == "ERROR"
+    assert result["error"] == "Reconnecting... 1/5"
