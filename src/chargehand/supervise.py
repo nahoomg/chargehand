@@ -11,6 +11,7 @@ import contextlib
 import os
 import signal
 import sys
+import time
 import traceback
 from pathlib import Path
 
@@ -36,6 +37,7 @@ from chargehand.paths import Repo
 LOCK_TIMEOUT = 600.0
 SETUP_TAIL = 200  # lines of a failing setup command's output kept for the feedback
 STDERR_TAIL = 1 << 20  # bytes at the end of stderr.log that the classifier reads
+LOCK_POLL = 0.5  # seconds between tries for state directories another run has locked
 
 
 def spawn(repo: Repo, run_id: str) -> int:
@@ -218,10 +220,18 @@ class Supervisor:
         address = sandbox.session_bus() if wanted else None
         with contextlib.ExitStack() as stack:
             try:
+                guard = self.locked_guard(stack, cfg, agent, mode)
+            except (ChargehandError, OSError) as e:
+                self.end("failed", reason="worker_error", detail=f"can't start the worker: {e}")
+                return
+            if guard is None:
+                self.end("canceled", detail="canceled before the worker started")
+                return
+            try:
                 bus = stack.enter_context(
                     sandbox.worker_bus(address, log_path=self.run_dir / paths.SUPERVISOR_LOG)
                 )
-                command = adapter.build(cfg, self.run_id, self.run_dir, mode, bus, agent)
+                command = adapter.build(cfg, self.run_id, self.run_dir, mode, bus, agent, guard)
             except (ChargehandError, OSError) as e:
                 self.end("failed", reason="worker_error", detail=f"can't start the worker: {e}")
                 return
@@ -256,9 +266,10 @@ class Supervisor:
                 fetch_back_quietly(self.repo, current)
                 self.end("failed", reason="worker_error", detail=self.planted(command) or str(e))
                 return
-        killed = f", stopped for {finished.killed}" if finished.killed else ""
-        log(f"worker exited {finished.returncode}{killed} after {finished.seconds:.1f}s")
-        if planted := self.planted(command):
+            killed = f", stopped for {finished.killed}" if finished.killed else ""
+            log(f"worker exited {finished.returncode}{killed} after {finished.seconds:.1f}s")
+            planted = self.planted(command)  # while no other run can have touched its config
+        if planted:
             fetch_back_quietly(self.repo, current)
             self.end("failed", reason="worker_error", detail=planted)
             return
@@ -308,6 +319,39 @@ class Supervisor:
             return
         current = self.move("gating", **changes)
         self.gate(cfg, agent, current, git_changes, outcome.output)
+
+    def locked_guard(
+        self, stack: contextlib.ExitStack, cfg: Config, agent: Agent, mode: str
+    ) -> sandbox.Guard | None:
+        """What the worker's sandbox keeps from it (SPEC §6.5), worked out under the locks
+        of sandbox.lock_modes, which `stack` holds until the run's config check is done. So
+        no other run starts with config this run's worker left, or checks it as its own.
+        None if the run was canceled while another run held them.
+        """
+        if mode != "bwrap":  # no guard, and nothing checked after the worker
+            return sandbox.Guard()
+        fds: list[int] = []
+        stack.callback(sandbox.unlock, fds)
+        held: dict[Path, int] | None = None
+        waiting = False
+        while True:
+            guard = adapter.guarded(cfg, agent)
+            wanted = sandbox.lock_modes(guard, agent.state_dirs)
+            if held is not None and sandbox.covers(held, wanted):
+                return guard
+            sandbox.unlock(fds)
+            fds.clear()
+            taken = sandbox.lock(wanted)
+            if taken is None:
+                if self.canceled():
+                    return None
+                if not waiting:
+                    log("waiting for another run's worker, which can write where this one can")
+                    waiting = True
+                time.sleep(LOCK_POLL)
+                continue
+            fds.extend(taken)
+            held = wanted  # the guard is worked out again, now under the locks
 
     def planted(self, command: adapter.WorkerCommand) -> str | None:
         """Why the run fails if the worker created config its CLI would load on the host,

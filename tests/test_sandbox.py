@@ -1,5 +1,6 @@
 """sandbox: scoped, bwrap and auto, the probe, the filtered bus and Landlock (SPEC §6.5)."""
 
+import fcntl
 import json
 import os
 import shutil
@@ -676,3 +677,36 @@ def test_ac7_1_one_config_that_cant_be_moved_stops_no_other(tmp_path, monkeypatc
     moved, restored, failed = sandbox.tampered(guard, "r1")
     assert (moved, restored) == ([tmp_path / "GEMINI.md.chargehand-r1"], [])
     assert failed == [f"{settings}: Permission denied"]
+
+
+def test_ac7_1_runs_that_share_a_state_directory_take_turns(tmp_path):
+    gemini, codex = tmp_path / ".gemini", tmp_path / ".codex"
+    agy = gemini / "antigravity-cli"  # agy's state directory lies in gemini's
+    agy.mkdir(parents=True)
+    codex.mkdir()
+
+    def modes(state_dir, **guard):
+        return sandbox.lock_modes(sandbox.Guard(writable=(state_dir,), **guard), [state_dir])
+
+    # A run that checks a path in a directory after its worker holds that directory alone.
+    watching = modes(gemini, watched=(gemini / "GEMINI.md",))
+    assert (watching[gemini], watching[tmp_path]) == (fcntl.LOCK_EX, fcntl.LOCK_SH)
+    held = sandbox.lock(watching)
+    assert held is not None
+    try:
+        assert sandbox.lock(modes(gemini)) is None  # another gemini run waits
+        assert sandbox.lock(modes(agy)) is None  # and so does an agy run, inside it
+        other = sandbox.lock(modes(codex))  # a codex run doesn't
+        assert other is not None
+        sandbox.unlock(other)
+    finally:
+        sandbox.unlock(held)
+    # Runs that check nothing share their directories. One that pins a symlink checks it.
+    first, second = sandbox.lock(modes(gemini)), sandbox.lock(modes(agy))
+    assert first is not None and second is not None
+    pinning = modes(gemini, pinned=((gemini / "settings.json", "profiles/work.json"),))
+    assert sandbox.lock(pinning) is None
+    sandbox.unlock(first + second)
+    held = sandbox.lock(pinning)
+    assert held is not None
+    sandbox.unlock(held)

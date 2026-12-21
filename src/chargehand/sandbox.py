@@ -14,6 +14,7 @@ through proc; it starts no process itself.
 
 import collections
 import contextlib
+import fcntl
 import os
 import secrets
 import shlex
@@ -55,6 +56,7 @@ class Guard:
     hidden: tuple[Path, ...] = ()  # other agents' state directories: an empty tmpfs on each
     watched: tuple[Path, ...] = ()  # absent at the start: moved aside if the worker makes one
     pinned: tuple[tuple[Path, str], ...] = ()  # symlinks on the way, and what each names
+    writable: tuple[Path, ...] = ()  # the directories it was worked out for
 
 
 @dataclass(frozen=True)
@@ -173,7 +175,7 @@ def guard(guarded: Sequence[Path], hidden: Sequence[Path], writable: Sequence[Pa
     unique = dict.fromkeys
     return Guard(
         tuple(unique(read_only)), tuple(unique(covered)), tuple(unique(watched)),
-        tuple(pinned.items()),
+        tuple(pinned.items()), tuple(writable),
     )  # fmt: skip
 
 
@@ -264,6 +266,75 @@ def _owner_writable(directory: Path) -> None:
     mode = directory.stat().st_mode
     if mode & stat.S_IRWXU != stat.S_IRWXU:
         directory.chmod(mode | stat.S_IRWXU)
+
+
+def lock_modes(guard: Guard, state_dirs: Sequence[Path]) -> dict[Path, int]:
+    """The directories that a run locks from before its guard is worked out until its
+    check after the worker (SPEC §6.5), each with fcntl.LOCK_EX or LOCK_SH.
+
+    Runs share the state directories, so a run must check only what its own worker left.
+    Each directory the sandbox binds writable is locked, exclusively when the guard
+    watches or pins a path in it, so no other run starts with what the worker leaves there
+    or checks it. The directories above those, and above each state directory, are locked
+    shared, as agy's ~/.gemini/antigravity-cli lies in gemini's ~/.gemini.
+    """
+    checked = [*guard.watched, *(link for link, _ in guard.pinned)]
+    modes: dict[Path, int] = {}
+    for directory in [*state_dirs, *guard.writable]:
+        for above in directory.parents[:-1]:  # not /
+            modes.setdefault(above, fcntl.LOCK_SH)
+    for directory in guard.writable:
+        if any(path.is_relative_to(directory) for path in checked):
+            modes[directory] = fcntl.LOCK_EX
+        else:
+            modes.setdefault(directory, fcntl.LOCK_SH)
+    return modes
+
+
+def lock(modes: Mapping[Path, int]) -> list[int] | None:
+    """The locks of `modes` taken without waiting, as the open directories that hold them,
+    or None if another run holds one. A directory that isn't there, or that this user can't
+    open, is passed over. Each directory is locked once, exclusively if any of its names
+    asks for it."""
+    held: dict[tuple[int, int], tuple[int, int, Path]] = {}  # (device, inode): what's held
+    try:
+        for path, mode in modes.items():
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            except (FileNotFoundError, NotADirectoryError, PermissionError):
+                continue
+            info = os.fstat(fd)
+            key = (info.st_dev, info.st_ino)
+            if key in held:
+                os.close(fd)
+                fd, before, _ = held[key]
+                mode = fcntl.LOCK_EX if fcntl.LOCK_EX in (mode, before) else fcntl.LOCK_SH
+            held[key] = (fd, mode, path)
+        for fd, mode, path in held.values():
+            try:
+                fcntl.flock(fd, mode | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise
+            except OSError as e:  # NFS, say, locks a directory only shared
+                raise ChargehandError(f"can't lock {path}: {e.strerror or e}") from e
+    except BlockingIOError:
+        unlock([fd for fd, _, _ in held.values()])
+        return None
+    except BaseException:
+        unlock([fd for fd, _, _ in held.values()])
+        raise
+    return [fd for fd, _, _ in held.values()]
+
+
+def covers(held: Mapping[Path, int], wanted: Mapping[Path, int]) -> bool:
+    """Whether the locks `held` are all those that `wanted` asks for, or stronger."""
+    return all(held.get(path) in (mode, fcntl.LOCK_EX) for path, mode in wanted.items())
+
+
+def unlock(fds: Sequence[int]) -> None:
+    """Release the locks that `lock` took."""
+    for fd in fds:
+        os.close(fd)
 
 
 def missing(cfg: Sandbox, state_dirs: Sequence[Path] | None = None) -> list[Path]:

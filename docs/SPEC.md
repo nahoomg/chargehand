@@ -714,6 +714,8 @@ bwrap --die-with-parent --unshare-pid --unshare-ipc --new-session
 
 Each of these paths is followed the way the sandbox would follow it (`sandbox.guard`), since dotfile managers often make config a symlink. bwrap resolves a symlinked mount point against its own root rather than the sandbox's, so it can't bind a path through one, and the worker could replace a symlink in a directory it can write. So each symlink on the way inside a writable directory is pinned, and what the path leads to is bound, covered or watched under the writable directory that holds it. When it lies elsewhere, it's already read-only in the sandbox (the root) or out of its sight (the home). If a pinned symlink no longer names what it named, the supervisor moves what stands there aside, puts the symlink back, and the run fails the same way.
 
+**One run's check.** Runs of one agent share its state directories, so nothing tells which run's worker left a planted file, and a run that started after it appeared would bind it read-only as the human's config and load it. So from before the supervisor works out a run's guard until its check after the worker, it holds `flock` locks (`sandbox.lock_modes`). Each directory the worker's sandbox binds writable is locked exclusively when the run watches or pins a path in it, and shared otherwise. The directories above those, and above each of the agent's state directories, are locked shared, since agy's `~/.gemini/antigravity-cli` lies in gemini's `~/.gemini`. A run whose locks are held waits, logs that it waits, and ends `canceled` if it's canceled before its worker starts. Serialising is the simplest way to keep each check to one run: a copy of the state directories per run would have to copy sign-in state back, which no spike has tried. The cost: runs of one codex or gemini agent take turns while any of their config paths is missing, which is usual, and agy and gemini runs take turns with each other. Locks are on the directories themselves, so they hold across repositories. A file system that can't lock a directory exclusively, such as NFS, fails such a run with `worker_error` before its worker starts.
+
 `schema.json` sits outside the clone, so it gets its own read-only bind. Without it, `--json-schema` would point into the hidden home.
 
 bwrap and xdg-dbus-proxy start on the host, so Chargehand finds them only in PATH's absolute entries, and starts them by absolute path. An empty or relative entry would resolve against the working directory, the run clone, where the worker could leave a `bwrap` that runs outside the sandbox.
@@ -950,7 +952,7 @@ The scenario variables keep their `FAKE_AGY_*` names.
 - `FAKE_AGY_PLAN` points to a JSON file mapping ticket id to a list of actions: `{"write": path, "text": ...}`, `{"append": path, "text": ...}`, `{"delete": path}`, `{"commit": message}`. Paths are relative to the cwd.
 - It emits agy's shapes (§6.3): `{"event": "init", ...}`, two `{"event": "step_update", ...}` lines and `{"event": "result", "result": {...}}` with usage, or the envelope alone with `--output-format json`.
 - Without a plan entry for the ticket, its actions are to write `fake-<feature>-<NN>.txt`, then commit.
-- If `FAKE_AGY_LOG_DIR` is set, it writes its argv, environment and working directory to `<dir>/<pid>.json`, never into the clone. The record also says whether stdin was a terminal, how the brief arrived, and what the `hang`, `push` and `escape` scenarios did.
+- If `FAKE_AGY_LOG_DIR` is set, it writes its argv, environment and working directory to `<dir>/<pid>.json`, never into the clone. The record also says whether stdin was a terminal, how the brief arrived, what a codex or gemini fake sees in its kind's state directory, and what the `hang`, `push`, `escape` and `plant` scenarios did.
 - The worker's environment is scrubbed (AC3.1), so test configs list `FAKE_AGY_SCENARIO`, `FAKE_AGY_PLAN`, `FAKE_AGY_SECONDS` and `FAKE_AGY_LOG_DIR` in `[sandbox] env_allow`. That's the only way those variables reach the fake.
 
 `FAKE_AGY_SCENARIO` selects the behaviour:
@@ -975,7 +977,7 @@ The scenario variables keep their `FAKE_AGY_*` names.
 | `huge` | Commit a file with 1000 lines |
 | `push` | Try `git push origin HEAD`, record the result, then `ok` |
 | `escape` | Try writing `$HOME/chargehand-escape-canary`, record the result, then `ok` |
-| `plant` | codex and gemini: try writing config into the kind's state directory (`~/.codex/config.toml` and `AGENTS.md`; `~/.gemini/settings.json`, `GEMINI.md` and `antigravity-cli/x`), in place through any symlink and else by renaming a new file over it, record the results, then `ok` |
+| `plant` | codex and gemini: try writing config into the kind's state directory (`~/.codex/config.toml` and `AGENTS.md`; `~/.gemini/settings.json`, `GEMINI.md` and `antigravity-cli/x`), in place through any symlink and else by renaming a new file over it, record the results, wait `FAKE_AGY_SECONDS` (default 0), then `ok` |
 
 ## 10. Claude Code plugin
 

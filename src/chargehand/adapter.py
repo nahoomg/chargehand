@@ -74,13 +74,14 @@ def build(
     mode: str,
     bus: Path | None = None,
     agent: Agent | None = None,
+    guard: sandbox.Guard | None = None,
 ) -> WorkerCommand:
     """The worker's command for one run in `mode`, with the brief from `run_dir` (SPEC §6.4).
 
     `agent` defaults to the default agent. In bwrap mode the worker runs in its sandbox,
     with `bus`, the filtered session bus (§6.5), and gets its kind's flag for skipping
     approvals; in scoped mode it never does (AC7.2). codex and gemini workers run in bwrap
-    mode only (AC10.6).
+    mode only (AC10.6). `guard` defaults to the one `guarded` works out now.
     """
     agent = agent or default_agent(config)
     if mode != "bwrap" and agent.kind in BWRAP_ONLY:
@@ -99,7 +100,8 @@ def build(
     if agent.kind == "command":  # where it writes its result, writable in its sandbox
         out = run_dir / paths.OUT
         out.mkdir(exist_ok=True)
-    guard = guarded(config, agent) if mode == "bwrap" else sandbox.Guard()
+    if guard is None:
+        guard = guarded(config, agent) if mode == "bwrap" else sandbox.Guard()
     binds = sandbox.Worker(
         binary_dirs,
         schema,
