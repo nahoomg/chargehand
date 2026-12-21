@@ -27,7 +27,13 @@ TOYREPO = Path(__file__).resolve().parent / "fixtures" / "toyrepo"
 FAKE_AGY = Path(__file__).resolve().parent / "fake_agy.py"
 FAKE_AGENT = Path(__file__).resolve().parent / "fake_agent.py"
 # The only way these reach the fake through the scrubbed worker environment (SPEC §9.2).
-FAKE_ENV = ("FAKE_AGY_SCENARIO", "FAKE_AGY_PLAN", "FAKE_AGY_SECONDS", "FAKE_AGY_LOG_DIR")
+FAKE_ENV = (
+    "FAKE_AGY_SCENARIO",
+    "FAKE_AGY_SCRIPT",
+    "FAKE_AGY_PLAN",
+    "FAKE_AGY_SECONDS",
+    "FAKE_AGY_LOG_DIR",
+)
 
 
 @functools.cache

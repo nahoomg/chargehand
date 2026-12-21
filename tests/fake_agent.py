@@ -197,16 +197,28 @@ def main(kind: str, argv: list[str]) -> int:
     if args.version:
         print(VERSIONS[kind])
         return 0
-    scenario = os.environ.get("FAKE_AGY_SCENARIO", "ok")
+    brief, via = read_brief(kind, args, argv)
+    scenario = scripted(brief) or os.environ.get("FAKE_AGY_SCENARIO", "ok")
     if scenario not in SCENARIOS:
         print(f"fake {kind}: unknown scenario {scenario!r}", file=sys.stderr)
         return 2
-    brief, via = read_brief(kind, args, argv)
     fake = Fake(kind, args, scenario, brief, via)
     if brief.strip().startswith(DOCTOR_PROMPT) and scenario == "ok":
         fake.finish({**fake.result("SUCCESS"), "response": "ok\n"})
         return 0
     return fake.run()
+
+
+def scripted(brief: str) -> str | None:
+    """FAKE_AGY_SCRIPT's scenario for this ticket's attempt, if it lists one (SPEC §9.2)."""
+    path = os.environ.get("FAKE_AGY_SCRIPT")
+    ticket = re.search(r"^## Ticket (\S+):", brief, re.M)
+    attempt = re.search(r"Chargehand-Run: \S+-a(\d+)\b", brief)
+    if not path or not ticket or not attempt:
+        return None
+    scenarios = json.loads(Path(path).read_text()).get(ticket[1], [])
+    index = int(attempt[1]) - 1
+    return scenarios[index] if index < len(scenarios) else None
 
 
 class Fake:

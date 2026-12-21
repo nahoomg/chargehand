@@ -132,6 +132,7 @@ ALLOWED_COMMANDS = [
     "chargehand status --json",
     "chargehand wait --any --timeout 9m",
     "chargehand wait --any --timeout 3h",
+    "chargehand run --feature calc --notes-dir /tmp/chargehand-notes",
     "git status",
     "git log --oneline crew/integration/calc",
     "grep -rn agy src/",

@@ -18,6 +18,7 @@ from typing import NoReturn
 from chargehand import (
     __version__,
     adapter,
+    autopilot,
     classify,
     config,
     cooldown,
@@ -114,6 +115,35 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--note-file", type=Path, metavar="P", help="a note for the worker's brief")
     sub.add_argument(
         "--agent", metavar="A", help="the agent to run it (default: the ticket's, or the default)"
+    )
+    sub = command("run", cmd_run, "dispatch, wait and retry until a decision point (autopilot)")
+    sub.add_argument("--feature", required=True, metavar="F")
+    sub.add_argument(
+        "--notes-dir",
+        type=Path,
+        metavar="D",
+        help="put D/<feature>-<NN>.md into each ticket's note",
+    )
+    sub.add_argument(
+        "--retry",
+        action="append",
+        default=[],
+        metavar="TICKET",
+        help="dispatch a held ticket once more (repeatable)",
+    )
+    sub.add_argument(
+        "--max-cooldown",
+        type=_duration,
+        default=autopilot.MAX_COOLDOWN,
+        metavar="D",
+        help="wait out a quota cooldown up to D, else return (default 30m)",
+    )
+    sub.add_argument(
+        "--timeout",
+        type=_duration,
+        default=autopilot.TIMEOUT,
+        metavar="D",
+        help="return after D with no decision point (default 3h)",
     )
     command("status", cmd_status, "list runs, free slots and the cooldown")
     sub = command("wait", cmd_wait, "block until watched runs leave the active states")
@@ -482,6 +512,23 @@ def cmd_wait(args: argparse.Namespace) -> int:
     _warn(waited.warnings)
     _print_json(_board(cfg, repo, waited.finished, waited.active))
     return EXIT_TIMEOUT if waited.timed_out else 0
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    repo = _repo(args)
+    cfg = config.load(repo.root)
+    outcome = autopilot.run(
+        repo,
+        cfg,
+        args.feature,
+        notes_dir=args.notes_dir,
+        retry=args.retry,
+        max_cooldown=args.max_cooldown,
+        timeout=args.timeout,
+    )
+    _warn(outcome.warnings)
+    print(json.dumps(outcome.to_json(), separators=(",", ":")))  # one line (SPEC §4.6.1)
+    return EXIT_TIMEOUT if outcome.stop == "timeout" else 0
 
 
 def cmd_show(args: argparse.Namespace) -> int:

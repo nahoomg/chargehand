@@ -14,31 +14,30 @@ You lead feature `$ARGUMENTS`. The agy workers write the code. You plan, check a
    - Don't restate the ticket.
 
 ## Loop
-Repeat until `chargehand frontier --feature $ARGUMENTS --json` is empty, and `chargehand status --json` shows no active run and nothing in `review`.
+`chargehand run` is the autopilot. It dispatches the ready tickets, waits, retries failed runs that need no judgment (with a "smaller steps" note after a stall or timeout), sends conflicts and rejected runs back, and waits out short quota cooldowns, all without you. It returns only when you're needed, printing one line of JSON.
 
-1. **Dispatch.** For each ready ticket, up to `slots_free`, run `chargehand dispatch <ticket> [--note-file <note>]`. Exit 4 means refused; read the reason:
-   - a cooldown: wait until the time shown;
-   - slots full: go to step 2.
-2. **Wait, in the background.** Run `chargehand wait --any --timeout 3h` with the Bash tool's `run_in_background` set to true, then end your turn at once, with one short line and nothing else. Claude Code wakes you when the command exits, which is when a run finishes. Read the task's output then, and go to step 3. Exit 3 means nothing finished within 3 hours: run `chargehand status` once and report.
-   - Every time you wake, Claude Code re-reads your whole context, and after 5 idle minutes it does so without the cache's discount. So never check on runs between wakes: no `status`, `show`, `sleep` or reading the task's output file, and no foreground waits that time out and return.
-   - Only if background commands aren't available, as in `claude -p`, run `chargehand wait --any --timeout 9m` in the foreground with the Bash tool's timeout set to 600000, and wait again on exit 3.
-3. **Handle each finished run** by its state:
-   - **`review`:** start the plugin's reviewer agent, `chargehand:chargehand-reviewer`, with the run id. It saves its report to `/tmp/chargehand-notes/<run>.review.md`, and for `changes` the worker's feedback to `<run>.feedback.md`, and returns only the verdict and those paths. Don't read or copy those files: pass their paths on.
-     - `VERDICT: approve`: run `chargehand review <run> --verdict approve --notes-file <that file>`, then `chargehand accept <run>`. Exit 5 (conflict) is fine: Chargehand already wrote feedback, and the ticket returns to the frontier.
-     - `VERDICT: changes`: run `chargehand review <run> --verdict changes --notes-file <that file>`. Then run `chargehand reject <run> --feedback-file /tmp/chargehand-notes/<run>.feedback.md`.
-   - **`failed`:** Chargehand has already written feedback for the next attempt. Act on the reason:
-     - `gate_failed`, `worker_error`, `setup_failed`, `stall`, `timeout`: dispatch again if the ticket has attempts left. For `stall` or `timeout`, add a note asking for smaller steps.
-     - `blocked`: run `chargehand show <run> --result --max-lines 40`. If the spec answers the worker's question, put the answer in a note and dispatch again. Otherwise ask the user, quoting the question.
-     - `quota`: `chargehand status` shows `cooldown_until`. Keep waiting if it's under 30 minutes away. Otherwise report and stop.
-     - `auth`: stop, and tell the user to run `agy` in a terminal to sign in again.
-     - `permission_denied`: stop. Show `chargehand show <run> --stderr --max-lines 40`, and say which agy permission rule or sandbox setting the human needs to change. Don't change settings yourself.
-   - **`conflict`** or **`changes_requested`:** dispatch the ticket again when it's back on the frontier.
-4. A ticket that reaches `exhausted` stays out of the loop. List it in the final report.
+1. **Start it, in the background.** Run `chargehand run --feature $ARGUMENTS --notes-dir /tmp/chargehand-notes` with the Bash tool's `run_in_background` set to true, then end your turn at once, with one short line and nothing else. Claude Code wakes you when it exits. Read the task's output then.
+   - Every wake re-reads your whole context, so never check on runs between wakes: no `status`, `show`, `wait`, `sleep`, or reading the task's output file early.
+   - Exit 4 means another `run` for this feature is already going: end your turn and wait for that one.
+   - Only if background commands aren't available, as in `claude -p`, run it in the foreground with `--timeout 9m` and the Bash tool's timeout set to 600000, and start it again on exit 3.
+2. **Act on `stop`.** Handle every entry in the JSON, then go to step 1, unless this says to finish.
+   - **`review`:** for each entry in `review`, start the plugin's reviewer agent, `chargehand:chargehand-reviewer`, with the run id. It saves its report to `/tmp/chargehand-notes/<run>.review.md`, and for `changes` the worker's feedback to `<run>.feedback.md`, and returns only the verdict and those paths. Don't read or copy those files: pass their paths on.
+     - `VERDICT: approve`: run `chargehand review <run> --verdict approve --notes-file <that file>`, then `chargehand accept <run>`. Exit 5 (conflict) is fine: the autopilot dispatches the ticket again.
+     - `VERDICT: changes`: run `chargehand review <run> --verdict changes --notes-file <that file>`, then `chargehand reject <run> --feedback-file /tmp/chargehand-notes/<run>.feedback.md`.
+     - Also handle any `blocked` entries in the same JSON, as below.
+   - **`blocked`:** each entry has the worker's `question`. If the spec answers it, add the answer to `/tmp/chargehand-notes/$ARGUMENTS-<NN>.md` and add `--retry <ticket>` when you start `run` again in step 1. Otherwise ask the user, quoting the question, and go to step 1 without `--retry` so the other tickets keep going: the ticket stays held. When the user answers, add the answer to the note the same way and start `run` with `--retry <ticket>`.
+   - **`needs_human`:** stop, and report each entry:
+     - `auth`: tell the user to run `agy` in a terminal to sign in again. Once they have, start `run` again with `--retry <ticket>` for each `held` ticket whose reason is `auth`.
+     - `permission_denied`: show `chargehand show <run> --stderr --max-lines 40`, and say which agy permission rule or sandbox setting the human needs to change. Don't change settings yourself.
+     - `refused`: show the `detail`.
+   - **`cooldown`:** every ticket left waits on an agent whose quota cooldown (`cooldowns`) runs longer than 30 minutes. Report it and stop.
+   - **`stuck`** or **`done`:** go to Finish. `held` and `exhausted` tickets need the user; `waiting` ones wait on them.
+   - **`timeout`** (exit 3): nothing happened for 3 hours. Run `chargehand status` once and report.
 
 ## Finish
 Report in at most 15 lines:
 - integrated tickets, with run ids;
-- tickets that need the user, and why;
+- tickets that need the user (`held`, `exhausted`, and the `waiting` ones behind them), and why;
 - the integration branch, and the output of `git log --oneline <base>..<integration branch>`;
 - the commands the user runs to publish:
   - `git push -u origin <integration branch>`
