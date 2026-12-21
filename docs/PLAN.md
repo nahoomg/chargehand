@@ -425,6 +425,7 @@ Phase 8's `status --watch` should reuse `view.snapshot`.
   - it ends with a summary and the integration branch to open a PR from.
 - [ ] `chargehand run <feature> [--max-runs N] [--dry-run]`.
 - [x] Ahead of the order (2026-12-17, stacked on PR #11): `chargehand run --feature F`, the autopilot that a Claude lead starts in the background so it wakes only at decision points (SPEC F12, §6.9). It leaves the reviews to the lead. Still to do here: the reviewer agent's verdict without a lead, `--max-runs` and `--dry-run`.
+- [x] Ahead of the order (2026-12-17, stacked on PR #12): `chargehand mcp`, an MCP server over stdio, so any MCP client can lead (SPEC F14, §4.9, ADR 0006).
 - [ ] A lead procedure for Codex, Gemini CLI and `agy`: the `/chargehand` steps as plain instructions, in an AGENTS.md section or a skill file, using `--json`.
 - [ ] `chargehand status --watch`: a live terminal view, built on the standard library only. It shows each agent's slots and cooldown, each active run's state, elapsed time and last event, and the frontier. It redraws plain text, works over SSH, and exits on Ctrl-C.
 
