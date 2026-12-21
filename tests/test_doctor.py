@@ -15,6 +15,7 @@ from support import (
     bwrap_works,
     commit,
     copy_toyrepo,
+    fake_agent,
     fake_env,
     git,
     run_cli,
@@ -260,3 +261,82 @@ def test_doctor_stops_on_a_signal_during_the_probe(toy, tmp_path):
     assert running.returncode == 128 + signal.SIGTERM
     assert (out, err) == ("", "chargehand: stopped by SIGTERM\n")
     assert time.monotonic() - sent < 15  # stopped, not waited out
+
+
+def agents(*kinds):
+    """An [agents] table with the fake of each kind, each named after its kind."""
+    return {kind: fake_agent(kind)[kind] for kind in kinds}
+
+
+def test_ac8_4_doctor_checks_every_agent(toy, capsys, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a key")
+    set_config(toy, agents=agents("codex", "claude", "command"))
+    code, checks, _ = doctor(capsys, toy)
+    assert checks["agy"][0] == "ok"
+    assert checks["codex"][0] == "ok"
+    assert checks["codex"][1].startswith("codex 0.80.0 at ")
+    assert checks["claude"][1].startswith("claude 2.1.310 at ")
+    assert checks["command"][1].startswith("command at ")
+    # The toy repo is scoped, where a codex worker can't commit (AC10.6).
+    assert code == 1
+    assert checks["codex mode"] == (
+        "error",
+        "a codex agent can't commit in its own sandbox, so it needs bwrap mode",
+    )
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    _, checks, _ = doctor(capsys, toy)
+    assert checks["claude"] == (
+        "error",
+        "claude signs in with an API key, but ANTHROPIC_API_KEY isn't set",
+    )
+
+
+def test_ac8_4_doctor_live_prompts_each_agent(toy, capsys, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a key")
+    set_config(toy, agents=agents("claude", "command"))
+    code, checks, _ = doctor(capsys, toy, "--live")
+    assert code == 0
+    assert checks["live"] == ("ok", "agy answered 'ok' in scoped mode (1234 tokens)")
+    assert checks["live claude"] == ("ok", "claude answered in scoped mode (1234 tokens)")
+    assert checks["live command"] == ("ok", "command answered in scoped mode (0 tokens)")
+    with fake_env("quota"):
+        code, checks, _ = doctor(capsys, toy, "--live")
+    assert code == 1
+    assert checks["live claude"][1].startswith("quota: API Error: Request rejected (429)")
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac8_4_doctor_live_runs_codex_and_gemini_in_bwrap(toy, capsys):
+    set_config(toy, sandbox={"mode": "auto"}, agents=agents("codex", "gemini"))
+    code, checks, last = doctor(capsys, toy, "--live")
+    assert (code, last) == (0, "sandbox: bwrap")
+    assert checks["live codex"] == ("ok", "codex answered in bwrap mode (1234 tokens)")
+    assert checks["live gemini"] == ("ok", "gemini answered in bwrap mode (1234 tokens)")
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac8_4_doctor_suggests_the_keyring_when_sign_in_fails(toy, capsys):
+    set_config(toy, sandbox={"mode": "auto"}, agents=agents("codex"))
+    with fake_env("auth"):
+        code, checks, _ = doctor(capsys, toy, "--live")
+    assert code == 1
+    level, detail = checks["live codex"]
+    assert (level, detail.split(";")[0]) == (
+        "error",
+        "auth: Error: 401 Unauthorized: not logged in, run codex login",
+    )
+    assert "set keyring = true in [agents.codex]" in detail
+
+
+def test_ac8_4_doctor_tells_a_command_agent_where_to_answer(toy, capsys, tmp_path):
+    set_config(toy, agents=agents("command"))
+    log_dir = tmp_path / "log"
+    log_dir.mkdir()
+    with fake_env("ok", log_dir=log_dir):
+        _, checks, _ = doctor(capsys, toy, "--live")
+    assert checks["live command"] == ("ok", "command answered in scoped mode (0 tokens)")
+    records = [json.loads(path.read_text()) for path in log_dir.glob("*.json")]
+    (record,) = [r for r in records if r["kind"] == "command"]
+    assert record["brief"].endswith('out/result.json as the JSON object {"answer": "ok"}')

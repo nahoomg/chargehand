@@ -40,7 +40,7 @@ These seams are agreed. Don't ask for confirmation.
 - Don't run code review or open pull requests. The lead reviews your work.
 
 ## Final answer
-Your final answer is collected as structured output, with exactly these fields:
+{final_answer}
 - status: "done" when the ticket is finished and the checks pass, "blocked" when something stops you, or "partial" when you stop part way
 - summary: what you did, in at most 1500 characters
 - files_changed: the paths you changed
@@ -82,6 +82,35 @@ _OPTIONAL = {
 _VERIFY_STEP = "3. Run these checks"
 
 
+STRUCTURED = "Your final answer is collected as structured output, with exactly these fields:"
+
+
+def strict_schema() -> dict:
+    """SCHEMA as OpenAI's strict structured outputs take it, for codex (SPEC §6.4.1): every
+    property required, the optional ones nullable, and no maxLength. The classifier still
+    checks the answer against SCHEMA, lengths included.
+    """
+    properties = {}
+    for key, rules in SCHEMA["properties"].items():
+        rules = {name: rule for name, rule in rules.items() if name != "maxLength"}
+        if key not in SCHEMA["required"]:
+            rules["type"] = [rules["type"], "null"]
+        properties[key] = rules
+    return {**SCHEMA, "required": list(SCHEMA["properties"]), "properties": properties}
+
+
+def final_answer(kind: str, result_file: Path) -> str:
+    """How the brief asks a `kind` worker for its result (SPEC §4.7): gemini and command
+    agents have no schema flag, so they give the JSON object themselves.
+    """
+    fields = "with exactly these fields:"
+    if kind == "gemini":
+        return f"End your final answer with one JSON object in a ```json block, {fields}"
+    if kind == "command":
+        return f"Write your final answer to {result_file} as one JSON object, {fields}"
+    return STRUCTURED
+
+
 def render(
     *,
     ws: Path,
@@ -95,6 +124,7 @@ def render(
     run_id: str,
     forbidden_paths: Sequence[str],
     max_lines: int,
+    final_answer: str = STRUCTURED,
 ) -> str:
     """Fill the template. Values are inserted once, so braces in a ticket stay as written."""
     values = {
@@ -109,6 +139,7 @@ def render(
         "run_id": run_id,
         "forbidden_paths": ", ".join(f"`{path}`" for path in forbidden_paths),
         "max_lines": str(max_lines),
+        "final_answer": final_answer,
     }
     kept = []
     for section in re.split(r"(?m)^(?=## )", TEMPLATE):

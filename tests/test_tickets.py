@@ -382,3 +382,21 @@ def test_ac1_5_mark_done(tmp_path, capsys):
     assert code == 0
     states_by_id = {t["ticket"]: t["state"] for t in json.loads(out)["tickets"]}
     assert states_by_id == {"calc/01": "done", "calc/02": "ready", "calc/03": "ready"}
+
+
+@pytest.mark.parametrize(
+    ("line", "agent"),
+    [
+        ("Agent: codex", "codex"),
+        ("**Agent:** Codex", "codex"),
+        ("- agent: `claude`", "claude"),
+        ("__Agent__: my-agent", "my-agent"),
+        ("Agent: codex handles the parser", None),  # prose, not a label
+        ("```\nAgent: codex\n```", None),
+        ("## Agent: codex", None),
+    ],
+)
+def test_ac10_2_agent_label(tmp_path, line, agent):
+    root = tmp_path / ".scratch"
+    write(root, {"calc/issues/01-add-sub.md": f"# 01: Add sub\n\n{line}\n\nDo it.\n"})
+    assert tickets.load(root).get("calc/01").agent == agent
