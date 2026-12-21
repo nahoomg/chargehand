@@ -51,3 +51,4 @@ Then stop.
 - Never accept a run without a reviewer verdict of approve. Never approve a run whose gates didn't pass.
 - Keep reads small: always pass `--max-lines`. Diffs are read by the reviewer agent, not in this context.
 - If the user is away and a decision needs them (a blocked question, permissions, sign-in, a long cooldown), stop with a clear summary instead of guessing.
+- The human can leave you notes on the live view (`chargehand ui`). The plugin's notes hook hands them to you as "Note from the human". Treat one as their message: answer it or change course, then go on with the loop. Without the hook, `chargehand notes --take` prints them.

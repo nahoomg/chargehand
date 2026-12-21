@@ -14,8 +14,11 @@ through proc; it starts no process itself.
 
 import collections
 import contextlib
+import fcntl
 import os
+import secrets
 import shlex
+import stat
 import sys
 import tempfile
 import urllib.parse
@@ -45,14 +48,31 @@ class Choice:
 
 
 @dataclass(frozen=True)
+class Guard:
+    """What the worker's sandbox keeps from it in the directories it binds writable (SPEC
+    §6.5): config its CLI would load on the host, and other agents' state directories."""
+
+    read_only: tuple[Path, ...] = ()  # config that exists: bound read-only
+    hidden: tuple[Path, ...] = ()  # other agents' state directories: an empty tmpfs on each
+    watched: tuple[Path, ...] = ()  # absent at the start: moved aside if the worker makes one
+    pinned: tuple[tuple[Path, str], ...] = ()  # symlinks on the way, and what each names
+    writable: tuple[Path, ...] = ()  # the directories it was worked out for
+
+
+@dataclass(frozen=True)
 class Worker:
-    """What only the worker's sandbox gets (SPEC §6.5): agy's state directory (from the
-    config), the directories holding agy, the schema, and the filtered session bus.
+    """What only the worker's sandbox gets (SPEC §6.5): its agent's state directories, the
+    directories holding its binary, the schema, a command agent's brief and result
+    directory, and the filtered session bus.
     """
 
     binary_dirs: tuple[Path, ...] = ()
     schema: Path | None = None
     bus: Path | None = None  # the proxy's socket, bound where agy looks for the bus
+    state_dirs: tuple[Path, ...] | None = None  # None: agy's, from the config
+    brief: Path | None = None  # a command agent's {prompt_file}
+    out: Path | None = None  # where a command agent writes {result_file}
+    guard: Guard = Guard()  # what it mustn't reach in state_dirs (see guard)
 
 
 def wrap(
@@ -91,10 +111,19 @@ def bwrap_args(cfg: Sandbox, workdir: Path, worker: Worker | None = None) -> lis
     for path in _existing(cfg.rw_paths):
         args += ["--bind", str(path), str(path)]
     if worker is not None:
-        if cfg.agy_state_dir.exists():
-            args += ["--bind", str(cfg.agy_state_dir), str(cfg.agy_state_dir)]
+        state_dirs = (cfg.agy_state_dir,) if worker.state_dirs is None else worker.state_dirs
+        for path in _existing(state_dirs):
+            args += ["--bind", str(path), str(path)]
+        for path in _existing(worker.guard.hidden):  # another agent's sign-in, inside this one's
+            args += ["--tmpfs", str(path)]
+        for path in _existing(worker.guard.read_only):  # config the host's CLI would run
+            args += ["--ro-bind", str(path), str(path)]
         if worker.schema is not None:
             args += ["--ro-bind", str(worker.schema), str(worker.schema)]
+        if worker.brief is not None:
+            args += ["--ro-bind", str(worker.brief), str(worker.brief)]
+        if worker.out is not None:
+            args += ["--bind", str(worker.out), str(worker.out)]
         if worker.bus is not None:
             args += ["--bind", str(worker.bus), str(bus_path())]
     args += ["--bind", str(workdir), str(workdir), "--chdir", str(workdir)]
@@ -112,9 +141,226 @@ def _existing(paths: Sequence[Path]) -> list[Path]:
     return [path for path in dict.fromkeys(paths) if path.exists()]
 
 
-def missing(cfg: Sandbox) -> list[Path]:
-    """The configured paths that don't exist, which bwrap mode skips (SPEC §6.5)."""
-    paths = (*cfg.ro_paths, *cfg.rw_paths, cfg.agy_state_dir)
+SYMLINK_HOPS = 40  # the symlinks one lookup follows at most, as in Linux
+
+
+def guard(guarded: Sequence[Path], hidden: Sequence[Path], writable: Sequence[Path]) -> Guard:
+    """How the worker's sandbox keeps `guarded`, the config its CLI loads, read-only, and
+    `hidden`, other agents' state directories, out of its sight, where they lie in
+    `writable`, the directories it binds writable (SPEC §6.5).
+
+    Each path is followed the way the sandbox would, and each symlink on the way inside a
+    writable directory is pinned: the worker could replace it, and bwrap can't bind a path
+    through it. What the path leads to is bound, or covered, under the writable directory
+    that holds it. Config elsewhere is read-only in the sandbox already, or out of its
+    sight. A path that doesn't exist is watched instead, since a mount there would create
+    it in the human's directory.
+    """
+    read_only: list[Path] = []
+    covered: list[Path] = []
+    watched: list[Path] = []
+    pinned: dict[Path, str] = {}
+    for path, hide in [*((p, True) for p in hidden), *((p, False) for p in guarded)]:
+        real = _walk(path, pinned, writable)
+        if real is None:  # a symlink loop: nothing can be written through it
+            continue
+        named = _in_sight(real, writable)
+        if named is None:
+            if hide and real.exists():  # in sight through the read-only root
+                covered.append(real)
+        elif not os.path.lexists(named):
+            watched.append(named)
+        else:
+            (covered if hide else read_only).append(named)
+    unique = dict.fromkeys
+    return Guard(
+        tuple(unique(read_only)), tuple(unique(covered)), tuple(unique(watched)),
+        tuple(pinned.items()), tuple(writable),
+    )  # fmt: skip
+
+
+def _walk(path: Path, pinned: dict[Path, str], writable: Sequence[Path]) -> Path | None:
+    """What `path` names, found one component at a time as the kernel does, or None for a
+    loop. Each symlink on the way that the worker could replace, one in `writable`, is
+    added to `pinned`."""
+    current, rest, hops = Path("/"), list(path.absolute().parts[1:]), 0
+    while rest:
+        name = rest.pop(0)
+        if name == "..":
+            current = current.parent
+            continue
+        step = current / name
+        if not step.is_symlink():
+            current = step
+            continue
+        hops += 1
+        if hops > SYMLINK_HOPS:
+            return None
+        text = str(step.readlink())
+        if (named := _in_sight(step, writable)) is not None:
+            pinned.setdefault(named, text)
+        link = Path(text)
+        rest = [*link.parts[1:], *rest] if link.is_absolute() else [*link.parts, *rest]
+        current = Path("/") if link.is_absolute() else current
+    return current
+
+
+def _in_sight(real: Path, writable: Sequence[Path]) -> Path | None:
+    """`real`, a path with no symlink in it, as the sandbox names it under the writable
+    directory that holds it, or None. That name has no symlink below the directory."""
+    for directory in writable:
+        with contextlib.suppress(ValueError):
+            return directory / real.relative_to(directory.resolve())
+    return None
+
+
+def tampered(guard: Guard, run_id: str) -> tuple[list[Path], list[Path], list[str]]:
+    """What the worker left in place of `guard`, after it ends (SPEC §6.5): the paths
+    moved aside, the pinned symlinks put back, and what couldn't be done, and why.
+
+    A watched path that exists now is moved aside to `<name>.chargehand-<run_id>`, or that
+    name with a random suffix if it's taken, where the host's CLI never loads it, and
+    nothing is lost if someone else made it meanwhile. So is whatever stands where a pinned
+    symlink was, and the symlink is put back. The worker can take away the owner's
+    permissions on a directory it can write, which would hide what it left there, so
+    they're given back first. One failure stops nothing else.
+    """
+    moved: list[Path] = []
+    restored: list[Path] = []
+    failed: list[str] = []
+    for path in [*guard.watched, *(link for link, _ in guard.pinned)]:
+        try:
+            _reopen(path, guard.writable)
+        except OSError as e:  # what it hides stays unseen: the run fails all the same
+            failed.append(f"{path}: can't be checked: {e.strerror or e}")
+    for path in guard.watched:
+        if os.path.lexists(path):
+            _move_aside(path, run_id, moved, failed)
+    for link, text in guard.pinned:
+        if link.is_symlink() and str(link.readlink()) == text:
+            continue
+        if os.path.lexists(link) and not _move_aside(link, run_id, moved, failed):
+            continue
+        try:
+            _owner_writable(link.parent)
+            link.symlink_to(text)
+        except OSError as e:
+            failed.append(f"{link}: {e.strerror or e}")
+        else:
+            restored.append(link)
+    return moved, restored, failed
+
+
+def _move_aside(path: Path, run_id: str, moved: list[Path], failed: list[str]) -> bool:
+    """Rename `path` to a name no CLI loads, which the worker can't have made first."""
+    aside = path.with_name(f"{path.name}.chargehand-{run_id}")
+    try:
+        _owner_writable(path.parent)
+        while os.path.lexists(aside):  # the worker knows its run's id
+            aside = path.with_name(f"{path.name}.chargehand-{run_id}-{secrets.token_hex(4)}")
+        path.rename(aside)
+    except OSError as e:
+        failed.append(f"{path}: {e.strerror or e}")
+        return False
+    moved.append(aside)
+    return True
+
+
+def _reopen(path: Path, writable: Sequence[Path]) -> None:
+    """Give the owner back its permissions on each directory from the writable one that
+    holds `path` down to its parent, so what the worker left at `path` can be seen."""
+    top = next((directory for directory in writable if path.is_relative_to(directory)), None)
+    if top is None:
+        top = path.parent
+    below = path.parent.relative_to(top).parts
+    for depth in range(len(below) + 1):
+        _owner_writable(top.joinpath(*below[:depth]))
+
+
+def _owner_writable(directory: Path) -> None:
+    """Give the owner back read, write and search permission on `directory`, if it is one.
+    A symlink the worker left in its place is never followed."""
+    mode = directory.lstat().st_mode
+    if stat.S_ISDIR(mode) and mode & stat.S_IRWXU != stat.S_IRWXU:
+        directory.chmod(stat.S_IMODE(mode) | stat.S_IRWXU)
+
+
+def lock_modes(guard: Guard, state_dirs: Sequence[Path]) -> dict[Path, int]:
+    """The directories that a run locks from before its guard is worked out until its
+    check after the worker (SPEC §6.5), each with fcntl.LOCK_EX or LOCK_SH.
+
+    Runs share the state directories, so a run must check only what its own worker left.
+    Each directory the sandbox binds writable is locked, exclusively when the guard
+    watches or pins a path in it, so no other run starts with what the worker leaves there
+    or checks it. The directories above those, and above each state directory, are locked
+    shared, as agy's ~/.gemini/antigravity-cli lies in gemini's ~/.gemini.
+    """
+    checked = [*guard.watched, *(link for link, _ in guard.pinned)]
+    modes: dict[Path, int] = {}
+    for directory in [*state_dirs, *guard.writable]:
+        for above in directory.parents[:-1]:  # not /
+            modes.setdefault(above, fcntl.LOCK_SH)
+    for directory in guard.writable:
+        if any(path.is_relative_to(directory) for path in checked):
+            modes[directory] = fcntl.LOCK_EX
+        else:
+            modes.setdefault(directory, fcntl.LOCK_SH)
+    return modes
+
+
+def lock(modes: Mapping[Path, int]) -> list[int] | None:
+    """The locks of `modes` taken without waiting, as the open directories that hold them,
+    or None if another run holds one. A directory that isn't there, or that this user can't
+    open, is passed over. Each directory is locked once, exclusively if any of its names
+    asks for it."""
+    held: dict[tuple[int, int], tuple[int, int, Path]] = {}  # (device, inode): what's held
+    try:
+        for path, mode in modes.items():
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            except (FileNotFoundError, NotADirectoryError, PermissionError):
+                continue
+            info = os.fstat(fd)
+            key = (info.st_dev, info.st_ino)
+            if key in held:
+                os.close(fd)
+                fd, before, _ = held[key]
+                mode = fcntl.LOCK_EX if fcntl.LOCK_EX in (mode, before) else fcntl.LOCK_SH
+            held[key] = (fd, mode, path)
+        for fd, mode, path in held.values():
+            try:
+                fcntl.flock(fd, mode | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise
+            except OSError as e:  # NFS, say, locks a directory only shared
+                raise ChargehandError(f"can't lock {path}: {e.strerror or e}") from e
+    except BlockingIOError:
+        unlock([fd for fd, _, _ in held.values()])
+        return None
+    except BaseException:
+        unlock([fd for fd, _, _ in held.values()])
+        raise
+    return [fd for fd, _, _ in held.values()]
+
+
+def covers(held: Mapping[Path, int], wanted: Mapping[Path, int]) -> bool:
+    """Whether the locks `held` are all those that `wanted` asks for, or stronger."""
+    return all(held.get(path) in (mode, fcntl.LOCK_EX) for path, mode in wanted.items())
+
+
+def unlock(fds: Sequence[int]) -> None:
+    """Release the locks that `lock` took."""
+    for fd in fds:
+        os.close(fd)
+
+
+def missing(cfg: Sandbox, state_dirs: Sequence[Path] | None = None) -> list[Path]:
+    """The configured paths that don't exist, which bwrap mode skips (SPEC §6.5).
+
+    `state_dirs` are the agents' state directories; None means agy's.
+    """
+    state = (cfg.agy_state_dir,) if state_dirs is None else tuple(state_dirs)
+    paths = (*cfg.ro_paths, *cfg.rw_paths, *state)
     return [path for path in dict.fromkeys(paths) if not path.exists()]
 
 
