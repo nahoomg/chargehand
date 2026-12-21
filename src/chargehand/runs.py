@@ -17,6 +17,7 @@ from chargehand import (
     brief,
     cooldown,
     gitx,
+    models,
     paths,
     proc,
     sandbox,
@@ -91,7 +92,7 @@ def dispatch(
         if ticket is None:
             raise NotFoundError(f"no ticket {feature_name}/{number:02d}")
         _refuse_unless_ready(view.statuses[ticket.id], config.limits.max_attempts)
-        agent = _run_agent(config, ticket, agent_name)
+        agent = models.apply(repo, _run_agent(config, ticket, agent_name))  # UI-PLAN §5.8
         _refuse_agent(config, agent, choice, view.runs)
         if (ends := cooldown.until(repo, account=account_of(agent))) is not None:
             raise RefusedError(f"a quota cooldown for {agent.name} runs until {ends}")
@@ -122,6 +123,7 @@ def dispatch(
             agent=agent.name,
             auth=agent.auth,
             model=agent.model,
+            effort=agent.effort,
             sandbox=choice.mode,
             created_at=state.now(),
         )

@@ -536,3 +536,21 @@ Append one entry per session, newest at the bottom. Keep each entry short and fa
      - a `test_ac10_6_*` for gemini's refusal outside bwrap.
 
   Then push, run the reviewer again, and update this entry.
+
+### 2026-12-16 — Live 2.5D view (out of order, at the human's request) — session 11
+- **Done:**
+  - Design plan (docs/UI-PLAN.md) and ADR 0005, accepted: a read-only live view as a local web page, beside Phase 8's terminal view.
+  - `chargehand ui`: serves the board on 127.0.0.1 with a token, Host and Origin checks, a strict CSP and a Server-Sent Events stream (`ui.py`).
+  - `view.py`: one read-only snapshot of runs, gates, reviews, agents, cooldowns, usage, tickets and the integration branch, with a redactor for paths and secret shapes.
+  - `lead.py`: `cli` logs each lead command to `lead.ndjson`, and the view derives what the lead is doing from it.
+  - `ui_static/`: an isometric SVG board with no build step. It has the lead's desk with a speech bubble and a review beam, a bay per agent with a station per run, the backlog shelf and the integration tower. Stations show rings for elapsed and idle time, gate lights, a ticker and a verdict badge. Dispatch, review, merge, rejection, failure and cooldown each animate. There's also an event feed, tooltips, a side panel with the lead's next commands, a text view, `/text` with no JavaScript, pan, zoom, rotation, and reduced motion.
+  - `scripts/ui_demo.py`: a simulated feature on four agents, for watching the board without spending quota.
+- **Verification:** `ruff format --check`, `ruff check` and the whole pytest suite; `tests/test_ui.py` has 20 tests for AC13.1 to AC13.9. The demo was checked by hand in the browser pane at 1440×900: live updates, flights, the review beam, the tower, the panel, the text view and a reload through the cookie, with no console errors.
+- **Decisions and why:** the open questions took UI-PLAN's recommended answers. The page went in now, ahead of Phase 8, because the human asked for it. It's stacked on Phase 6 so it can show every agent kind.
+- **Deviations from the spec:** see UI-PLAN's status list.
+- **Open issues:**
+  - The lead's "planning" state is a guess between commands.
+  - The JavaScript has no tests of its own. It was checked by hand only.
+  - The page hasn't watched a real agy run yet.
+- **Quota:** no agy prompts.
+- **Exact next step:** the human merges PR #8 (Phase 6), then this branch's PR. Then run `chargehand ui` during the next real feature.

@@ -6,7 +6,10 @@ and warnings and errors to stderr (SPEC §4.1, §4.8).
 
 import argparse
 import json
+import signal
 import sys
+import threading
+import webbrowser
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,17 +17,22 @@ from typing import NoReturn
 
 from chargehand import (
     __version__,
+    adapter,
     classify,
     config,
     cooldown,
     doctor,
     integrate,
+    lead,
+    models,
+    notes,
     paths,
     review,
     runs,
     state,
     supervise,
     tickets,
+    ui,
     usage,
 )
 from chargehand.errors import ChargehandError, ConflictError, UsageError
@@ -166,6 +174,34 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="keep only run.json and feedback.md, and delete the run ref",
     )
+    sub = command("models", cmd_models, "list each agent's models, and the ones picked")
+    sub.add_argument("--agent", metavar="A", help="only this agent")
+    sub.add_argument(
+        "--refresh", action="store_true", help="ask the agent's CLI for its models again"
+    )
+    sub = command("pick", cmd_pick, "pick a model and effort for an agent's next runs")
+    sub.add_argument("agent")
+    sub.add_argument("--model", default="", metavar="M", help="a model it offers")
+    sub.add_argument("--effort", default="", metavar="E", help="a thinking level it takes")
+    sub.add_argument("--clear", action="store_true", help="go back to chargehand.toml's")
+    command(
+        "activity",
+        cmd_activity,
+        "record what the lead's Claude Code session is doing, from a hook event on stdin",
+    )
+    sub = command("notes", cmd_notes, "list the notes the human left on the live view")
+    sub.add_argument(
+        "--take", action="store_true", help="print only the waiting notes and mark them read"
+    )
+    sub = command("ui", cmd_ui, "serve the live 2.5D view on 127.0.0.1")
+    sub.add_argument("--port", type=int, default=0, metavar="N", help="port (default: any free)")
+    sub.add_argument("--no-open", action="store_true", help="don't open a browser")
+    sub.add_argument(
+        "--show-output", action="store_true", help="show workers' output text, redacted"
+    )
+    sub.add_argument(
+        "--show-prompts", action="store_true", help="show each run's brief and note, redacted"
+    )
     sub = command("doctor", cmd_doctor, "check tools, config, sandbox and agy")
     sub.add_argument("--live", action="store_true", help="also send agy one tiny real prompt")
     # The supervisor's entry point (SPEC §5). Without help= it stays out of the listing.
@@ -183,9 +219,12 @@ def run(argv: Sequence[str] | None = None) -> int:
     if args.command is None:
         parser.print_usage(sys.stderr)
         return EXIT_USAGE
+    code = 1
     try:
-        return args.handler(args)
+        code = args.handler(args)
+        return code
     except ChargehandError as e:
+        code = e.exit_code
         message = str(e).replace("\n", " ")
         print(f"chargehand: {message}", file=sys.stderr)
         return e.exit_code
@@ -196,6 +235,27 @@ def run(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return ChargehandError.exit_code
+    finally:
+        _log_lead(args, code)
+
+
+def _log_lead(args: argparse.Namespace, code: int) -> None:
+    """Record a lead command in lead.ndjson for the live views (docs/UI-PLAN.md §2.3)."""
+    repo = getattr(args, "repo_found", None)
+    if repo is None or args.command in ("wait", "activity"):  # they log their own lines
+        return
+    lead.log(
+        repo,
+        args.command,
+        run=getattr(args, "run", None) if isinstance(getattr(args, "run", None), str) else None,
+        ticket=getattr(args, "ticket", None),
+        view=(
+            getattr(args, "view", None)
+            if args.command == "show"
+            else ("take" if args.command == "notes" and args.take else None)
+        ),
+        ok=code == 0,
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> NoReturn:
@@ -204,7 +264,9 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
 
 
 def _repo(args: argparse.Namespace) -> Repo:
-    return Repo.discover(args.repo or Path.cwd())
+    repo = Repo.discover(args.repo or Path.cwd())
+    args.repo_found = repo
+    return repo
 
 
 def _warn(warnings: Sequence[str]) -> None:
@@ -412,7 +474,11 @@ def cmd_status(args: argparse.Namespace) -> int:
 def cmd_wait(args: argparse.Namespace) -> int:
     repo = _repo(args)
     cfg = config.load(repo.root)
-    waited = runs.wait(repo, args.runs, every=args.every, timeout=args.timeout)
+    lead.log(repo, "wait")
+    try:
+        waited = runs.wait(repo, args.runs, every=args.every, timeout=args.timeout)
+    finally:
+        lead.log(repo, "wait-end")
     _warn(waited.warnings)
     _print_json(_board(cfg, repo, waited.finished, waited.active))
     return EXIT_TIMEOUT if waited.timed_out else 0
@@ -496,6 +562,143 @@ def cmd_usage(args: argparse.Namespace) -> int:
             row.append("-" if spent is None else f"{spent:.4f}")
         rows.append(row)
     _print_table([*header, "COST"] if priced else header, rows)
+    return 0
+
+
+def cmd_models(args: argparse.Namespace) -> int:
+    """Each agent's models, configured and picked ones (UI-PLAN §5.8)."""
+    repo = _repo(args)
+    cfg = config.load(repo.root)
+    agents = [adapter.agent_named(cfg, args.agent)] if args.agent else list(cfg.agents.all)
+    warnings = []
+    if args.refresh:
+        for agent in agents:
+            if agent.kind in models.LISTS:
+                try:
+                    models.refresh(repo, cfg, agent)
+                except ChargehandError as e:
+                    warnings.append(str(e))
+    _warn(warnings)
+    offered = [o for o in models.offer(repo, cfg) if o["agent"] in {a.name for a in agents}]
+    if args.json:
+        _print_json({"agents": offered})
+        return 0
+    rows = []
+    for o in offered:
+        ids = [lv["id"] for f in o["families"] for lv in f["levels"]] or o["suggested"]
+        using = o["using"]
+        rows.append(
+            (
+                o["agent"],
+                o["kind"],
+                using["model"] or "(default)",
+                using["effort"] or "-",
+                "yes" if o["pick"] else "-",
+                ", ".join(ids) or ("-" if o["lists"] else "any"),
+            )
+        )
+    _print_table(("AGENT", "KIND", "MODEL", "EFFORT", "PICKED", "OFFERS"), rows)
+    return 0
+
+
+def cmd_pick(args: argparse.Namespace) -> int:
+    """Pick a model and effort for an agent's next runs, or clear the pick (UI-PLAN §5.8)."""
+    repo = _repo(args)
+    cfg = config.load(repo.root)
+    if args.clear and (args.model or args.effort):
+        raise UsageError("--clear takes no --model or --effort")
+    if not args.clear and not (args.model or args.effort):
+        raise UsageError("give --model, --effort or --clear")
+    picked = models.pick(repo, cfg, args.agent, args.model, args.effort)
+    if args.json:
+        _print_json({"agent": args.agent, **picked})
+    elif args.clear:
+        print(f"{args.agent}: back to chargehand.toml's model and effort")
+    else:
+        print(f"{args.agent}: {picked['model'] or '(its model)'} {picked['effort']}".rstrip())
+    return 0
+
+
+def cmd_activity(args: argparse.Namespace) -> int:
+    """Log a phrase for the hook event on stdin (UI-PLAN §2.4). A plugin hook runs it on
+    every tool call, so it prints nothing and exits 0 whatever happens."""
+    try:
+        event = json.loads(sys.stdin.read(1 << 20))
+        if not isinstance(event, dict):
+            return 0
+        cwd = event.get("cwd") if isinstance(event.get("cwd"), str) else None
+        repo = Repo.discover(Path(args.repo or cwd or Path.cwd()))
+        text = lead.phrase(event)
+        if event.get("tool_name") in (lead.PLAN_TOOL, "TaskUpdate"):
+            plan_path = repo.state_root / lead.PLAN_FILE
+            try:
+                saved = json.loads(plan_path.read_text(encoding="utf-8"))
+                steps, status = list(saved["steps"]), list(saved["status"])
+            except (OSError, ValueError, KeyError, TypeError):
+                steps, status = [], []
+            text = lead.plan_phrase(event, steps, status)
+            plan_path.parent.mkdir(parents=True, exist_ok=True)
+            plan_path.write_text(json.dumps({"steps": steps, "status": status}), encoding="utf-8")
+        if text is None:
+            return 0
+        lead.log(repo, "activity", text=lead.clean(text))
+    except (ValueError, OSError, ChargehandError):
+        pass
+    return 0
+
+
+def cmd_notes(args: argparse.Namespace) -> int:
+    """List notes from the live view; with --take, hand over the waiting ones (UI-PLAN §5.6)."""
+    repo = _repo(args)
+    found = notes.take(repo) if args.take else notes.recent(repo)
+    if args.json:
+        _print_json({"notes": found})
+        return 0
+    if args.take:
+        if found:
+            print(notes.as_text(found))
+        return 0
+    if found:
+        _print_table(
+            ("NOTE", "AT", "STATUS", "TEXT"),
+            [(n["id"], n["at"], n["status"], " ".join(n["text"].split())[:60]) for n in found],
+        )
+    return 0
+
+
+def cmd_ui(args: argparse.Namespace) -> int:
+    """Serve the live view until Ctrl-C, SIGTERM or SIGHUP (docs/UI-PLAN.md §3.1)."""
+    repo = _repo(args)
+    cfg = config.load(repo.root)
+    if not 0 <= args.port <= 65535:
+        raise UsageError(f"--port {args.port} isn't a port number")
+    app = ui.App(repo, cfg, show_output=args.show_output, show_prompts=args.show_prompts)
+    try:
+        server = ui.Server(app, args.port)
+    except OSError as e:
+        raise ChargehandError(f"can't listen on {ui.HOST}:{args.port}: {e.strerror}") from None
+    stop = threading.Event()
+    previous = {
+        sig: signal.signal(sig, lambda *_: stop.set()) for sig in (signal.SIGTERM, signal.SIGHUP)
+    }
+    server.start()
+    try:
+        print(server.url, flush=True)
+        if args.show_output or args.show_prompts:
+            print(
+                "chargehand: warning: the page shows worker text; it's redacted, not vetted",
+                file=sys.stderr,
+            )
+        if not args.no_open:
+            webbrowser.open(server.url)
+        while not stop.wait(0.5):
+            pass
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.stop()
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
     return 0
 
 
