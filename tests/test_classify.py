@@ -210,6 +210,7 @@ SCENARIOS = {
     "huge": (None, None, {}),
     "push": (None, None, {}),
     "escape": (None, None, {}),
+    "plant": (None, None, {}),
 }
 
 

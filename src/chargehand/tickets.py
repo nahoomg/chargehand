@@ -22,6 +22,12 @@ _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
 _BLOCKED_LABEL = re.compile(
     r"\s*(?:[-*+]\s+)?[*_]{0,2}blocked by\s*(?::[*_]{0,2}|[*_]{0,2}\s*:)(.*)", re.IGNORECASE
 )
+# SPEC §6.1 step 7: a line that holds the label `Agent:` and one agent name.
+_AGENT_LABEL = re.compile(
+    r"\s*(?:[-*+]\s+)?[*_]{0,2}agent\s*(?::[*_]{0,2}|[*_]{0,2}\s*:)\s*[`*_]{0,2}"
+    r"([a-z][a-z0-9-]*)[`*_]{0,2}\s*",
+    re.IGNORECASE,
+)
 _BOLD_LABEL = re.compile(r"\s*(?:[-*+]\s+)?(?:\*\*|__)[^*_]+?(?::(?:\*\*|__)|(?:\*\*|__)\s*:)")
 _TITLE_NUMBER = re.compile(r"(\d{1,3})\s*[:.)-]\s*(\S.*)")
 
@@ -48,6 +54,7 @@ class Ticket:
     body: str  # the file verbatim
     seams: str  # the text of sections whose heading contains "seam"
     blocked_by: tuple[str, ...]  # ticket ids, including ones that don't exist
+    agent: str | None = None  # the agent its `Agent:` label names (SPEC §6.1 step 7)
 
     @property
     def sort_key(self) -> tuple[str, int]:
@@ -266,9 +273,18 @@ def _load_feature(root: Path, feature: str, warnings: list[str]) -> list[Ticket]
                 body,
                 seams,
                 tuple(blocked_by),
+                _agent_label(lines),
             )
         )
     return tickets
+
+
+def _agent_label(lines: list[_Line]) -> str | None:
+    """The agent named by the first `Agent:` label line, outside code and front matter."""
+    for line in lines:
+        if not line.literal and not line.level and (match := _AGENT_LABEL.fullmatch(line.text)):
+            return match[1].lower()
+    return None
 
 
 def _read(root: Path, path: Path, warnings: list[str]) -> str | None:

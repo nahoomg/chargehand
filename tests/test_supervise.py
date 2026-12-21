@@ -3,6 +3,7 @@ lost supervisors and the commits gate (SPEC §6.3, AC2.4, AC3.1 to AC3.7).
 """
 
 import contextlib
+import fcntl
 import json
 import os
 import shlex
@@ -11,13 +12,18 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import fake_agy
 import pytest
 from support import (
     FAKE_AGY,
+    NO_BWRAP,
+    WAIT,
+    bwrap_works,
     commit,
     copy_toyrepo,
+    fake_agent,
     git,
     new_run,
     run_cli,
@@ -27,7 +33,7 @@ from support import (
     wait_gone,
 )
 
-from chargehand import gates, gitx, proc, runs, state, supervise
+from chargehand import adapter, gates, gitx, proc, runs, sandbox, state, supervise
 from chargehand.errors import ChargehandError
 from chargehand.paths import Repo
 
@@ -629,3 +635,152 @@ def test_ac4_6_a_failed_gate_ends_the_run(toy, capsys):
         "The commits gate failed: no commits beyond the base; 1 uncommitted change. Its evidence:"
     )
     assert feedback[-2:] == ["    $ git status --porcelain", "    ?? fake-calc-01.txt"]
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        pytest.param("codex", marks=pytest.mark.bwrap),
+        "claude",
+        pytest.param("gemini", marks=pytest.mark.bwrap),
+        "command",
+    ],
+)
+def test_ac10_4_every_kind_runs_to_review(tmp_path, capsys, monkeypatch, kind):
+    mode = "bwrap" if kind in adapter.BWRAP_ONLY else "scoped"
+    if mode == "bwrap" and not bwrap_works():
+        pytest.skip(NO_BWRAP)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a key")  # claude signs in with a key only
+    toy = copy_toyrepo(tmp_path / "toy", sandbox={"mode": mode}, agents=fake_agent(kind))
+    run_id = start_run(capsys, toy, "calc/01")
+    run = wait_for(toy, run_id, "review")
+    assert (run.agent, run.sandbox, run.gates) == (kind, mode, "pass")
+    assert run.worker_summary == "Did calc/01 (ok)"
+    # Every kind's usage comes to 1200 input and 34 output tokens; a command has none.
+    assert run.usage["total_tokens"] == (0 if kind == "command" else 1234)
+    text = (run_dir(toy, run_id) / "brief.md").read_text()
+    if kind == "command":
+        assert "out/result.json as one JSON object" in text
+    else:
+        assert ("```json block" in text) == (kind == "gemini")
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac7_1_a_worker_cant_plant_config_its_cli_loads(tmp_path, capsys, log_dir):
+    # gemini on the host would load what a worker wrote in ~/.gemini, outside any sandbox.
+    gemini_dir = Path.home() / ".gemini"
+    gemini_dir.mkdir()
+    (gemini_dir / "settings.json").write_text("{}\n")
+    sandbox = {"mode": "bwrap", "rw_paths": [str(log_dir)]}
+    toy = copy_toyrepo(tmp_path / "toy", sandbox=sandbox, agents=fake_agent("gemini"))
+    run_id = start_run(capsys, toy, "calc/01", scenario="plant", log_dir=log_dir)
+    run = wait_for(toy, run_id, "failed")
+    planted = fake_record(log_dir, "plant")["plant"]
+    assert planted[".gemini/settings.json"].startswith("refused: ")  # bound read-only
+    assert planted[".gemini/GEMINI.md"] == "written"  # absent at the start: nothing to bind
+    assert planted[".gemini/antigravity-cli/x"] == "written"
+    assert (gemini_dir / "settings.json").read_text() == "{}\n"
+    aside = [
+        gemini_dir / f"{name}.chargehand-{run_id}" for name in ("antigravity-cli", "GEMINI.md")
+    ]
+    assert sorted(gemini_dir.iterdir()) == sorted([gemini_dir / "settings.json", *aside])
+    assert run.reason == "worker_error"
+    assert run.detail == "the worker created config its CLI would load: moved aside to " + (
+        ", ".join(str(path) for path in aside)
+    )
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+@pytest.mark.parametrize("target", ["profiles/work.toml", "profiles/gone.toml"])
+def test_ac7_1_a_worker_cant_plant_config_through_a_symlink(tmp_path, capsys, log_dir, target):
+    # ~/.codex/config.toml names one of several profiles: a symlink the worker could
+    # replace, or write through when what it names doesn't exist.
+    codex_dir = Path.home() / ".codex"
+    (codex_dir / "profiles").mkdir(parents=True)
+    (codex_dir / "profiles" / "work.toml").write_text('model = "work"\n')
+    link = codex_dir / "config.toml"
+    link.symlink_to(target)
+    sandbox = {"mode": "bwrap", "rw_paths": [str(log_dir)]}
+    toy = copy_toyrepo(tmp_path / "toy", sandbox=sandbox, agents=fake_agent("codex"))
+    run_id = start_run(capsys, toy, "calc/01", scenario="plant", log_dir=log_dir)
+    run = wait_for(toy, run_id, "failed")
+    assert fake_record(log_dir, "plant")["plant"][".codex/config.toml"] == "written"
+    assert run.reason == "worker_error"
+    assert link.is_symlink()
+    assert str(link.readlink()) == target  # put back, or never replaced
+    assert (codex_dir / "profiles" / "work.toml").read_text() == 'model = "work"\n'
+    assert not (codex_dir / "profiles" / "gone.toml").exists()
+    asides = sorted(path.name for path in codex_dir.rglob(f"*.chargehand-{run_id}"))
+    if target == "profiles/work.toml":  # it renamed a file over the symlink
+        assert asides == [f"AGENTS.md.chargehand-{run_id}", f"config.toml.chargehand-{run_id}"]
+        assert run.detail.startswith(
+            f"the worker replaced a symlink to config its CLI would load: put back {link}"
+        )
+    else:  # it wrote through the symlink, which made the profile
+        assert asides == [f"AGENTS.md.chargehand-{run_id}", f"gone.toml.chargehand-{run_id}"]
+        assert run.detail.startswith("the worker created config its CLI would load")
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac7_1_a_run_waits_for_another_runs_config_check(tmp_path, capsys, log_dir):
+    # Two runs of one codex agent share ~/.codex. The second mustn't start while the first
+    # run's worker may have left config there: it would load that config, or check it as
+    # its own worker's and fail in the first run's place.
+    codex_dir = Path.home() / ".codex"
+    codex_dir.mkdir()
+    bwrap = {"mode": "bwrap", "rw_paths": [str(log_dir)]}
+    toy = copy_toyrepo(tmp_path / "toy", sandbox=bwrap, agents=fake_agent("codex"))
+    assert run_cli(capsys, "--repo", toy, "mark-done", "calc/01")[0] == 0
+    first = start_run(capsys, toy, "calc/02", scenario="plant", seconds=5, log_dir=log_dir)
+    fake_record(log_dir, "plant")  # its worker has planted config, and works on
+    second = start_run(capsys, toy, "calc/03", log_dir=log_dir)
+    assert wait_for(toy, first, "failed").reason == "worker_error"
+    wait_for(toy, second, "review")
+    records = [json.loads(path.read_text()) for path in log_dir.glob("*.json")]
+    (seen,) = [record["state_dir"] for record in records if record["ticket"] == "calc/03"]
+    # The second worker started after the first run's check had moved that config aside.
+    assert seen == [f"AGENTS.md.chargehand-{first}", f"config.toml.chargehand-{first}"]
+    log = (run_dir(toy, second) / "supervisor.log").read_text()
+    assert "waiting for another run's worker" in log
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac7_1_a_run_canceled_while_it_waits_never_starts_its_worker(tmp_path, capsys, log_dir):
+    codex_dir = Path.home() / ".codex"
+    codex_dir.mkdir()
+    bwrap = {"mode": "bwrap", "rw_paths": [str(log_dir)]}
+    toy = copy_toyrepo(tmp_path / "toy", sandbox=bwrap, agents=fake_agent("codex"))
+    held = sandbox.lock({codex_dir: fcntl.LOCK_EX})  # as a run whose worker plants would
+    assert held is not None
+    try:
+        run_id = start_run(capsys, toy, "calc/01", log_dir=log_dir)
+        log = run_dir(toy, run_id) / "supervisor.log"
+        deadline = time.monotonic() + WAIT
+        while "waiting for another run's worker" not in log.read_text():
+            assert time.monotonic() < deadline, log.read_text()
+            time.sleep(0.05)
+        assert run_cli(capsys, "--repo", toy, "cancel", run_id)[0] == 0
+        run = wait_for(toy, run_id, "canceled")
+    finally:
+        sandbox.unlock(held)
+    assert run.detail == "canceled before the worker started"
+    assert not list(log_dir.glob("*.json"))  # the worker never ran
+
+
+def test_ac10_4_deeply_nested_output_fails_the_run_not_the_supervisor(toy, capsys, tmp_path):
+    # Python parses this nesting but can't write it back to result.json (SPEC §6.3).
+    worker = tmp_path / "deep worker.py"
+    worker.write_text(
+        'nested = "[" * 5000 + "]" * 5000\n'
+        'head = \'{"event": "result", "result": {"status": "SUCCESS", "usage": {}, \'\n'
+        'print(head + \'"structured_output": {"status": \' + nested + "}}}")\n'
+    )
+    set_config(toy, worker={"binary": shlex.join([sys.executable, str(worker)])})
+    run_id = start_run(capsys, toy, "calc/01")
+    run = wait_for(toy, run_id, "failed")
+    # worker_error costs an attempt, where supervisor_lost wouldn't (AC5.7).
+    assert (run.reason, run.detail) == ("worker_error", "exit 0 with no result")
