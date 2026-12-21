@@ -116,3 +116,39 @@ On 2026-12-13 the human asked for Chargehand to orchestrate several agent CLIs, 
     - plumbing-only merges that never touch the checkout;
     - each provider's rules built in: official binaries only, no credential handling, and API keys where a provider requires them;
     - the Python standard library only.
+
+## Existing orchestrators, compared (checked Dec 13, 2026)
+The human asked whether a tool already does what Phases 6–8 plan. None does all of it. The notes below come from READMEs, PyPI pages and search snippets; neither tool was run.
+- **[Orkestra](https://github.com/andyyaro/orkestra)** (Apache-2.0, Python, v0.1.1, 18 stars) is now the closest:
+  - Its workers are Claude Code, Codex, `agy`, Gemini CLI (API key, Vertex or Enterprise sign-in only) and a generic JSONL adapter.
+  - Each task gets its own worktree, and Orkestra runs your verify commands itself.
+  - The reviewer is always another vendor's agent.
+  - Work waits on a side branch until `orkestra accept`, which asks first.
+  - It has a live dashboard.
+  - **What it lacks:**
+    - The vendor CLIs run outside any sandbox; its Docker sandbox covers only its generic and test agents.
+    - The README states no watchdog, and no scope, test-weakening or secrets gate.
+    - An AI director splits a `SPEC.md` into tasks, instead of reading tickets.
+- **[Bernstein](https://pypi.org/project/bernstein/)** 4.0.4 (Apache-2.0, Python 3.12 or later, beta, one maintainer):
+  - It runs 26 named agents, including an `agy` alias, and a generic `--prompt` wrapper.
+  - Its scheduler has no model in the loop, and each task gets a worktree.
+  - A deterministic check runs before a merge: tests, lint and types.
+  - It has a terminal dashboard and a web dashboard, a budget stop, and routing to another model after a failure.
+  - **What it lacks:**
+    - Its sandbox is opt-in.
+    - It has no reviewer, and no secrets or test-weakening gate.
+    - It merges into a branch of the checkout it runs in.
+- **Pieces elsewhere:**
+  - [Garth](https://github.com/ealt/garth) and [Eden](https://github.com/dotbrains/eden): a worktree and a Docker sandbox per task;
+  - [Orca](https://github.com/orca-cli/orca): checks that gate review;
+  - [SwarmGit](https://github.com/rjben/swarm-git): several agents, each on its own branch;
+  - [assent](https://pypi.org/project/assent/0.1.0a1/): waits out quota limits;
+  - [cplt](https://github.com/navikt/cplt): a bubblewrap and Landlock wrapper for agents.
+- **What only Chargehand has:**
+  - an OS sandbox (bubblewrap, Landlock and the filtered session bus) around every vendor CLI;
+  - its own scope, test-weakening and secrets gates;
+  - plumbing-only merges that never touch the checkout;
+  - each provider's rules built in;
+  - the standard library only.
+- **Already done elsewhere:** most of Phases 7 and 8, that is routing, an autopilot and a live view.
+- **The human's decision (2026-12-15):** keep Phase 6, since its adapters carry Chargehand's safety layer to more agents. Rethink Phases 7 and 8 before they start.

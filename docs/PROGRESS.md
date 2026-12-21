@@ -370,6 +370,33 @@ Append one entry per session, newest at the bottom. Keep each entry short and fa
   1. The human merges #1, #2, #3, #4, then #5, each with a merge commit, clicking **Update branch** on each PR after the one below it merges.
   2. Then Phase 5 (dogfood and decide), after a week of real use. The read-only agy state directory follow-up can go first.
 
+### 2026-12-13 — Phase 5: doctor's TDD-skill check, a trial fix — session 6
+- **Done:** `62d8f82 fix(doctor): look for the TDD skill where workers start`, on `phase-5-doctor-tdd-skill`.
+  - doctor used to look for `.agents/skills/tdd/SKILL.md` in the working tree. It now looks it up in git, at `[integration] base` and at each ticketed feature's existing integration branch, which are the commits workers get. Its warning names every place that lacks the skill. It says so separately when the working tree has a copy that workers won't get.
+  - SPEC §4.1's doctor row says where the check looks.
+  - This fixes finding 2 of the vetkit trial (`.scratch/chargehand-trial.md` in vetkit). There, the check was wrong both ways: an untracked copy passed, and the skill committed on `main` was reported missing.
+- **Verification:**
+  - `make check`: 727 passed, 1 deselected.
+  - `test_ac8_4_doctor_looks_for_the_tdd_skill_where_workers_start` covers both trial cases, an integration branch older than the skill, and a base that names no commit.
+- **Decisions and why:**
+  - doctor takes no feature, so it checks every start dispatch can use (§6.2): the base, and each ticketed feature's integration branch.
+  - It skips integration branches whose feature has no tickets, since nothing can be dispatched there.
+  - A base that names no commit is a warning from this check, not a new error check, since dispatch already refuses it.
+- **Deviations from the spec:**
+  - SPEC §4.1 changed, as above.
+  - This is a second PR for Phase 5, opened while the trial is paused, before Phase 5's own PR.
+- **Open issues:**
+  - The trial's other findings wait for the Phase 5 write-up:
+    - the guard blocked a read-only command that named `chargehand.toml`, because the command also had a `2>&1`;
+    - there's no way to end a cooldown early.
+  - agy's quota ran out five minutes into the trial's first run. Phase 4's live checks on 2026-12-12 (about 76k tokens, entry above) probably fell in the same quota window. If so, the run's 228k tokens weren't the whole quota.
+  - vetkit's installed Chargehand is still `e647dbf`. Reinstall it after the merge if the trial should use this fix, and note the commit in the trial log.
+- **Quota:** no agy prompts. No Claude plan limit was hit.
+- **Exact next step:**
+  1. The human merges this PR.
+  2. After agy's quota resets (2026-12-18 18:09 EAT), resume the vetkit trial with `/chargehand bundles`.
+  3. Then write Phase 5's PROGRESS entry and its decision.
+
 ### 2026-12-13 — Phase 5: plan for several agents — session 7
 - **Done:**
   - Researched how to orchestrate several agent CLIs, each provider's rules, A2A, ACP and existing tools. The findings are in RESEARCH ("Several agents").
@@ -391,3 +418,173 @@ Append one entry per session, newest at the bottom. Keep each entry short and fa
   1. The human merges this PR and PR #6.
   2. The vetkit trial runs `bundles` to the end on the paid agy account.
   3. Then write Phase 5's PROGRESS entry and decision, and start Phase 6 with `/ship-phase 6`.
+
+### 2026-12-13 — Phase 6: several worker agents — session 8 (stopped for the 5-hour limit)
+- **Done:**
+  - Branch `phase-6-several-agents`, cut from `phase-5-multi-agent-plan` at `debb265`. The user asked to start Phase 6 before Phase 5's trial ends; that overrides "never start the phase after it", for Phase 6 only. PR #7 isn't merged, so the PR will target `phase-5-multi-agent-plan`.
+  - The user approved the plan below.
+  - `978a750`: docs/SPIKE.md records the codex, claude and gemini CLIs from their docs, and PLAN notes that the spike task is still open.
+  - No code yet, and no PR.
+- **Verification:**
+  - `make check` passed on this tree.
+  - No spike could run: `codex`, `claude` and `gemini` aren't installed. `agy` is 1.5.30.
+  - `agy --version` ran once while I checked versions, before I asked. It sends no prompt, and it left no updater; the one agy process running was the user's own.
+- **Decisions and why:** the approved plan, so the next session doesn't work it out again. SPIKE's "Decisions for SPEC (Phase 6)" has the adapter details.
+  - **Config:**
+    - `[agents.<name>]` tables have `kind`, `binary` (default: the kind's name), `model`, `effort` (agy and codex only) and `auth`.
+    - `api_key_env` has a default per kind: `CODEX_API_KEY`, `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`.
+    - Also `max_parallel`, `skills` (default `["code"]`), `extra_args`, the two timeouts and `stdin_mode`.
+    - The three pattern lists and `state_dirs` have defaults per kind.
+    - `command` adds `args`, an argv template with `{prompt_file}`, `{result_file}` and `{schema_file}`.
+    - Names match `[a-z][a-z0-9-]*`.
+  - **`[worker]`** is the agent named `agy`. A file without `[agents.*]` tables means what it means today. Once it has some, `[worker]` counts only if the file has it.
+  - **Default agent:** `[agents] default` names it. Otherwise it's the first agent: agy, then `[agents.*]` in file order.
+  - **Overall cap:** `[agents] max_parallel`. The default, 0, means no cap beyond each agent's own, so existing configs keep their slots.
+  - **claude:**
+    - `auth` must be `api_key`; otherwise it's a config error.
+    - Workers run with `--bare`, so only the API key can work.
+    - `dispatch` refuses (exit 4), and `doctor` reports an error, when the key's variable isn't set.
+  - **codex and gemini need bwrap.** `dispatch` refuses them in scoped mode, and `doctor` reports it. In their own sandboxes a worker can't commit (SPIKE).
+  - **Environment (AC3.1):** `[sandbox] env_allow` may not name a provider credential variable. The list: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`, `CODEX_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, and every agent's `api_key_env`. A worker gets its own agent's variable only in `api_key` mode.
+  - **Tickets:**
+    - A ticket names its agent with an `Agent: <name>` label line, in the same label form as `Blocked by:`. `dispatch --agent` overrides it.
+    - An unknown agent named by a ticket is refused (exit 4); one named with `--agent` is a usage error (exit 2).
+    - `run.json` gets `agent`; when it's missing, the run is agy's.
+  - **Cooldowns:**
+    - `cooldown.json` becomes `{"<agent>": {"until", "step"}}`. The old shape reads as agy's.
+    - A run that reaches review clears its own agent's cooldown.
+    - `status` and `wait` keep `slots_free` (overall) and `cooldown_until` (the default agent's). Showing each agent's slots and cooldown is Phase 7's task.
+  - **Usage:** `usage` groups by day and by agent.
+  - **Results:** each adapter turns its CLI's output into one result shape (SPIKE decision 1), so `classify` stays as it is. Its `permission_denials` count as a soft deny.
+  - **doctor:**
+    - For each agent: the binary, `--version`, and the auth mode. `--live` prompts each agent once through its adapter.
+    - `_tdd_skill` stays untouched (PR #6).
+  - **Guard:**
+    - It reads `chargehand.toml` from `CLAUDE_PROJECT_DIR`, or the hook's `cwd`, walking upwards.
+    - It blocks each agent's `binary` words at the start of a simple command, matching the first word by basename, and blocks `agy` always.
+    - Without tomllib, it falls back to a regex.
+  - **Fakes:** `tests/fake_agent.py <kind>` covers each kind's output, quota and auth shapes. `tests/fake_agy.py` stays as its agy version. Scenario variables keep their `FAKE_AGY_*` names.
+- **Deviations from the spec:** planned commit 1 is `docs: record the codex, claude and gemini CLIs from their docs`, since no spike could run. The other planned commits stand. Two are added:
+  - `feat(runs): choose each run's agent and cap slots per agent`, after the adapter commit;
+  - `docs: update CLAUDE.md for several agents`, at the end.
+- **Open issues:**
+  - **Gemini CLI:** its docs say it was replaced by Antigravity CLI for unpaid-tier and Google One users on 2026-06-18. Ask the human whether to keep the `gemini` kind. It costs little to keep, and Phase 7's Nano Banana image skill needs it, with an API key.
+  - **Spikes and live runs** need the human to:
+    - install codex, gemini and claude;
+    - sign in to codex and gemini;
+    - export an API key for claude, in the environment only.
+  - **Budget:** the three docs reads cost about 20% of the 5-hour window. Read only what's needed next time.
+- **Quota:**
+  - agy prompts: 0.
+  - Claude: the 5-hour window went from about 58% to about 90%. The session stopped at a green commit, per CLAUDE.md.
+- **Exact next step:** resume on `phase-6-several-agents`. Write SPEC F10 from the decisions above and SPIKE's "Decisions for SPEC (Phase 6)". It covers:
+  - §3.2: the F10 criteria, and the updated AC3.1, AC6.1, AC7.2, AC8.4 and AC9.1;
+  - §4.1, §4.2, §4.3, §4.5 and §4.6;
+  - §6.1's `Agent:` label;
+  - §6.3, §6.4, §6.5, §6.8, §9.2 and §10.
+
+  Commit it as `docs(spec): add agent tables and per-agent rules`. Then do planned commits 3 to 9 in order.
+
+### 2026-12-15 — Phase 6: several worker agents — session 9 (stopped for the 5-hour limit)
+- **Done:** on `phase-6-several-agents`, pushed:
+  - `a023cea`: the comparison with Orkestra and Bernstein (RESEARCH). The human chose to keep Phase 6 and rethink Phases 7–8 (PLAN notes it).
+  - Planned commits 2–9:
+    - `e967566`: SPEC F10;
+    - `1e696ec`: config;
+    - `44fa6ce`: adapters, fakes and the supervisor;
+    - `b442741`: the agent choice and slots in dispatch;
+    - `18a500f`: cooldowns and usage per agent;
+    - `a30b958`: doctor;
+    - `ded5455`: the guard;
+    - `a1688c1`: CLAUDE.md.
+  - The Phase 6 PR, against `phase-5-multi-agent-plan`.
+- **Verification:**
+  - `make check`: 846 passed, 1 deselected (the live test), on uv's Python 3.14.
+  - The bwrap tests ran, among them codex and gemini runs end to end with their fakes, and `doctor --live` for both in bwrap.
+  - No real codex, claude or gemini call: none is installed, and no one could approve one tonight.
+  - Not done yet: the reviewer pass, and CI's result.
+- **Decisions and why:** as in session 8's entry. Also:
+  - **`status` and `wait`:** the JSON keeps its shape. `slots_free` adds up each agent's free slots, capped by `[agents] max_parallel`. `cooldown_until` is the default agent's. The table gains an AGENT column.
+  - **`usage`:** rows are per day and agent. `[pricing]` prices the agy agent's rows only.
+  - **`cooldown.json`:** it keys a record by agent. The old one-record file is agy's.
+  - **Ticket labels:** an `Agent:` line holds the label and one name, and nothing more, so prose such as "Agent: codex handles it" isn't read as a label.
+  - **Command agents:** the result file is read without following links, and only as a regular file of at most 1 MiB. Its directory `<run>/out` is the one writable bind besides the clone and the state directories.
+  - **doctor:** agy's checks keep their names (`agy`, `live`). The other agents' checks are named `<name>`, `<name> mode` and `live <name>`.
+- **Deviations from the spec:**
+  - The spike task stays open (session 8).
+  - Tests changed to match the new behaviour, not weakened:
+    - the slot refusal names its agent;
+    - the status table has the AGENT column;
+    - the usage table has its AGENT column;
+    - the cooldown file is keyed by agent.
+  - Extra commits: the research one, `feat(runs)`, and the CLAUDE.md docs.
+- **Open issues:**
+  - **Unverified against the real CLIs** (docs/SPIKE.md, "Spikes still to run"):
+    - each adapter's flags and output shapes;
+    - codex's strict-schema rule;
+    - Gemini's stream-json fields;
+    - claude's `--allowedTools` patterns in scoped mode.
+  - **Gemini CLI** was replaced by Antigravity CLI for unpaid and Google One users. Ask the human whether to keep the kind.
+  - **Phase 5's guard finding**, a `2>&1` next to `chargehand.toml` being blocked, is untouched here.
+- **Quota:**
+  - agy prompts: 0.
+  - Claude: the 5-hour window reached 92%, and weekly usage went from 74% to 84%.
+- **Exact next step:**
+  1. Run the reviewer subagent on Phase 6 (`git diff debb265..HEAD`). Fix each finding in a `fix:` or `test:` commit, and repeat until it finds no correctness gaps.
+  2. Read the PR's CI.
+  3. Ask the human to install codex, gemini and claude, sign in to codex and gemini, and export a claude API key. Then run the spikes and one live run each, asking before every call, and record them in SPIKE and PROGRESS.
+
+### 2026-12-15 — Phase 6: review fixes — session 10 (stopped for the weekly limit)
+- **Done:** `88ca552` fix(adapter): a worker's deeply nested JSON no longer crashes the supervisor (review finding 1, with a test). The lead session forwarded eight findings from PR #8's review; this is the first.
+- **Verification:** `make check`: 847 passed, 1 deselected in 188.64s (0:03:08)
+- **Quota:** weekly usage was 99% at the start, so the session stopped at a green commit.
+- **Exact next step:** on `phase-6-several-agents`, fix the other findings. Make one commit each, run `make check` before each, and never call a real agent CLI.
+  1. **Other providers' credentials:**
+     - In bwrap, put a `--tmpfs` over any other agent's state directory, and `[sandbox] agy_state_dir`, that lies inside this agent's binds. For example, agy's `~/.gemini/antigravity-cli` lies inside gemini's `~/.gemini`. Test it with real bwrap: a gemini worker can't see agy's directory, and an agy worker can.
+     - Turn the Secret Service bus off by default for codex and gemini (`adapter.wants_bus`). Add an opt-in key for each agent, documented with its risk, and have doctor's live sign-in failure suggest it.
+     - Update SPEC §4.2.1, §6.4.1 and §6.5.
+  2. **One account per provider:**
+     - Make it a config error when two agents of one kind (agy, codex, claude or gemini, with `[worker]` counting as agy) differ in `auth` or `api_key_env`.
+     - Key cooldowns by account: the kind, or the agent's name for a `command` agent. Usage stays per agent.
+     - Update AC6.1 and its tests.
+  3. **The guard:**
+     - After a wrapper, skip its options, its NAME=VALUE pairs and its fixed arguments: timeout's duration, flock's lock file, chrt's priority, taskset's mask. Then check only the word where its command starts. This allows `env NO_COLOR=1 chargehand dispatch …`, `timeout 60 chargehand …`, `nohup chargehand …`, `time grep -rn claude plugin/` and `env LC_ALL=C grep -c claude README.md`, and keeps `env FOO=1 codex …`, `timeout 5 claude …` and `nohup gemini …` blocked.
+     - Match a binary by its leading words that aren't flags, so that `binary = "/opt/gemini/bin/gemini --sandbox=false"` blocks `gemini …`. `my-agent --slow` is then blocked too, so update that test.
+     - Leave the `cat chargehand.toml 2>&1` bug for a later PR.
+  4. **cooldown.py `_read`:** take the old one-record shape only when `data["until"]` is a string. Test it with an agent named `until`.
+  5. **config:** `[agents.agy]` must have `kind = "agy"`. Add a test.
+  6. **codex:**
+     - Pass it a strict copy of the schema: every property required, the optional ones nullable, no `maxLength`, and `additionalProperties: false`.
+     - Have the codex reader drop optional keys that are null.
+     - Note in SPIKE that the live run must confirm it.
+  7. **Tests:**
+     - AC7.1: a real bwrap run of an agent other than agy, with its `state_dirs`;
+     - AC10.7: a command agent in bwrap, where `brief.md` is read-only and `out/` writable;
+     - a `test_ac10_6_*` for gemini's refusal outside bwrap.
+
+  Then push, run the reviewer again, and update this entry.
+
+### 2026-12-16 — Live 2.5D view (out of order, at the human's request) — session 11
+- **Done:**
+  - Design plan (docs/UI-PLAN.md) and ADR 0005, accepted: a read-only live view as a local web page, beside Phase 8's terminal view.
+  - `chargehand ui`: serves the board on 127.0.0.1 with a token, Host and Origin checks, a strict CSP and a Server-Sent Events stream (`ui.py`).
+  - `view.py`: one read-only snapshot of runs, gates, reviews, agents, cooldowns, usage, tickets and the integration branch, with a redactor for paths and secret shapes.
+  - `lead.py`: `cli` logs each lead command to `lead.ndjson`, and the view derives what the lead is doing from it.
+  - `ui_static/`: an isometric SVG board with no build step. It has the lead's desk with a speech bubble and a review beam, a bay per agent with a station per run, the backlog shelf and the integration tower. Stations show rings for elapsed and idle time, gate lights, a ticker and a verdict badge. Dispatch, review, merge, rejection, failure and cooldown each animate. There's also an event feed, tooltips, a side panel with the lead's next commands, a text view, `/text` with no JavaScript, pan, zoom, rotation, and reduced motion.
+  - `scripts/ui_demo.py`: a simulated feature on four agents, for watching the board without spending quota.
+- **Verification:** `ruff format --check`, `ruff check` and the whole pytest suite; `tests/test_ui.py` has 20 tests for AC13.1 to AC13.9. The demo was checked by hand in the browser pane at 1440×900: live updates, flights, the review beam, the tower, the panel, the text view and a reload through the cookie, with no console errors.
+- **Decisions and why:** the open questions took UI-PLAN's recommended answers. The page went in now, ahead of Phase 8, because the human asked for it. It's stacked on Phase 6 so it can show every agent kind.
+- **Deviations from the spec:** see UI-PLAN's status list.
+- **Open issues:**
+  - The lead's "planning" state is a guess between commands.
+  - The JavaScript has no tests of its own. It was checked by hand only.
+  - The page hasn't watched a real agy run yet.
+- **Quota:** no agy prompts.
+- **Exact next step:** the human merges PR #8 (Phase 6), then this branch's PR. Then run `chargehand ui` during the next real feature.
+
+### 2026-12-17 — Lead waits in the background (token use)
+- **Done:** the `/chargehand` skill now runs `chargehand wait --any --timeout 3h` as a background Bash task and ends the lead's turn, so Claude Code wakes the lead once per finished run.
+- **Why:** the old loop woke the lead every 9 minutes per wait. Each wake re-reads the lead's whole context, and a gap over 5 minutes misses the prompt cache, so a 25-minute worker run cost about three full context reads for nothing. Waiting on a background task's completion notice costs nothing while idle.
+- **Reviewer:** it now runs on Sonnet, writes its full report and the worker's feedback to `/tmp/chargehand-notes/`, and hands the lead only the verdict, the file paths and a one-line summary. The lead used to receive the whole report and then write it out again itself, paying for it twice.
+- **Kept:** the 9-minute foreground wait, only where background commands aren't available (`claude -p`).
+- **Exact next step:** measure lead tokens per ticket on the next real feature and compare with the vetkit trial.

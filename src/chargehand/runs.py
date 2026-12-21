@@ -6,15 +6,19 @@ Dispatch and clean hold the state-root lock for their whole check-then-act seque
 
 import contextlib
 import json
+import os
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from chargehand import (
+    adapter,
     brief,
     cooldown,
+    gates,
     gitx,
+    models,
     paths,
     proc,
     sandbox,
@@ -23,7 +27,7 @@ from chargehand import (
     tickets,
     workspace,
 )
-from chargehand.config import Config
+from chargehand.config import WORKER_AGENT, Agent, Config, account_of
 from chargehand.errors import ChargehandError, NotFoundError, RefusedError, UsageError
 from chargehand.paths import Repo
 
@@ -61,16 +65,25 @@ def mark_done(repo: Repo, config: Config, ticket_arg: str, feature: str | None) 
 
 
 def dispatch(
-    repo: Repo, config: Config, ticket_arg: str, feature: str | None, note: str | None
+    repo: Repo,
+    config: Config,
+    ticket_arg: str,
+    feature: str | None,
+    note: str | None,
+    agent_name: str | None = None,
 ) -> tuple[str, list[str]]:
     """Start a run for a ready ticket (SPEC §6.2). Returns its id and warnings.
 
-    Runs whose supervisor is gone are marked lost first (AC3.7). The new run's supervisor
-    starts, and its PID is recorded, before the lock is released. If anything fails after
-    the run directory exists, the supervisor is killed and the directory removed again,
-    so no attempt is spent.
+    The run's agent is `agent_name`, or else the ticket's `Agent:` label, or else the
+    default agent (AC10.2). Runs whose supervisor is gone are marked lost first (AC3.7).
+    The new run's supervisor starts, and its PID is recorded, before the lock is
+    released. If anything fails after the run directory exists, the supervisor is killed
+    and the directory removed again, so no attempt is spent.
     """
     feature_name, number = tickets.parse_ticket_arg(ticket_arg, feature)
+    if agent_name is not None and config.agents.get(agent_name) is None:
+        names = ", ".join(agent.name for agent in config.agents.all)
+        raise UsageError(f"no agent {agent_name!r} in chargehand.toml; its agents: {names}")
     # Before anything is made: a bwrap setting whose probe fails refuses (AC7.3).
     choice = sandbox.choose(config.sandbox)
     with state.locked(repo):
@@ -80,14 +93,10 @@ def dispatch(
         if ticket is None:
             raise NotFoundError(f"no ticket {feature_name}/{number:02d}")
         _refuse_unless_ready(view.statuses[ticket.id], config.limits.max_attempts)
-        active = [r.run_id for r in view.runs if r.state in state.ACTIVE_STATES]
-        if len(active) >= config.worker.max_parallel:
-            raise RefusedError(
-                f"no free slot: max_parallel is {config.worker.max_parallel} "
-                f"and these runs are active: {', '.join(active)}"
-            )
-        if (ends := cooldown.until(repo)) is not None:
-            raise RefusedError(f"a quota cooldown runs until {ends}")
+        agent = models.apply(repo, _run_agent(config, ticket, agent_name))  # UI-PLAN §5.8
+        _refuse_agent(config, agent, choice, view.runs)
+        if (ends := cooldown.until(repo, account=account_of(agent))) is not None:
+            raise RefusedError(f"a quota cooldown for {agent.name} runs until {ends}")
         prefix = config.integration.branch_prefix
         integration = f"{prefix}/integration/{ticket.feature}"
         integration_ref = f"refs/heads/{integration}"
@@ -112,8 +121,10 @@ def dispatch(
             branch=f"{prefix}/{run_id}",
             integration_branch=integration,
             run_ref=workspace.run_ref(run_id),
-            auth=config.worker.auth,
-            model=config.worker.model,
+            agent=agent.name,
+            auth=agent.auth,
+            model=agent.model,
+            effort=agent.effort,
             sandbox=choice.mode,
             created_at=state.now(),
         )
@@ -138,6 +149,7 @@ def dispatch(
                 run_id=run_id,
                 forbidden_paths=config.limits.forbidden_paths,
                 max_lines=config.limits.max_lines,
+                final_answer=brief.final_answer(agent.kind, adapter.result_file(run_dir)),
             )
             brief.write(run_dir, text)
             if note is not None:
@@ -156,6 +168,58 @@ def dispatch(
         else []
     )
     return run_id, [*lost, *unsandboxed, *view.warnings]
+
+
+def run_agent(run: state.Run) -> str:
+    """The name of a run's agent. A run from before Phase 6 is agy's."""
+    return run.agent or WORKER_AGENT
+
+
+def free_slots(config: Config, all_runs: Sequence[state.Run]) -> int:
+    """How many more runs dispatch could start (SPEC §4.6): each agent's free slots added
+    up, but no more than `[agents] max_parallel` leaves.
+    """
+    active = [run_agent(run) for run in all_runs if run.state in state.ACTIVE_STATES]
+    free = sum(max(0, agent.max_parallel - active.count(agent.name)) for agent in config.agents.all)
+    if config.agents.max_parallel:
+        free = min(free, max(0, config.agents.max_parallel - len(active)))
+    return free
+
+
+def _run_agent(config: Config, ticket: tickets.Ticket, agent_name: str | None) -> Agent:
+    """The agent named on the command line, or by the ticket's label, or the default."""
+    name = agent_name or ticket.agent or config.agents.default
+    agent = config.agents.get(name)
+    if agent is None:  # only a label can name one that isn't configured
+        raise RefusedError(f"{ticket.id} names agent {name!r}, which chargehand.toml doesn't have")
+    return agent
+
+
+def _refuse_agent(
+    config: Config, agent: Agent, choice: sandbox.Choice, all_runs: Sequence[state.Run]
+) -> None:
+    """AC10.3's slots, AC10.5's key and AC10.6's sandbox, for a run of `agent`."""
+    active = [run for run in all_runs if run.state in state.ACTIVE_STATES]
+    own = [run.run_id for run in active if run_agent(run) == agent.name]
+    if len(own) >= agent.max_parallel:
+        raise RefusedError(
+            f"no free slot for {agent.name}: its max_parallel is {agent.max_parallel} "
+            f"and these runs of it are active: {', '.join(own)}"
+        )
+    if config.agents.max_parallel and len(active) >= config.agents.max_parallel:
+        raise RefusedError(
+            f"no free slot: [agents] max_parallel is {config.agents.max_parallel} "
+            f"and these runs are active: {', '.join(run.run_id for run in active)}"
+        )
+    if agent.auth == "api_key" and not os.environ.get(agent.api_key_env):
+        raise RefusedError(
+            f"{agent.name} signs in with an API key, but {agent.api_key_env} isn't set"
+        )
+    if agent.kind in adapter.BWRAP_ONLY and choice.mode != "bwrap":
+        raise RefusedError(
+            f"{agent.name} is a {agent.kind} agent, which needs bwrap mode, but the mode is "
+            f"scoped ({choice.detail})"
+        )
 
 
 def reap_lost(repo: Repo) -> list[str]:
@@ -279,8 +343,15 @@ VIEWS = ("brief", "result", "gates", "diff", "events", "stderr", "review")
 SHOW_LINES = 200  # the default --max-lines (AC8.2)
 
 
-def show(repo: Repo, run_id: str, view: str, max_lines: int = SHOW_LINES) -> str:
-    """One view of a run, cut to `max_lines` lines (SPEC §4.1, AC8.2)."""
+def show(
+    repo: Repo,
+    run_id: str,
+    view: str,
+    max_lines: int = SHOW_LINES,
+    lockfiles: Sequence[str] = (),
+) -> str:
+    """One view of a run, cut to `max_lines` lines (SPEC §4.1, AC8.2). The diff view leaves
+    out the patches of files that `lockfiles` names (AC8.5)."""
     run = find_run(repo, run_id)
     run_dir = repo.run_dir(run_id)
     match view:
@@ -295,12 +366,24 @@ def show(repo: Repo, run_id: str, view: str, max_lines: int = SHOW_LINES) -> str
             if gitx.rev_parse(repo.root, run.run_ref) is None:
                 text = f"{run_id} has no commits fetched back into {run.run_ref}\n"
             else:
-                text = gitx.diff_patch(repo.root, run.base_sha, run.run_ref)
+                text = _diff_view(repo, run, lockfiles)
         case "review":
             text = _review_view(run, run_dir)
         case _:
             raise ValueError(f"no view {view!r}")
     return truncate(text, max_lines)
+
+
+def _diff_view(repo: Repo, run: state.Run, lockfiles: Sequence[str]) -> str:
+    """The stat of every changed path, then the patch without lockfiles, which are long and
+    rarely worth a reviewer's reading (AC8.5)."""
+    changed = gitx.diff_numstat(repo.root, run.base_sha, run.run_ref)
+    locked = [c.path for c in changed if gates.is_lockfile(c.path, lockfiles)]
+    text = gitx.diff_patch(repo.root, run.base_sha, run.run_ref, locked)
+    if locked:
+        command = f"git diff {run.base_sha[:12]} {run.run_ref} -- {' '.join(locked)}"
+        text += f"[lockfile patches left out: {', '.join(locked)}; see `{command}`]\n"
+    return text
 
 
 def truncate(text: str, max_lines: int) -> str:

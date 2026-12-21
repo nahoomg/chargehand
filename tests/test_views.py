@@ -48,6 +48,7 @@ def test_ac8_1_wait(toy, capsys):
         "active": [hanging],
         "slots_free": 1,
         "cooldown_until": None,
+        "cooldowns": {},
     }
     # --all runs out of time while one run is still going: exit 3, and the finished one listed.
     code, board, _ = wait_cli(capsys, toy, "--all", "--timeout", "1s", slow, hanging)
@@ -220,3 +221,23 @@ def test_show_rejects_bad_arguments(toy, capsys, args, code, message):
     result, out, err = run_cli(capsys, "--repo", toy, "show", *args)
     assert (result, out) == (code, "")
     assert message in err
+
+
+def test_ac8_5_show_diff_leaves_out_lockfile_patches(toy, capsys, tmp_path):
+    tests = "from calc import add\n\n\ndef test_adds():\n    assert add(2, 3) == 5\n"
+    actions = [
+        {"write": "app/uv.lock", "text": "".join(f"pin-{n} = 1\n" for n in range(50))},
+        {"write": "tests/test_calc.py", "text": tests},
+    ]
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"calc/01": actions}))
+    run_id = start_run(capsys, toy, "calc/01", plan=plan)
+    run = wait_for(toy, run_id, "review")
+    out = show(capsys, toy, run_id, "--diff", "--max-lines", "100000")
+    assert "app/uv.lock" in out.split("diff --git")[0]  # the stat still lists it
+    assert "pin-1 = 1" not in out and "+++ b/app/uv.lock" not in out
+    assert "+++ b/tests/test_calc.py" in out
+    assert out.splitlines()[-1] == (
+        "[lockfile patches left out: app/uv.lock; "
+        f"see `git diff {run.base_sha[:12]} {run.run_ref} -- app/uv.lock`]"
+    )

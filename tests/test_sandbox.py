@@ -1,5 +1,6 @@
 """sandbox: scoped, bwrap and auto, the probe, the filtered bus and Landlock (SPEC §6.5)."""
 
+import fcntl
 import json
 import os
 import shutil
@@ -635,3 +636,99 @@ def test_ac7_3_dispatch_records_the_mode_auto_chose(tmp_path, capsys, monkeypatc
     assert code == 0, err
     assert "warning: no sandbox: bubblewrap's probe failed: `true` exited 1" in err
     assert state.read_run(Repo.discover(other).run_dir(out.strip())).sandbox == "scoped"
+
+
+def test_ac7_1_planted_config_is_moved_aside_though_the_worker_took_the_name(tmp_path):
+    # The worker knows its run's id, so it can make the aside name first. It can also take
+    # away the owner's write permission on a directory it can write.
+    state_dir = tmp_path / ".codex"
+    taken = state_dir / "hooks.json.chargehand-r1"
+    (taken / "x").mkdir(parents=True)
+    hooks, agents = state_dir / "hooks.json", state_dir / "AGENTS.md"
+    hooks.write_text("planted\n")
+    agents.write_text("planted\n")
+    state_dir.chmod(0o555)
+    try:
+        moved, restored, failed = sandbox.tampered(sandbox.Guard(watched=(hooks, agents)), "r1")
+    finally:
+        state_dir.chmod(0o755)
+    assert (restored, failed) == ([], [])
+    assert not hooks.exists()
+    assert not agents.exists()
+    assert moved[0].name.startswith("hooks.json.chargehand-r1-")
+    assert moved[0].read_text() == "planted\n"
+    assert moved[1] == state_dir / "AGENTS.md.chargehand-r1"
+    assert (taken / "x").is_dir()  # what the worker made there stays as it was
+
+
+@pytest.mark.parametrize("closed", [".codex", ".codex/profiles"])
+def test_ac7_1_planted_config_is_found_behind_a_directory_the_worker_closed(tmp_path, closed):
+    # With no search permission on a directory above it, a planted file looks absent.
+    state_dir = tmp_path / ".codex"
+    (state_dir / "profiles").mkdir(parents=True)
+    planted = state_dir / "profiles" / "gone.toml"  # what a symlinked config.toml names
+    planted.write_text("planted\n")
+    (tmp_path / closed).chmod(0)
+    guard = sandbox.Guard(watched=(planted,), writable=(state_dir,))
+    try:
+        moved, restored, failed = sandbox.tampered(guard, "r1")
+    finally:
+        state_dir.chmod(0o755)
+        (state_dir / "profiles").chmod(0o755)
+    assert (moved, restored, failed) == (
+        [state_dir / "profiles" / "gone.toml.chargehand-r1"],
+        [],
+        [],
+    )
+    assert not planted.exists()
+
+
+def test_ac7_1_one_config_that_cant_be_moved_stops_no_other(tmp_path, monkeypatch):
+    settings, memory = tmp_path / "settings.json", tmp_path / "GEMINI.md"
+    settings.write_text("planted\n")
+    memory.write_text("planted\n")
+    rename = Path.rename
+
+    def refuse(self, target):
+        if self == settings:
+            raise PermissionError(13, "Permission denied")
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", refuse)
+    guard = sandbox.Guard(watched=(settings, memory))
+    moved, restored, failed = sandbox.tampered(guard, "r1")
+    assert (moved, restored) == ([tmp_path / "GEMINI.md.chargehand-r1"], [])
+    assert failed == [f"{settings}: Permission denied"]
+
+
+def test_ac7_1_runs_that_share_a_state_directory_take_turns(tmp_path):
+    gemini, codex = tmp_path / ".gemini", tmp_path / ".codex"
+    agy = gemini / "antigravity-cli"  # agy's state directory lies in gemini's
+    agy.mkdir(parents=True)
+    codex.mkdir()
+
+    def modes(state_dir, **guard):
+        return sandbox.lock_modes(sandbox.Guard(writable=(state_dir,), **guard), [state_dir])
+
+    # A run that checks a path in a directory after its worker holds that directory alone.
+    watching = modes(gemini, watched=(gemini / "GEMINI.md",))
+    assert (watching[gemini], watching[tmp_path]) == (fcntl.LOCK_EX, fcntl.LOCK_SH)
+    held = sandbox.lock(watching)
+    assert held is not None
+    try:
+        assert sandbox.lock(modes(gemini)) is None  # another gemini run waits
+        assert sandbox.lock(modes(agy)) is None  # and so does an agy run, inside it
+        other = sandbox.lock(modes(codex))  # a codex run doesn't
+        assert other is not None
+        sandbox.unlock(other)
+    finally:
+        sandbox.unlock(held)
+    # Runs that check nothing share their directories. One that pins a symlink checks it.
+    first, second = sandbox.lock(modes(gemini)), sandbox.lock(modes(agy))
+    assert first is not None and second is not None
+    pinning = modes(gemini, pinned=((gemini / "settings.json", "profiles/work.json"),))
+    assert sandbox.lock(pinning) is None
+    sandbox.unlock(first + second)
+    held = sandbox.lock(pinning)
+    assert held is not None
+    sandbox.unlock(held)
