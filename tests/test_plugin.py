@@ -131,6 +131,7 @@ ALLOWED_COMMANDS = [
     "chargehand dispatch calc/01 --note-file /tmp/chargehand-notes/calc-01.md",
     "chargehand status --json",
     "chargehand wait --any --timeout 9m",
+    "chargehand wait --any --timeout 3h",
     "git status",
     "git log --oneline crew/integration/calc",
     "grep -rn agy src/",

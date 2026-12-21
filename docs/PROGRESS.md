@@ -581,3 +581,10 @@ Append one entry per session, newest at the bottom. Keep each entry short and fa
   - The page hasn't watched a real agy run yet.
 - **Quota:** no agy prompts.
 - **Exact next step:** the human merges PR #8 (Phase 6), then this branch's PR. Then run `chargehand ui` during the next real feature.
+
+### 2026-12-17 — Lead waits in the background (token use)
+- **Done:** the `/chargehand` skill now runs `chargehand wait --any --timeout 3h` as a background Bash task and ends the lead's turn, so Claude Code wakes the lead once per finished run.
+- **Why:** the old loop woke the lead every 9 minutes per wait. Each wake re-reads the lead's whole context, and a gap over 5 minutes misses the prompt cache, so a 25-minute worker run cost about three full context reads for nothing. Waiting on a background task's completion notice costs nothing while idle.
+- **Reviewer:** it now runs on Sonnet, writes its full report and the worker's feedback to `/tmp/chargehand-notes/`, and hands the lead only the verdict, the file paths and a one-line summary. The lead used to receive the whole report and then write it out again itself, paying for it twice.
+- **Kept:** the 9-minute foreground wait, only where background commands aren't available (`claude -p`).
+- **Exact next step:** measure lead tokens per ticket on the next real feature and compare with the vetkit trial.
