@@ -17,8 +17,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from chargehand import cooldown, paths, proc, runs, state, tickets
-from chargehand.config import Config
+from chargehand import config, cooldown, paths, proc, runs, state, tickets
+from chargehand.config import Agent, Config
 from chargehand.errors import NotFoundError, RefusedError, StateError, UsageError
 from chargehand.paths import Repo
 
@@ -59,7 +59,7 @@ class Outcome:
     held: list[dict] = field(default_factory=list)
     exhausted: list[str] = field(default_factory=list)
     waiting: list[str] = field(default_factory=list)
-    cooldown_until: str | None = None
+    cooldowns: dict[str, str] = field(default_factory=dict)  # account -> end
     warnings: list[str] = field(default_factory=list)  # for stderr, not the JSON
 
     _KEYS = (
@@ -73,7 +73,7 @@ class Outcome:
         "held",
         "exhausted",
         "waiting",
-        "cooldown_until",
+        "cooldowns",
     )
 
     def to_json(self) -> dict[str, object]:
@@ -91,7 +91,7 @@ class _Survey:
     statuses: dict[str, tickets.Status]
     review: list[state.Run]
     active: list[str]  # the feature's active runs
-    repo_active: int  # active runs of the whole repository: they take slots
+    active_agents: list[str]  # the agent of each active run of the repository: they take slots
     dispatchable: list[tuple[tickets.Ticket, state.Run | None]]  # with each newest run
     held: list[tuple[str, state.Run]]
 
@@ -129,7 +129,7 @@ def run(
             ],
             exhausted=[i for i, s in survey.statuses.items() if s.state == "exhausted"],
             waiting=[i for i, s in survey.statuses.items() if s.state == "blocked"],
-            cooldown_until=cooldown.until(repo),
+            cooldowns=_cooldowns(repo, cfg),
             warnings=list(warnings),
             **lists,
         )
@@ -174,8 +174,8 @@ def run(
                     return outcome("done", survey)
                 if not survey.dispatchable:
                     return outcome("stuck", survey)
-                ends = cooldown.until(repo)
-                if ends is not None and _seconds_until(ends) > max_cooldown:
+                ends = [_cooling(repo, _agent_of(cfg, t)) for t, _ in survey.dispatchable]
+                if all(ends) and min(_seconds_until(e) for e in ends if e) > max_cooldown:
                     return outcome("cooldown", survey)
                 # Otherwise a short cooldown, or slots taken by other features' runs: wait.
             if time.monotonic() >= deadline:
@@ -202,7 +202,7 @@ def _survey(view: runs.Overview, cfg: Config, released: set[str]) -> _Survey:
         statuses=view.statuses,
         review=sorted((r for r in feature_runs if r.state == "review"), key=lambda r: r.run_id),
         active=sorted(r.run_id for r in feature_runs if r.state in state.ACTIVE_STATES),
-        repo_active=sum(r.state in state.ACTIVE_STATES for r in view.runs),
+        active_agents=[runs.run_agent(r) for r in view.runs if r.state in state.ACTIVE_STATES],
         dispatchable=dispatchable,
         held=held,
     )
@@ -234,35 +234,68 @@ def _fill_slots(
     notes_dir: Path | None,
     stop: proc.Stop,
 ) -> tuple[list[tuple[str, str]], dict | None]:
-    """Dispatch the dispatchable tickets into the free slots, unless a cooldown runs.
+    """Dispatch each dispatchable ticket whose agent has a free slot and no cooldown.
 
     Returns the (ticket, run) pairs started, and a needs_human entry for a refusal that a
     cooldown, a full slot or a changed ticket state doesn't explain.
     """
     started: list[tuple[str, str]] = []
-    if cooldown.until(repo) is not None:
-        return started, None
-    free = cfg.worker.max_parallel - survey.repo_active
-    for ticket, newest in survey.dispatchable[: max(0, free)]:
+    active = list(survey.active_agents)
+    for ticket, newest in survey.dispatchable:
+        agent = _agent_of(cfg, ticket)
+        if _cooling(repo, agent) is not None or not _has_slot(cfg, agent, active):
+            continue
         stop.check()  # between dispatches, never inside one
         note = _note(ticket, newest, notes_dir)
         try:
             run_id, _ = runs.dispatch(repo, cfg, ticket.id, ticket.feature, note)
         except RefusedError as e:
             if _refusal_explained(repo, cfg, ticket):
-                break
+                continue
             detail = str(e)[:DETAIL_CHARS]
             return started, {"ticket": ticket.id, "reason": "refused", "detail": detail}
         started.append((ticket.id, run_id))
+        active.append(runs.run_agent(state.read_run(repo.run_dir(run_id))))
     return started, None
+
+
+def _agent_of(cfg: Config, ticket: tickets.Ticket) -> Agent | None:
+    """The agent dispatch would choose for the ticket: its label's, or the default (AC10.2)."""
+    return cfg.agents.get(ticket.agent or cfg.agents.default)
+
+
+def _cooling(repo: Repo, agent: Agent | None) -> str | None:
+    """When the cooldown of the agent's account ends, while one runs (AC6.1)."""
+    return None if agent is None else cooldown.until(repo, account=config.account_of(agent))
+
+
+def _has_slot(cfg: Config, agent: Agent | None, active: list[str]) -> bool:
+    """Whether a run of `agent` fits its own slots and the overall cap (AC10.3).
+
+    An agent that isn't configured fits: dispatch refuses it, and the refusal is reported.
+    """
+    if agent is None:
+        return True
+    if active.count(agent.name) >= agent.max_parallel:
+        return False
+    return not (cfg.agents.max_parallel and len(active) >= cfg.agents.max_parallel)
+
+
+def _cooldowns(repo: Repo, cfg: Config) -> dict[str, str]:
+    """Each configured agent's account with a cooldown running, and when it ends."""
+    accounts = sorted({config.account_of(agent) for agent in cfg.agents.all})
+    found = {account: cooldown.until(repo, account=account) for account in accounts}
+    return {account: until for account, until in found.items() if until is not None}
 
 
 def _refusal_explained(repo: Repo, cfg: Config, ticket: tickets.Ticket) -> bool:
     """Whether a cooldown, a full slot or the ticket's own state now explains a refusal."""
-    if cooldown.until(repo) is not None:
+    agent = _agent_of(cfg, ticket)
+    if _cooling(repo, agent) is not None:
         return True
     view = runs.overview(repo, cfg, ticket.feature)
-    if sum(r.state in state.ACTIVE_STATES for r in view.runs) >= cfg.worker.max_parallel:
+    active = [runs.run_agent(r) for r in view.runs if r.state in state.ACTIVE_STATES]
+    if agent is not None and not _has_slot(cfg, agent, active):
         return True
     status = view.statuses.get(ticket.id)
     return status is None or status.state != "ready"

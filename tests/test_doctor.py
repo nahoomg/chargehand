@@ -13,12 +13,15 @@ import pytest
 from support import (
     NO_BWRAP,
     bwrap_works,
+    commit,
     copy_toyrepo,
+    fake_agent,
     fake_env,
     git,
     run_cli,
     set_config,
     wait_gone,
+    write,
 )
 
 from chargehand import confine
@@ -66,6 +69,45 @@ def test_ac8_4_doctor(toy, capsys):
     report = json.loads(out)
     assert (code, report["sandbox"], report["errors"]) == (0, "scoped", 0)
     assert [c["name"] for c in report["checks"]][:3] == ["git", "python", "config"]
+
+
+def test_ac8_4_doctor_looks_for_the_tdd_skill_where_workers_start(toy, capsys):
+    # A worker gets a clone of its feature's integration branch, or of the base when there's
+    # none, never the working tree. The vetkit trial (Phase 5) caught doctor reading only
+    # the working tree, which was wrong both ways.
+    skill = {".agents/skills/tdd/SKILL.md": "# TDD\n"}
+    write(toy, skill)  # untracked
+    _, checks, _ = doctor(capsys, toy)
+    assert checks["tdd skill"] == (
+        "warn",
+        ".agents/skills/tdd/SKILL.md isn't on main, where workers start; workers get a "
+        "clone, so the copy in the working tree doesn't reach them",
+    )
+    # Committed on main after calc's integration branch was made, and gone from the
+    # checkout, which is on another branch.
+    git(toy, "branch", "crew/integration/calc")
+    commit(toy, skill, "add the tdd skill")
+    git(toy, "switch", "-q", "-c", "elsewhere", "crew/integration/calc")
+    assert not (toy / ".agents/skills/tdd/SKILL.md").exists()
+    _, checks, _ = doctor(capsys, toy)
+    assert checks["tdd skill"] == (
+        "warn",
+        ".agents/skills/tdd/SKILL.md isn't on crew/integration/calc, where workers start; "
+        "the brief tells workers to follow it when it's there",
+    )
+    git(toy, "branch", "-D", "crew/integration/calc")
+    _, checks, _ = doctor(capsys, toy)
+    assert checks["tdd skill"] == ("ok", ".agents/skills/tdd/SKILL.md on main")
+    git(toy, "branch", "crew/integration/calc", "main")
+    _, checks, _ = doctor(capsys, toy)
+    assert checks["tdd skill"] == (
+        "ok",
+        ".agents/skills/tdd/SKILL.md on main, crew/integration/calc",
+    )
+    # A base that names no commit leaves nowhere to look.
+    set_config(toy, integration={"base": "nope"})
+    _, checks, _ = doctor(capsys, toy)
+    assert checks["tdd skill"] == ("warn", "[integration] base 'nope' names no commit")
 
 
 def test_doctor_errors_exit_1(toy, capsys, tmp_path):
@@ -219,3 +261,82 @@ def test_doctor_stops_on_a_signal_during_the_probe(toy, tmp_path):
     assert running.returncode == 128 + signal.SIGTERM
     assert (out, err) == ("", "chargehand: stopped by SIGTERM\n")
     assert time.monotonic() - sent < 15  # stopped, not waited out
+
+
+def agents(*kinds):
+    """An [agents] table with the fake of each kind, each named after its kind."""
+    return {kind: fake_agent(kind)[kind] for kind in kinds}
+
+
+def test_ac8_4_doctor_checks_every_agent(toy, capsys, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a key")
+    set_config(toy, agents=agents("codex", "claude", "command"))
+    code, checks, _ = doctor(capsys, toy)
+    assert checks["agy"][0] == "ok"
+    assert checks["codex"][0] == "ok"
+    assert checks["codex"][1].startswith("codex 0.80.0 at ")
+    assert checks["claude"][1].startswith("claude 2.1.310 at ")
+    assert checks["command"][1].startswith("command at ")
+    # The toy repo is scoped, where a codex worker can't commit (AC10.6).
+    assert code == 1
+    assert checks["codex mode"] == (
+        "error",
+        "a codex agent can't commit in its own sandbox, so it needs bwrap mode",
+    )
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    _, checks, _ = doctor(capsys, toy)
+    assert checks["claude"] == (
+        "error",
+        "claude signs in with an API key, but ANTHROPIC_API_KEY isn't set",
+    )
+
+
+def test_ac8_4_doctor_live_prompts_each_agent(toy, capsys, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a key")
+    set_config(toy, agents=agents("claude", "command"))
+    code, checks, _ = doctor(capsys, toy, "--live")
+    assert code == 0
+    assert checks["live"] == ("ok", "agy answered 'ok' in scoped mode (1234 tokens)")
+    assert checks["live claude"] == ("ok", "claude answered in scoped mode (1234 tokens)")
+    assert checks["live command"] == ("ok", "command answered in scoped mode (0 tokens)")
+    with fake_env("quota"):
+        code, checks, _ = doctor(capsys, toy, "--live")
+    assert code == 1
+    assert checks["live claude"][1].startswith("quota: API Error: Request rejected (429)")
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac8_4_doctor_live_runs_codex_and_gemini_in_bwrap(toy, capsys):
+    set_config(toy, sandbox={"mode": "auto"}, agents=agents("codex", "gemini"))
+    code, checks, last = doctor(capsys, toy, "--live")
+    assert (code, last) == (0, "sandbox: bwrap")
+    assert checks["live codex"] == ("ok", "codex answered in bwrap mode (1234 tokens)")
+    assert checks["live gemini"] == ("ok", "gemini answered in bwrap mode (1234 tokens)")
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac8_4_doctor_suggests_the_keyring_when_sign_in_fails(toy, capsys):
+    set_config(toy, sandbox={"mode": "auto"}, agents=agents("codex"))
+    with fake_env("auth"):
+        code, checks, _ = doctor(capsys, toy, "--live")
+    assert code == 1
+    level, detail = checks["live codex"]
+    assert (level, detail.split(";")[0]) == (
+        "error",
+        "auth: Error: 401 Unauthorized: not logged in, run codex login",
+    )
+    assert "set keyring = true in [agents.codex]" in detail
+
+
+def test_ac8_4_doctor_tells_a_command_agent_where_to_answer(toy, capsys, tmp_path):
+    set_config(toy, agents=agents("command"))
+    log_dir = tmp_path / "log"
+    log_dir.mkdir()
+    with fake_env("ok", log_dir=log_dir):
+        _, checks, _ = doctor(capsys, toy, "--live")
+    assert checks["live command"] == ("ok", "command answered in scoped mode (0 tokens)")
+    records = [json.loads(path.read_text()) for path in log_dir.glob("*.json")]
+    (record,) = [r for r in records if r["kind"] == "command"]
+    assert record["brief"].endswith('out/result.json as the JSON object {"answer": "ok"}')
