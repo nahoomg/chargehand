@@ -370,6 +370,33 @@ Append one entry per session, newest at the bottom. Keep each entry short and fa
   1. The human merges #1, #2, #3, #4, then #5, each with a merge commit, clicking **Update branch** on each PR after the one below it merges.
   2. Then Phase 5 (dogfood and decide), after a week of real use. The read-only agy state directory follow-up can go first.
 
+### 2026-12-13 — Phase 5: doctor's TDD-skill check, a trial fix — session 6
+- **Done:** `62d8f82 fix(doctor): look for the TDD skill where workers start`, on `phase-5-doctor-tdd-skill`.
+  - doctor used to look for `.agents/skills/tdd/SKILL.md` in the working tree. It now looks it up in git, at `[integration] base` and at each ticketed feature's existing integration branch, which are the commits workers get. Its warning names every place that lacks the skill. It says so separately when the working tree has a copy that workers won't get.
+  - SPEC §4.1's doctor row says where the check looks.
+  - This fixes finding 2 of the vetkit trial (`.scratch/chargehand-trial.md` in vetkit). There, the check was wrong both ways: an untracked copy passed, and the skill committed on `main` was reported missing.
+- **Verification:**
+  - `make check`: 727 passed, 1 deselected.
+  - `test_ac8_4_doctor_looks_for_the_tdd_skill_where_workers_start` covers both trial cases, an integration branch older than the skill, and a base that names no commit.
+- **Decisions and why:**
+  - doctor takes no feature, so it checks every start dispatch can use (§6.2): the base, and each ticketed feature's integration branch.
+  - It skips integration branches whose feature has no tickets, since nothing can be dispatched there.
+  - A base that names no commit is a warning from this check, not a new error check, since dispatch already refuses it.
+- **Deviations from the spec:**
+  - SPEC §4.1 changed, as above.
+  - This is a second PR for Phase 5, opened while the trial is paused, before Phase 5's own PR.
+- **Open issues:**
+  - The trial's other findings wait for the Phase 5 write-up:
+    - the guard blocked a read-only command that named `chargehand.toml`, because the command also had a `2>&1`;
+    - there's no way to end a cooldown early.
+  - agy's quota ran out five minutes into the trial's first run. Phase 4's live checks on 2026-12-12 (about 76k tokens, entry above) probably fell in the same quota window. If so, the run's 228k tokens weren't the whole quota.
+  - vetkit's installed Chargehand is still `e647dbf`. Reinstall it after the merge if the trial should use this fix, and note the commit in the trial log.
+- **Quota:** no agy prompts. No Claude plan limit was hit.
+- **Exact next step:**
+  1. The human merges this PR.
+  2. After agy's quota resets (2026-12-18 18:09 EAT), resume the vetkit trial with `/chargehand bundles`.
+  3. Then write Phase 5's PROGRESS entry and its decision.
+
 ### 2026-12-13 — Phase 5: plan for several agents — session 7
 - **Done:**
   - Researched how to orchestrate several agent CLIs, each provider's rules, A2A, ACP and existing tools. The findings are in RESEARCH ("Several agents").

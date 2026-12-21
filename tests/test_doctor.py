@@ -13,6 +13,7 @@ import pytest
 from support import (
     NO_BWRAP,
     bwrap_works,
+    commit,
     copy_toyrepo,
     fake_agent,
     fake_env,
@@ -20,6 +21,7 @@ from support import (
     run_cli,
     set_config,
     wait_gone,
+    write,
 )
 
 from chargehand import confine
@@ -67,6 +69,45 @@ def test_ac8_4_doctor(toy, capsys):
     report = json.loads(out)
     assert (code, report["sandbox"], report["errors"]) == (0, "scoped", 0)
     assert [c["name"] for c in report["checks"]][:3] == ["git", "python", "config"]
+
+
+def test_ac8_4_doctor_looks_for_the_tdd_skill_where_workers_start(toy, capsys):
+    # A worker gets a clone of its feature's integration branch, or of the base when there's
+    # none, never the working tree. The vetkit trial (Phase 5) caught doctor reading only
+    # the working tree, which was wrong both ways.
+    skill = {".agents/skills/tdd/SKILL.md": "# TDD\n"}
+    write(toy, skill)  # untracked
+    _, checks, _ = doctor(capsys, toy)
+    assert checks["tdd skill"] == (
+        "warn",
+        ".agents/skills/tdd/SKILL.md isn't on main, where workers start; workers get a "
+        "clone, so the copy in the working tree doesn't reach them",
+    )
+    # Committed on main after calc's integration branch was made, and gone from the
+    # checkout, which is on another branch.
+    git(toy, "branch", "crew/integration/calc")
+    commit(toy, skill, "add the tdd skill")
+    git(toy, "switch", "-q", "-c", "elsewhere", "crew/integration/calc")
+    assert not (toy / ".agents/skills/tdd/SKILL.md").exists()
+    _, checks, _ = doctor(capsys, toy)
+    assert checks["tdd skill"] == (
+        "warn",
+        ".agents/skills/tdd/SKILL.md isn't on crew/integration/calc, where workers start; "
+        "the brief tells workers to follow it when it's there",
+    )
+    git(toy, "branch", "-D", "crew/integration/calc")
+    _, checks, _ = doctor(capsys, toy)
+    assert checks["tdd skill"] == ("ok", ".agents/skills/tdd/SKILL.md on main")
+    git(toy, "branch", "crew/integration/calc", "main")
+    _, checks, _ = doctor(capsys, toy)
+    assert checks["tdd skill"] == (
+        "ok",
+        ".agents/skills/tdd/SKILL.md on main, crew/integration/calc",
+    )
+    # A base that names no commit leaves nowhere to look.
+    set_config(toy, integration={"base": "nope"})
+    _, checks, _ = doctor(capsys, toy)
+    assert checks["tdd skill"] == ("warn", "[integration] base 'nope' names no commit")
 
 
 def test_doctor_errors_exit_1(toy, capsys, tmp_path):
