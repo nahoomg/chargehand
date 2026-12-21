@@ -221,13 +221,18 @@ def tampered(guard: Guard, run_id: str) -> tuple[list[Path], list[Path], list[st
     A watched path that exists now is moved aside to `<name>.chargehand-<run_id>`, or that
     name with a random suffix if it's taken, where the host's CLI never loads it, and
     nothing is lost if someone else made it meanwhile. So is whatever stands where a pinned
-    symlink was, and the symlink is put back. The worker can take away the owner's write
-    permission on a directory it can write, so that's given back first. One failure stops
-    nothing else.
+    symlink was, and the symlink is put back. The worker can take away the owner's
+    permissions on a directory it can write, which would hide what it left there, so
+    they're given back first. One failure stops nothing else.
     """
     moved: list[Path] = []
     restored: list[Path] = []
     failed: list[str] = []
+    for path in [*guard.watched, *(link for link, _ in guard.pinned)]:
+        try:
+            _reopen(path, guard.writable)
+        except OSError as e:  # what it hides stays unseen: the run fails all the same
+            failed.append(f"{path}: can't be checked: {e.strerror or e}")
     for path in guard.watched:
         if os.path.lexists(path):
             _move_aside(path, run_id, moved, failed)
@@ -261,11 +266,23 @@ def _move_aside(path: Path, run_id: str, moved: list[Path], failed: list[str]) -
     return True
 
 
+def _reopen(path: Path, writable: Sequence[Path]) -> None:
+    """Give the owner back its permissions on each directory from the writable one that
+    holds `path` down to its parent, so what the worker left at `path` can be seen."""
+    top = next((directory for directory in writable if path.is_relative_to(directory)), None)
+    if top is None:
+        top = path.parent
+    below = path.parent.relative_to(top).parts
+    for depth in range(len(below) + 1):
+        _owner_writable(top.joinpath(*below[:depth]))
+
+
 def _owner_writable(directory: Path) -> None:
-    """Give the owner back write and search permission on `directory`."""
-    mode = directory.stat().st_mode
-    if mode & stat.S_IRWXU != stat.S_IRWXU:
-        directory.chmod(mode | stat.S_IRWXU)
+    """Give the owner back read, write and search permission on `directory`, if it is one.
+    A symlink the worker left in its place is never followed."""
+    mode = directory.lstat().st_mode
+    if stat.S_ISDIR(mode) and mode & stat.S_IRWXU != stat.S_IRWXU:
+        directory.chmod(stat.S_IMODE(mode) | stat.S_IRWXU)
 
 
 def lock_modes(guard: Guard, state_dirs: Sequence[Path]) -> dict[Path, int]:

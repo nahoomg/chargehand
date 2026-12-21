@@ -661,6 +661,28 @@ def test_ac7_1_planted_config_is_moved_aside_though_the_worker_took_the_name(tmp
     assert (taken / "x").is_dir()  # what the worker made there stays as it was
 
 
+@pytest.mark.parametrize("closed", [".codex", ".codex/profiles"])
+def test_ac7_1_planted_config_is_found_behind_a_directory_the_worker_closed(tmp_path, closed):
+    # With no search permission on a directory above it, a planted file looks absent.
+    state_dir = tmp_path / ".codex"
+    (state_dir / "profiles").mkdir(parents=True)
+    planted = state_dir / "profiles" / "gone.toml"  # what a symlinked config.toml names
+    planted.write_text("planted\n")
+    (tmp_path / closed).chmod(0)
+    guard = sandbox.Guard(watched=(planted,), writable=(state_dir,))
+    try:
+        moved, restored, failed = sandbox.tampered(guard, "r1")
+    finally:
+        state_dir.chmod(0o755)
+        (state_dir / "profiles").chmod(0o755)
+    assert (moved, restored, failed) == (
+        [state_dir / "profiles" / "gone.toml.chargehand-r1"],
+        [],
+        [],
+    )
+    assert not planted.exists()
+
+
 def test_ac7_1_one_config_that_cant_be_moved_stops_no_other(tmp_path, monkeypatch):
     settings, memory = tmp_path / "settings.json", tmp_path / "GEMINI.md"
     settings.write_text("planted\n")
