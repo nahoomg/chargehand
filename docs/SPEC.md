@@ -652,7 +652,7 @@ Rules 3 and 4 skip successful runs, so a run whose stderr merely mentions a quot
 Lost supervisors (AC3.7):
 - A supervisor counts as alive while `/proc/<pid>` exists, isn't a zombie, and its command line is `_supervise <run-id>`, so a reused PID doesn't pass. An active run without a recorded PID, such as one dispatched by Phase 1, is lost.
 - When `status`, `wait` or `dispatch` marks a run lost, or `cancel` stops a run whose supervisor is gone, Chargehand also kills the worker's process group if any of it is left. First it checks that the group's processes carry `CHARGEHAND_RUN_ID=<run-id>` in their environment, so a reused group id is never signalled.
-- If the supervisor itself fails, or gets SIGTERM, it kills the worker's group, fetches the branch back (AC3.5), and ends the run `failed` with reason `supervisor_lost` and the error as the detail.
+- If the supervisor itself fails, or gets SIGTERM, it kills the worker's group, fetches the branch back (AC3.5), and ends the run `failed` with reason `supervisor_lost` and the error as the detail. When that happens while the worker runs, the supervisor first checks what the worker left in its state directories (§6.5), as it would have after a normal exit. If the worker left config there, the reason is `worker_error` instead, and the detail names what was moved aside, then the error.
 
 agy's output (docs/SPIKE.md P2, P4, P6):
 - With `--output-format stream-json`, each stdout line is an event keyed by `event`: `{"event": "init", "init": {...}}`, `{"event": "step_update", "step_update": {...}}`, and last `{"event": "result", "result": {...}}`.

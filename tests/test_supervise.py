@@ -771,6 +771,31 @@ def test_ac7_1_a_run_canceled_while_it_waits_never_starts_its_worker(tmp_path, c
     assert not list(log_dir.glob("*.json"))  # the worker never ran
 
 
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac7_1_a_stopped_supervisor_still_checks_its_workers_config(tmp_path, capsys, log_dir):
+    # A stop signal ends the run, but what its worker left must not stay where codex on
+    # the host would load it.
+    codex_dir = Path.home() / ".codex"
+    codex_dir.mkdir()
+    bwrap = {"mode": "bwrap", "rw_paths": [str(log_dir)]}
+    toy = copy_toyrepo(tmp_path / "toy", sandbox=bwrap, agents=fake_agent("codex"))
+    run_id = start_run(capsys, toy, "calc/01", scenario="plant", seconds=60, log_dir=log_dir)
+    fake_record(log_dir, "plant")  # it has planted config, and sleeps
+    run = wait_for_worker(toy, run_id)
+    os.kill(run.supervisor_pid, signal.SIGTERM)
+    ended = wait_for(toy, run_id, "failed")
+    assert proc.group_members(run.worker_pgid) == []  # its pid in the record is the sandbox's
+    aside = [codex_dir / f"{name}.chargehand-{run_id}" for name in ("config.toml", "AGENTS.md")]
+    assert sorted(codex_dir.iterdir()) == sorted(aside)
+    assert ended.reason == "worker_error"  # as after any worker that leaves config
+    assert ended.detail == (
+        "the worker created config its CLI would load: moved aside to "
+        + ", ".join(str(path) for path in aside)
+        + "; the supervisor got SIGTERM"
+    )
+
+
 def test_ac10_4_deeply_nested_output_fails_the_run_not_the_supervisor(toy, capsys, tmp_path):
     # Python parses this nesting but can't write it back to result.json (SPEC §6.3).
     worker = tmp_path / "deep worker.py"
