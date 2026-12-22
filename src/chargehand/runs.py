@@ -75,9 +75,9 @@ def dispatch(
     """Start a run for a ready ticket (SPEC §6.2). Returns its id and warnings.
 
     The run's agent is `agent_name`, or else the ticket's `Agent:` label, or else the
-    default agent (AC10.2). Runs whose supervisor is gone are marked lost first (AC3.7).
-    The new run's supervisor starts, and its PID is recorded, before the lock is
-    released. If anything fails after the run directory exists, the supervisor is killed
+    agent routing chooses (AC10.2, AC11.2). Runs whose supervisor is gone are marked lost
+    first (AC3.7). The new run's supervisor starts, and its PID is recorded, before the
+    lock is released. If anything fails after the run directory exists, the supervisor is killed
     and the directory removed again, so no attempt is spent.
     """
     feature_name, number = tickets.parse_ticket_arg(ticket_arg, feature)
@@ -93,7 +93,9 @@ def dispatch(
         if ticket is None:
             raise NotFoundError(f"no ticket {feature_name}/{number:02d}")
         _refuse_unless_ready(view.statuses[ticket.id], config.limits.max_attempts)
-        agent = models.apply(repo, _run_agent(config, ticket, agent_name))  # UI-PLAN §5.8
+        active = [run_agent(r) for r in view.runs if r.state in state.ACTIVE_STATES]
+        chosen = _run_agent(repo, config, ticket, agent_name, active)
+        agent = models.apply(repo, chosen)  # UI-PLAN §5.8
         _refuse_agent(config, agent, choice, view.runs)
         if (ends := cooldown.until(repo, account=account_of(agent))) is not None:
             raise RefusedError(f"a quota cooldown for {agent.name} runs until {ends}")
@@ -186,13 +188,69 @@ def free_slots(config: Config, all_runs: Sequence[state.Run]) -> int:
     return free
 
 
-def _run_agent(config: Config, ticket: tickets.Ticket, agent_name: str | None) -> Agent:
-    """The agent named on the command line, or by the ticket's label, or the default."""
-    name = agent_name or ticket.agent or config.agents.default
+DEFAULT_SKILL = "code"  # what a ticket without a `Needs:` label needs (AC11.1)
+
+
+def _run_agent(
+    repo: Repo,
+    config: Config,
+    ticket: tickets.Ticket,
+    agent_name: str | None,
+    active: Sequence[str],
+) -> Agent:
+    """The agent named on the command line, or by the ticket's label, or the routed one."""
+    if agent_name is None and ticket.agent is None:
+        return route(repo, config, ticket.needs or DEFAULT_SKILL, active, what=ticket.id)
+    name = agent_name or ticket.agent
     agent = config.agents.get(name)
     if agent is None:  # only a label can name one that isn't configured
         raise RefusedError(f"{ticket.id} names agent {name!r}, which chargehand.toml doesn't have")
     return agent
+
+
+def route_ticket(
+    repo: Repo, config: Config, ticket: tickets.Ticket, active: Sequence[str]
+) -> Agent:
+    """The agent dispatch would choose for a ticket with no --agent (AC10.2, AC11.2)."""
+    return _run_agent(repo, config, ticket, None, active)
+
+
+def route(repo: Repo, config: Config, skill: str, active: Sequence[str], *, what: str) -> Agent:
+    """The agent with `skill` that a task goes to (AC11.2): one with a free slot first, then
+    one whose account has no cooldown running, then the default agent, then config order.
+
+    `active` holds the agent of each active run (and running ask). No model takes part.
+    """
+    able = [agent for agent in config.agents.all if skill in agent.skills]
+    if not able:
+        raise RefusedError(
+            f"{what} needs the skill {skill!r}, which no agent in chargehand.toml has"
+        )
+
+    def key(agent: Agent) -> tuple[bool, bool, bool, int]:
+        full = list(active).count(agent.name) >= agent.max_parallel
+        cooling = cooldown.until(repo, account=account_of(agent)) is not None
+        return full, cooling, agent.name != config.agents.default, config.agents.all.index(agent)
+
+    return min(able, key=key)
+
+
+@dataclass(frozen=True)
+class AgentSlots:
+    agent: Agent
+    active: int  # its active runs (and running asks)
+    slots_free: int  # its own; [agents] max_parallel isn't applied
+    cooldown_until: str | None  # its account's, while one runs
+
+
+def agent_slots(repo: Repo, config: Config, active: Sequence[str]) -> list[AgentSlots]:
+    """Each agent's slots and cooldown, in config order (AC11.3)."""
+    found = []
+    for agent in config.agents.all:
+        used = list(active).count(agent.name)
+        ends = cooldown.until(repo, account=account_of(agent))
+        found.append(AgentSlots(agent, used, max(0, agent.max_parallel - used), ends))
+    return found
 
 
 def _refuse_agent(

@@ -174,7 +174,10 @@ def run(
                     return outcome("done", survey)
                 if not survey.dispatchable:
                     return outcome("stuck", survey)
-                ends = [_cooling(repo, _agent_of(cfg, t)) for t, _ in survey.dispatchable]
+                ends = [
+                    _cooling(repo, _agent_of(repo, cfg, t, survey.active_agents))
+                    for t, _ in survey.dispatchable
+                ]
                 if all(ends) and min(_seconds_until(e) for e in ends if e) > max_cooldown:
                     return outcome("cooldown", survey)
                 # Otherwise a short cooldown, or slots taken by other features' runs: wait.
@@ -242,7 +245,7 @@ def _fill_slots(
     started: list[tuple[str, str]] = []
     active = list(survey.active_agents)
     for ticket, newest in survey.dispatchable:
-        agent = _agent_of(cfg, ticket)
+        agent = _agent_of(repo, cfg, ticket, active)
         if _cooling(repo, agent) is not None or not _has_slot(cfg, agent, active):
             continue
         stop.check()  # between dispatches, never inside one
@@ -259,9 +262,16 @@ def _fill_slots(
     return started, None
 
 
-def _agent_of(cfg: Config, ticket: tickets.Ticket) -> Agent | None:
-    """The agent dispatch would choose for the ticket: its label's, or the default (AC10.2)."""
-    return cfg.agents.get(ticket.agent or cfg.agents.default)
+def _agent_of(
+    repo: Repo, cfg: Config, ticket: tickets.Ticket, active: Sequence[str]
+) -> Agent | None:
+    """The agent dispatch would choose for the ticket: its label's, or the one routing
+    chooses (AC10.2, AC11.2). None when that names no agent: dispatch refuses it, and the
+    refusal is reported."""
+    try:
+        return runs.route_ticket(repo, cfg, ticket, active)
+    except RefusedError:
+        return None
 
 
 def _cooling(repo: Repo, agent: Agent | None) -> str | None:
@@ -290,11 +300,11 @@ def _cooldowns(repo: Repo, cfg: Config) -> dict[str, str]:
 
 def _refusal_explained(repo: Repo, cfg: Config, ticket: tickets.Ticket) -> bool:
     """Whether a cooldown, a full slot or the ticket's own state now explains a refusal."""
-    agent = _agent_of(cfg, ticket)
-    if _cooling(repo, agent) is not None:
-        return True
     view = runs.overview(repo, cfg, ticket.feature)
     active = [runs.run_agent(r) for r in view.runs if r.state in state.ACTIVE_STATES]
+    agent = _agent_of(repo, cfg, ticket, active)
+    if _cooling(repo, agent) is not None:
+        return True
     if agent is not None and not _has_slot(cfg, agent, active):
         return True
     status = view.statuses.get(ticket.id)

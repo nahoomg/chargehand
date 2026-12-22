@@ -480,7 +480,21 @@ def cmd_status(args: argparse.Namespace) -> int:
     active = [r.run_id for r in all_runs if r.state in state.ACTIVE_STATES]
     board = _board(cfg, repo, shown, active)
     slots_free, cooldown_until = board["slots_free"], board["cooldown_until"]
+    active_agents = [runs.run_agent(r) for r in all_runs if r.state in state.ACTIVE_STATES]
+    agents = runs.agent_slots(repo, cfg, active_agents)
     if args.json:
+        board["agents"] = [
+            {
+                "name": slot.agent.name,
+                "kind": slot.agent.kind,
+                "skills": list(slot.agent.skills),
+                "active": slot.active,
+                "max_parallel": slot.agent.max_parallel,
+                "slots_free": slot.slots_free,
+                "cooldown_until": slot.cooldown_until,
+            }
+            for slot in agents
+        ]
         _print_json(board)
         return 0
     now = datetime.now(UTC)
@@ -498,6 +512,18 @@ def cmd_status(args: argparse.Namespace) -> int:
             for r in shown
         ]
         _print_table(("RUN", "TICKET", "AGENT", "STATE", "REASON", "GATES", "AGE"), rows)
+        print()
+    rows = [
+        (
+            slot.agent.name,
+            slot.agent.kind,
+            ",".join(slot.agent.skills) or "-",
+            f"{slot.slots_free}/{slot.agent.max_parallel}",
+            slot.cooldown_until or "-",
+        )
+        for slot in agents
+    ]
+    _print_table(("AGENT", "KIND", "SKILLS", "FREE", "COOLDOWN"), rows)
     print(f"slots_free: {slots_free}")
     print(f"cooldown_until: {cooldown_until or '-'}")
     others = {a: u for a, u in board["cooldowns"].items() if u != cooldown_until}

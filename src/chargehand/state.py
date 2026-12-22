@@ -90,6 +90,8 @@ class Run:
     gates: str | None = None
     review: dict[str, str] | None = None
     integrated_sha: str | None = None
+    pair: str | None = None  # the other run of a best-of-two dispatch (AC11.7)
+    advice: dict[str, str | None] | None = None  # the review agent's verdict (AC11.6)
 
     def to_json(self) -> dict[str, object]:
         return asdict(self)
