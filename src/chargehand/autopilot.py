@@ -325,12 +325,17 @@ def _note(ticket: tickets.Ticket, newest: state.Run | None, notes_dir: Path | No
 
 
 def _review_entry(run: state.Run) -> dict:
-    return {
+    entry: dict[str, object] = {
         "run": run.run_id,
         "ticket": run.ticket,
         "gates": run.gates,
         "summary": run.worker_summary,
     }
+    if run.advice is not None:  # the review agent's verdict, advice only (AC11.6)
+        entry["advice"] = run.advice.get("verdict")
+    if run.pair is not None:  # the other run of a best-of-two dispatch (AC11.7)
+        entry["pair"] = run.pair
+    return entry
 
 
 def _human(ticket_id: str, run: state.Run) -> dict:

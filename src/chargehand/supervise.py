@@ -11,7 +11,6 @@ import contextlib
 import os
 import signal
 import sys
-import time
 import traceback
 from dataclasses import replace
 from pathlib import Path
@@ -22,6 +21,7 @@ from chargehand import (
     classify,
     config,
     cooldown,
+    delegate,
     gates,
     paths,
     proc,
@@ -328,59 +328,12 @@ class Supervisor:
     def locked_guard(
         self, stack: contextlib.ExitStack, cfg: Config, agent: Agent, mode: str
     ) -> sandbox.Guard | None:
-        """What the worker's sandbox keeps from it (SPEC §6.5), worked out under the locks
-        of sandbox.lock_modes, which `stack` holds until the run's config check is done. So
-        no other run starts with config this run's worker left, or checks it as its own.
-        None if the run was canceled while another run held them.
-        """
-        if mode != "bwrap":  # no guard, and nothing checked after the worker
-            return sandbox.Guard()
-        fds: list[int] = []
-        stack.callback(sandbox.unlock, fds)
-        held: dict[Path, int] | None = None
-        waiting = False
-        while True:
-            guard = adapter.guarded(cfg, agent)
-            wanted = sandbox.lock_modes(guard, agent.state_dirs)
-            if held is not None and sandbox.covers(held, wanted):
-                return guard
-            sandbox.unlock(fds)
-            fds.clear()
-            taken = sandbox.lock(wanted)
-            if taken is None:
-                if self.canceled():
-                    return None
-                if not waiting:
-                    log("waiting for another run's worker, which can write where this one can")
-                    waiting = True
-                time.sleep(LOCK_POLL)
-                continue
-            fds.extend(taken)
-            held = wanted  # the guard is worked out again, now under the locks
+        """What the worker's sandbox keeps from it (SPEC §6.5); see delegate.locked_guard."""
+        return delegate.locked_guard(stack, cfg, agent, mode, self.canceled, log)
 
     def planted(self, command: adapter.WorkerCommand) -> str | None:
-        """Why the run fails if the worker created config its CLI would load on the host,
-        or replaced a symlink on the way to it, else None. What it left is moved aside, and
-        the symlink put back (SPEC §6.5)."""
-        try:
-            moved, restored, failed = sandbox.tampered(command.guard, self.run_id)
-        except OSError as e:
-            return f"the worker created config outside its sandbox, which can't be checked: {e}"
-        if not (moved or restored or failed):
-            return None
-        log(f"the worker left config in its state directories: moved {moved}, put back {restored}")
-        asides = ", ".join(str(path) for path in moved)
-        if restored:
-            links = ", ".join(str(path) for path in restored)
-            why = f"the worker replaced a symlink to config its CLI would load: put back {links}"
-            why += f"; moved aside to {asides}" if moved else ""
-        elif moved:
-            why = f"the worker created config its CLI would load: moved aside to {asides}"
-        else:
-            why = "the worker created config its CLI would load"
-        if failed:  # still where its CLI loads it
-            why += "; remove by hand what can't be moved: " + "; ".join(failed)
-        return why
+        """Why the run fails if its worker planted config (SPEC §6.5); see delegate.planted."""
+        return delegate.planted(command, self.run_id, log)
 
     def gate(
         self,
@@ -415,7 +368,16 @@ class Supervisor:
             # A run on its account got through (AC6.1).
             account = config.account_of(agent)
             cooldown.clear(self.repo, lock_timeout=LOCK_TIMEOUT, account=account)
-            self.move("review", gates="pass")
+            advice = delegate.cross_review(
+                self.repo, cfg, current, current.sandbox or "scoped",
+                canceled=self.canceled, log=log,
+            )  # fmt: skip
+            if self.canceled():
+                self.end("canceled", detail="canceled during the cross-review", gates="pass")
+                return
+            if advice is not None:
+                log(f"advice from {advice['reviewer']}: {advice['verdict']}")
+            self.move("review", gates="pass", advice=advice)
 
     def started(self, pgid: int) -> None:
         log(f"worker group {pgid}")
