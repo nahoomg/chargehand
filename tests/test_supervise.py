@@ -796,6 +796,83 @@ def test_ac7_1_a_stopped_supervisor_still_checks_its_workers_config(tmp_path, ca
     )
 
 
+def lost_after_planting(tmp_path, capsys, log_dir):
+    """A codex run whose worker planted config in ~/.codex, then whose supervisor was
+    killed before its check. Returns the repo, the run and ~/.codex."""
+    codex_dir = Path.home() / ".codex"
+    codex_dir.mkdir()
+    bwrap = {"mode": "bwrap", "rw_paths": [str(log_dir)]}
+    toy = copy_toyrepo(tmp_path / "toy", sandbox=bwrap, agents=fake_agent("codex"))
+    run_id = start_run(capsys, toy, "calc/01", scenario="plant", seconds=60, log_dir=log_dir)
+    fake_record(log_dir, "plant")  # it has planted config, and sleeps
+    run = wait_for_worker(toy, run_id)
+    os.kill(run.supervisor_pid, signal.SIGKILL)
+    assert wait_gone(run.supervisor_pid)
+    return toy, run, codex_dir
+
+
+def late_check(run, codex_dir):
+    """What the late check says, once it has moved the planted config aside."""
+    names = ("config.toml", "AGENTS.md")
+    aside = [codex_dir / f"{name}.chargehand-{run.run_id}" for name in names]
+    assert sorted(codex_dir.iterdir()) == sorted(aside)
+    return (
+        "its worker's config, checked late: the worker created config its CLI would load: "
+        "moved aside to " + ", ".join(str(path) for path in aside)
+    )
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+@pytest.mark.parametrize("command", ["status", "cancel"])
+def test_ac3_7_a_lost_supervisors_config_check_runs_when_its_run_is_reaped(
+    tmp_path, capsys, log_dir, command
+):
+    toy, run, codex_dir = lost_after_planting(tmp_path, capsys, log_dir)
+    args = ["cancel", run.run_id] if command == "cancel" else ["status"]
+    assert run_cli(capsys, "--repo", toy, *args)[0] == 0
+    ended = state.read_run(run_dir(toy, run.run_id))
+    # Late, the check can't tell the worker's files from what someone made since, so the
+    # run's state and reason stay what they'd be without it.
+    if command == "cancel":
+        expected = ("canceled", None, "canceled; its supervisor was gone")
+    else:
+        expected = ("failed", "supervisor_lost", f"supervisor {run.supervisor_pid} is gone")
+    late = late_check(run, codex_dir)
+    assert (ended.state, ended.reason, ended.detail) == (*expected[:2], f"{expected[2]}; {late}")
+    assert not (run_dir(toy, run.run_id) / "guard.json").exists()
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac3_7_a_late_config_check_waits_for_other_runs_workers(tmp_path, capsys, log_dir):
+    toy, run, codex_dir = lost_after_planting(tmp_path, capsys, log_dir)
+    record = run_dir(toy, run.run_id) / "guard.json"
+    held = sandbox.lock({codex_dir: fcntl.LOCK_EX})  # as a run whose worker plants would
+    assert held is not None
+    try:
+        code, _, err = run_cli(capsys, "--repo", toy, "status")
+        assert code == 0
+        detail = (
+            f"supervisor {run.supervisor_pid} is gone; "
+            "its worker's config check waits for other runs' workers to finish"
+        )
+        assert f"{run.run_id}: {detail}; marked it failed (supervisor_lost)" in err
+        assert state.read_run(run_dir(toy, run.run_id)).detail == detail
+        assert sorted(path.name for path in codex_dir.iterdir()) == ["AGENTS.md", "config.toml"]
+        assert run_cli(capsys, "--repo", toy, "status")[2] == ""  # it waits quietly
+        # A purge keeps the record, so the check still runs.
+        assert run_cli(capsys, "--repo", toy, "clean", "--run", run.run_id, "--purge")[0] == 0
+        assert record.exists()
+    finally:
+        sandbox.unlock(held)
+    code, _, err = run_cli(capsys, "--repo", toy, "status")
+    assert code == 0
+    assert f"chargehand: warning: {run.run_id}: {late_check(run, codex_dir)}\n" in err
+    assert not record.exists()
+    assert run_cli(capsys, "--repo", toy, "status")[2] == ""  # it ran once
+
+
 def test_ac10_4_deeply_nested_output_fails_the_run_not_the_supervisor(toy, capsys, tmp_path):
     # Python parses this nesting but can't write it back to result.json (SPEC §6.3).
     worker = tmp_path / "deep worker.py"

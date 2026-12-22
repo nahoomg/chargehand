@@ -244,6 +244,8 @@ class Supervisor:
                     sandbox.worker_bus(address, log_path=self.run_dir / paths.SUPERVISOR_LOG)
                 )
                 command = adapter.build(cfg, self.run_id, self.run_dir, mode, bus, agent, guard)
+                if guard.watched or guard.pinned:  # for reap_lost, should this process die
+                    state.write_json(self.run_dir / paths.GUARD, sandbox.guard_record(guard))
             except (ChargehandError, OSError) as e:
                 self.end("failed", reason="worker_error", detail=f"can't start the worker: {e}")
                 return
@@ -375,25 +377,11 @@ class Supervisor:
     def planted(self, command: adapter.WorkerCommand) -> str | None:
         """Why the run fails if the worker created config its CLI would load on the host,
         or replaced a symlink on the way to it, else None. What it left is moved aside, and
-        the symlink put back (SPEC §6.5)."""
-        try:
-            moved, restored, failed = sandbox.tampered(command.guard, self.run_id)
-        except OSError as e:
-            return f"the worker created config outside its sandbox, which can't be checked: {e}"
-        if not (moved or restored or failed):
-            return None
-        log(f"the worker left config in its state directories: moved {moved}, put back {restored}")
-        asides = ", ".join(str(path) for path in moved)
-        if restored:
-            links = ", ".join(str(path) for path in restored)
-            why = f"the worker replaced a symlink to config its CLI would load: put back {links}"
-            why += f"; moved aside to {asides}" if moved else ""
-        elif moved:
-            why = f"the worker created config its CLI would load: moved aside to {asides}"
-        else:
-            why = "the worker created config its CLI would load"
-        if failed:  # still where its CLI loads it
-            why += "; remove by hand what can't be moved: " + "; ".join(failed)
+        the symlink put back (SPEC §6.5). Then the guard's record goes: the check has run."""
+        why = sandbox.check(command.guard, self.run_id)
+        if why:
+            log(why)
+        (self.run_dir / paths.GUARD).unlink(missing_ok=True)
         return why
 
     def gate(
