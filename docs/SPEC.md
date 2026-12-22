@@ -257,7 +257,7 @@ Notes:
 - `auth = "api_key"` passes through the one variable named by `api_key_env`. agy reads `GEMINI_API_KEY`, and uses it only when its settings say `"modelProvider": "gemini"` (agy's docs; docs/SPIKE.md P9). Chargehand never edits agy's settings. Passing `--settings '{"modelProvider": "gemini"}'` for the run instead is untested and left to Phase 4.
 - `stdin_mode` is `devnull` or `pty` (a pseudo-terminal on stdin only). `prompt_via` is `argv` (`-p <brief>`) or `stream` (the brief as one stream-json input event). Phase 0 kept both defaults: with `devnull` and `argv`, agy 1.5.17 answered in 7 s, and a pty also worked (docs/SPIKE.md P2, P3).
 - `prompt_via = "stream"` writes the brief to the worker's stdin, so it needs stdin to be a pipe: together with `stdin_mode = "pty"` it's a config error.
-- `extra_args` and the words of `binary` can't include `--dangerously-skip-permissions`, in any spelling Go's flag parser accepts: Chargehand adds it itself, in bwrap mode only (AC7.2).
+- `extra_args` and the words of `binary` can't include `--dangerously-skip-permissions`, in any spelling Go's flag parser accepts: Chargehand adds it itself, in bwrap mode only (AC7.2). Nor can they include `--settings`, `--mode` or `--add-dir`, which widen what a worker may do without asking (§6.4.1).
 - `soft_deny_patterns` are still guesses: Phase 0 saw no soft-deny (docs/SPIKE.md P4). Replace them once a real notice is recorded. The second `auth_patterns` entry is agy's text when it has no usable login (docs/SPIKE.md P5b).
 - `extra` gate commands may use `{base}`, `{head}` and `{ws}`. Chargehand shell-quotes them before substituting.
 - Unknown keys are errors. A missing file means the defaults above, except that `verify.commands` empty is a `doctor` warning.
@@ -704,8 +704,9 @@ Each worker runs as follows:
 - The environment is the one above, with the kind's own fixed variables instead of agy's.
 - The result has `status` `SUCCESS` or `ERROR`.
 
-Each kind's `binary` and `extra_args` can't carry these flags, in any spelling with or without `=`, because Chargehand sets them or they widen what a worker may do without asking:
-- codex: `--dangerously-bypass-approvals-and-sandbox`, `--yolo`, `--sandbox`, `-s`, `--full-auto`, `--ask-for-approval` and `-a`, and a `-c`/`--config` override of `approval_policy`, `sandbox_mode` or `sandbox_workspace_write`, its value the next word or joined to the flag;
+Each kind's `binary` and `extra_args` can't carry these flags, in any spelling with or without `=`, because Chargehand sets them, they widen what a worker may do without asking, or they write the human's config:
+- agy (§6.4), with one dash or two, as Go's flag package takes them: `--dangerously-skip-permissions`; `--settings` and `--mode`, which can change its permissions for the session; and `--add-dir`;
+- codex: `--dangerously-bypass-approvals-and-sandbox`, `--yolo`, `--sandbox`, `-s`, `--full-auto`, `--ask-for-approval` and `-a`; `--trust`, which saves the project's trust in the human's `config.toml` for later sessions too; and a `-c`/`--config` override of `approval_policy`, `sandbox_mode` or `sandbox_workspace_write`, its value the next word or joined to the flag;
 - claude: `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--permission-mode`, `--allowedTools`, `--allowed-tools`, `--disallowedTools`, `--disallowed-tools`, `--settings`, `--permission-prompt-tool`, `--add-dir` and `--mcp-config`;
 - gemini: `--yolo`, `-y`, `--approval-mode` and `--allowed-tools`.
 

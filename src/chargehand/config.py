@@ -430,10 +430,16 @@ def parse(text: str, source: str = FILENAME) -> Config:
         binary_words = shlex.split(config.worker.binary)
     except ValueError as e:
         raise ConfigError(f"{source}: [worker] binary doesn't split into words: {e}") from None
-    if any(_SKIP_PERMISSIONS.fullmatch(w) for w in (*binary_words, *config.worker.extra_args)):
+    words = (*binary_words, *config.worker.extra_args)
+    if any(_SKIP_PERMISSIONS.fullmatch(w) for w in words):
         raise ConfigError(
             f"{source}: [worker] binary and extra_args can't pass "
             "--dangerously-skip-permissions; Chargehand adds it in bwrap mode only"
+        )
+    if (word := _kind_flag("agy", words)) is not None:
+        raise ConfigError(
+            f"{source}: [worker] binary and extra_args can't pass {word!r}; Chargehand sets "
+            "the agy approval flags itself, in bwrap mode only (AC7.2)"
         )
     if config.worker.prompt_via == "stream" and config.worker.stdin_mode == "pty":
         raise ConfigError(
@@ -523,12 +529,14 @@ _KIND_DEFAULTS: dict[str, dict[str, object]] = {
     },
 }
 # The approval and sandbox flags Chargehand sets itself, and the ones that widen what a
-# worker may do without asking, which no config may pass (AC7.2).
+# worker may do without asking, which no config may pass (AC7.2). agy's --settings and
+# --mode can change its permissions for the session, and --add-dir what it may reach.
+# codex's --trust saves the project's trust in the human's config.toml, for later sessions.
 _KIND_FLAGS = {
-    "agy": _SKIP_PERMISSIONS,
+    "agy": re.compile(r"--?(dangerously-skip-permissions|settings|mode|add-dir)(=.*)?"),
     "codex": re.compile(
-        r"--(dangerously-bypass-approvals-and-sandbox|yolo|sandbox|full-auto|ask-for-approval)"
-        r"(=.*)?|-[sa].*"
+        r"--(dangerously-bypass-approvals-and-sandbox|yolo|sandbox|full-auto|ask-for-approval"
+        r"|trust)(=.*)?|-[sa].*"
     ),
     "claude": re.compile(
         r"--((allow-)?dangerously-skip-permissions|permission-mode|allowedTools|allowed-tools"
