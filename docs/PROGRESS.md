@@ -652,3 +652,38 @@ Append one entry per session, newest at the bottom. Keep each entry short and fa
   - New tools: `models` (never `--refresh`, which runs the agent's CLI) and `pick` (writes only the state root, and isn't interrupted by a cancel).
 - **Verification:** `make check` exited 0 (1077 passed). `tests/test_mcp.py` has 11 tests.
 - **Exact next step:** have the human review and merge PR #13, then lead a real feature from Codex through the server.
+
+### 2026-12-22 — Phase 6 follow-up: the third review's open findings
+- **Done:** on `fix-phase-6-minor-findings`, cut from `origin/main` at cb06667:
+  - 9da9a8d: gemini workers get `GEMINI_CLI_TRUST_WORKSPACE=true`. Otherwise, with folder trust on, headless gemini exits in every run clone.
+  - 82b4861: a supervisor that's stopped, by a signal or an error, checks what its worker left before giving up. Config the worker left fails the run with `worker_error`.
+  - 8ddb5ac: the supervisor records its guard in `guard.json`. For a lost supervisor, `reap_lost` and `cancel` run the check late, once no other run's worker can write there. A late check moves files aside and warns, and never changes the run's state or reason.
+  - e369fa5: `doctor --live` takes a run's locks and checks after its prompt. While a run holds the locks, it warns instead of sending the prompt.
+  - 19b12cb and b45559d: gemini also guards `AGENTS.md` and `CONTEXT.md`. A new agent key, `config_files`, names other files, by file name only.
+  - 8a9c5b1 and bcba5f5:
+    - agy's `--settings`, `--mode` and `--add-dir`, and codex's `--trust`, are refused in `binary` and `extra_args`.
+    - bcba5f5 fixes a test that used `--add-dir` as a sample.
+  - 8e4f810 and 7a6abc2, SPEC:
+    - codex's result line;
+    - a §6.5 note that a file the human makes at a guarded path during a run is moved aside too;
+    - agy's state directory, per ADR 0003;
+    - §4.2's stale `--settings` note.
+- **Verification:**
+  - `make check` exited 0 at the tip.
+  - Each new test failed on the code before its fix.
+  - 8a9c5b1 and 8e4f810 each fail `test_argv_with_model_effort_and_extra_args`, which bcba5f5 fixes. Folding that fix in needed a history rewrite, which auto mode blocked.
+- **Decisions and why:**
+  - **A late check leaves the run's state alone:** it can't tell the worker's files from any made since.
+  - **`config_files` takes file names only:** the worker can make a subdirectory a symlink, which would send the check outside the sandbox.
+  - **`--settings` is refused:** it was the untested way to give agy an API key, so the human sets `modelProvider` in agy's own settings.
+  - **`--add-dir` is refused for agy too,** as it already was for claude.
+- **Deviations from the spec:** none.
+- **Open issues:**
+  - **agy's state directory has no guarded list.** ADR 0003's follow-up needs a live agy run.
+  - **A gap in the late check:**
+    - It happens when a supervisor is killed by SIGKILL or the OOM killer while another run of the same agent waits for the locks.
+    - The waiting run takes the locks before any `reap_lost`, so its worker sees what the lost worker left as existing config.
+    - The late check moves it aside only after that run ends.
+  - **gemini's docs disagree** on whether folder trust is on by default. The variable covers both.
+- **Quota:** no agy prompts. No real agent CLI ran.
+- **Exact next step:** have the human review and merge this PR.
