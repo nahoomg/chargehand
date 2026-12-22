@@ -32,7 +32,12 @@ KIND_ENV = {
     # Otherwise agy starts a self-updater that leaves the group and outlives the run.
     "agy": {"AGY_CLI_DISABLE_AUTO_UPDATE": "true"},
     "claude": {"DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"},
-    "gemini": {"GEMINI_SANDBOX": "false"},  # Chargehand's sandbox stands in for Gemini's own
+    "gemini": {
+        "GEMINI_SANDBOX": "false",  # Chargehand's sandbox stands in for Gemini's own
+        # With folder trust on, headless gemini exits in an untrusted folder, which every
+        # run clone is. This trusts the clone for the session only, inside the sandbox.
+        "GEMINI_CLI_TRUST_WORKSPACE": "true",
+    },
 }
 _PLACEHOLDER = re.compile(r"\{(prompt_file|result_file|schema_file)\}")
 

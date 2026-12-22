@@ -370,6 +370,17 @@ def test_ac3_1_a_worker_gets_only_its_own_key(monkeypatch):
     assert adapter.worker_env(kind_settings("gemini"), "calc-01-a1")["GEMINI_SANDBOX"] == "false"
 
 
+def test_ac10_4_a_gemini_worker_trusts_its_run_clone():
+    # With folder trust on, headless gemini exits with FatalUntrustedWorkspaceError in an
+    # untrusted folder, and every run clone is one. The variable trusts the clone for that
+    # session only (geminicli.com/docs/cli/trusted-folders/).
+    for kind in KINDS:
+        env = adapter.worker_env(kind_settings(kind), "calc-01-a1")
+        assert (env.get("GEMINI_CLI_TRUST_WORKSPACE") == "true") == (kind == "gemini"), kind
+    setup = adapter.base_env(kind_settings("gemini"), "calc-01-a1")
+    assert "GEMINI_CLI_TRUST_WORKSPACE" not in setup  # only the worker runs gemini
+
+
 SOFT = {"agy": "permission_denied", "claude": "permission_denied", "command": "permission_denied"}
 OUTCOMES = {
     "ok": {},

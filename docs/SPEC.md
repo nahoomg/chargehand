@@ -752,7 +752,9 @@ Each kind's `binary` and `extra_args` can't carry these flags, in any spelling w
 <gemini> -p <brief text> --output-format stream-json [--model <model>] --approval-mode yolo <extra_args...>
 ```
 - It runs in bwrap mode only (AC10.6).
-- **Environment:** it adds `GEMINI_SANDBOX=false`, because Chargehand's sandbox stands in for Gemini's own.
+- **Environment:** it adds these variables:
+  - `GEMINI_SANDBOX=false`, because Chargehand's sandbox stands in for Gemini's own.
+  - `GEMINI_CLI_TRUST_WORKSPACE=true`. With folder trust on, headless gemini exits with `FatalUntrustedWorkspaceError` in a folder that isn't trusted, and no run clone is. The variable trusts the clone for that session only, and nothing is saved to `trustedFolders.json`. The clone's own settings, `.env` and MCP servers then load, as they do with folder trust off, inside the sandbox.
 - **Result:** the `type: result` event. `SUCCESS` when its `status` is `success`; otherwise `ERROR`, with its error's message.
 - **Structured output:** the response is the assistant `message` events' `content`, joined. `structured_output` is the last JSON object in it, bare or in a `json` fence.
 - **Usage:** from the result's `stats`:
