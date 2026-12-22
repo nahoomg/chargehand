@@ -353,26 +353,19 @@ class Supervisor:
             return sandbox.Guard()
         fds: list[int] = []
         stack.callback(sandbox.unlock, fds)
-        held: dict[Path, int] | None = None
-        waiting = False
-        while True:
-            guard = adapter.guarded(cfg, agent)
-            wanted = sandbox.lock_modes(guard, agent.state_dirs)
-            if held is not None and sandbox.covers(held, wanted):
-                return guard
-            sandbox.unlock(fds)
-            fds.clear()
-            taken = sandbox.lock(wanted)
-            if taken is None:
-                if self.canceled():
-                    return None
-                if not waiting:
-                    log("waiting for another run's worker, which can write where this one can")
-                    waiting = True
-                time.sleep(LOCK_POLL)
-                continue
-            fds.extend(taken)
-            held = wanted  # the guard is worked out again, now under the locks
+        waited = False
+
+        def wait() -> bool:
+            nonlocal waited
+            if self.canceled():
+                return False
+            if not waited:
+                log("waiting for another run's worker, which can write where this one can")
+                waited = True
+            time.sleep(LOCK_POLL)
+            return True
+
+        return sandbox.hold(lambda: adapter.guarded(cfg, agent), agent.state_dirs, fds, wait)
 
     def planted(self, command: adapter.WorkerCommand) -> str | None:
         """Why the run fails if the worker created config its CLI would load on the host,

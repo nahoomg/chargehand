@@ -405,6 +405,34 @@ def lock(modes: Mapping[Path, int]) -> list[int] | None:
     return [fd for fd, _, _ in held.values()]
 
 
+def hold(
+    work_out: Callable[[], Guard],
+    state_dirs: Sequence[Path],
+    fds: list[int],
+    wait: Callable[[], bool],
+) -> Guard | None:
+    """`work_out()`, a worker's guard, worked out under the locks of lock_modes, which
+    `fds` then holds for the caller to unlock once the check after the worker is done
+    (SPEC §6.5). While another run holds one of them, `wait()` waits a while and returns
+    True to try again, or returns False to give up, and then this returns None.
+    """
+    held: Mapping[Path, int] | None = None
+    while True:
+        guard = work_out()
+        wanted = lock_modes(guard, state_dirs)
+        if held is not None and covers(held, wanted):
+            return guard
+        unlock(fds)
+        fds.clear()
+        taken = lock(wanted)
+        if taken is None:
+            if not wait():
+                return None
+            continue
+        fds.extend(taken)
+        held = wanted  # the guard is worked out again, now under the locks
+
+
 def covers(held: Mapping[Path, int], wanted: Mapping[Path, int]) -> bool:
     """Whether the locks `held` are all those that `wanted` asks for, or stronger."""
     return all(held.get(path) in (mode, fcntl.LOCK_EX) for path, mode in wanted.items())
