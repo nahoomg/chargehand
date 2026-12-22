@@ -96,7 +96,10 @@ def dispatch(
         active = [run_agent(r) for r in view.runs if r.state in state.ACTIVE_STATES]
         chosen = _run_agent(repo, config, ticket, agent_name, active)
         agent = models.apply(repo, chosen)  # UI-PLAN §5.8
-        _refuse_agent(config, agent, choice, view.runs)
+        active_runs = [
+            (r.run_id, run_agent(r)) for r in view.runs if r.state in state.ACTIVE_STATES
+        ]
+        refuse_agent(config, agent, choice, active_runs)
         if (ends := cooldown.until(repo, account=account_of(agent))) is not None:
             raise RefusedError(f"a quota cooldown for {agent.name} runs until {ends}")
         prefix = config.integration.branch_prefix
@@ -253,12 +256,15 @@ def agent_slots(repo: Repo, config: Config, active: Sequence[str]) -> list[Agent
     return found
 
 
-def _refuse_agent(
-    config: Config, agent: Agent, choice: sandbox.Choice, all_runs: Sequence[state.Run]
+def refuse_agent(
+    config: Config,
+    agent: Agent,
+    choice: sandbox.Choice,
+    active: Sequence[tuple[str, str]],
 ) -> None:
-    """AC10.3's slots, AC10.5's key and AC10.6's sandbox, for a run of `agent`."""
-    active = [run for run in all_runs if run.state in state.ACTIVE_STATES]
-    own = [run.run_id for run in active if run_agent(run) == agent.name]
+    """AC10.3's slots, AC10.5's key and AC10.6's sandbox, for a run of `agent`. `active`
+    holds the id and agent of each active run (and running ask, AC11.4)."""
+    own = [run_id for run_id, name in active if name == agent.name]
     if len(own) >= agent.max_parallel:
         raise RefusedError(
             f"no free slot for {agent.name}: its max_parallel is {agent.max_parallel} "
@@ -267,7 +273,7 @@ def _refuse_agent(
     if config.agents.max_parallel and len(active) >= config.agents.max_parallel:
         raise RefusedError(
             f"no free slot: [agents] max_parallel is {config.agents.max_parallel} "
-            f"and these runs are active: {', '.join(run.run_id for run in active)}"
+            f"and these runs are active: {', '.join(run_id for run_id, _ in active)}"
         )
     if agent.auth == "api_key" and not os.environ.get(agent.api_key_env):
         raise RefusedError(
@@ -311,6 +317,7 @@ def stop_worker(run: state.Run) -> None:
         proc.kill_marked_group(run.worker_pgid, "CHARGEHAND_RUN_ID", run.run_id)
 
 
+ADVICE_NOTES = "advice.md"  # the review agent's notes (AC11.6, delegate.ADVICE_NOTES)
 CANCEL_WAIT = 20.0  # seconds that cancel waits for the supervisor to stop the run
 POLL = 0.25  # seconds between looks at the run records while waiting
 
@@ -510,11 +517,18 @@ def _gates_view(run: state.Run, run_dir: Path) -> str:
 
 def _review_view(run: state.Run, run_dir: Path) -> str:
     """The lead's verdict and its notes (written by `review`, Phase 3)."""
+    advice = ""
+    if run.advice is not None:  # the review agent's, which only advises (AC11.6)
+        advice = "advice: " + json.dumps(run.advice, indent=2) + "\n"
+        notes_path = run_dir / ADVICE_NOTES
+        if notes_path.is_file():
+            advice += _file_view(run, notes_path).rstrip("\n") + "\n"
+        advice += "\n"
     review = _json_file(run_dir / paths.REVIEW)
     if review is None:
-        return f"{run.run_id} has no review yet\n"
+        return f"{advice}{run.run_id} has no review yet\n"
     notes = _file_view(run, run_dir / paths.REVIEW_NOTES)
-    return json.dumps(review, indent=2) + "\n" + notes
+    return advice + json.dumps(review, indent=2) + "\n" + notes
 
 
 @dataclass(frozen=True)

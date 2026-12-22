@@ -22,6 +22,7 @@ from chargehand import (
     classify,
     config,
     cooldown,
+    delegate,
     doctor,
     integrate,
     lead,
@@ -236,11 +237,40 @@ def build_parser() -> argparse.ArgumentParser:
     sub = command("doctor", cmd_doctor, "check tools, config, sandbox and agy")
     sub.add_argument("--live", action="store_true", help="also send agy one tiny real prompt")
     command("mcp", cmd_mcp, "serve this repository to an MCP client over stdio")
+    sub = command("ask", cmd_ask, "run a one-off task on an agent with a skill, no gates or merge")
+    sub.add_argument("skill", help="the skill it needs, like image or research")
+    sub.add_argument("task", help="what to do")
+    sub.add_argument(
+        "--input", action="append", default=[], type=Path, metavar="FILE", help="repeatable"
+    )
+    sub.add_argument("--agent", metavar="A", help="the agent to ask (default: routed by skill)")
+    sub.add_argument("--wait", action="store_true", help="wait until it ends")
+    sub.add_argument(
+        "--timeout",
+        type=_duration,
+        default=delegate.WAIT_TIMEOUT,
+        metavar="D",
+        help="with --wait, give up after D (default 30m)",
+    )
+    sub = command("answer", cmd_answer, "print an ask's state, answer and files")
+    sub.add_argument("ask_id", metavar="ID")
+    sub.add_argument("--wait", action="store_true", help="wait until it ends")
+    sub.add_argument(
+        "--timeout",
+        type=_duration,
+        default=delegate.WAIT_TIMEOUT,
+        metavar="D",
+        help="with --wait, give up after D (default 30m)",
+    )
     # The supervisor's entry point (SPEC §5). Without help= it stays out of the listing.
     sub = commands.add_parser("_supervise")
     _add_global_options(sub)
     sub.add_argument("run_id")
     sub.set_defaults(handler=cmd_supervise)
+    sub = commands.add_parser("_ask")  # an ask's runner (SPEC §6.10)
+    _add_global_options(sub)
+    sub.add_argument("ask_id")
+    sub.set_defaults(handler=cmd_ask_runner)
     return parser
 
 
@@ -821,6 +851,45 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     protocol = sys.stdout.buffer
     sys.stdout = sys.stderr  # stdout carries protocol messages only (SPEC §4.9)
     return mcp.serve(repo, sys.stdin.buffer, protocol)
+
+
+def _print_ask(ask: delegate.Ask, as_json: bool) -> None:
+    if as_json:
+        _print_json(ask.to_json())
+        return
+    print(f"ask: {ask.ask_id}")
+    end = f" ({ask.reason}: {ask.detail})" if ask.reason else ""
+    print(f"state: {ask.state}{end}")
+    print(f"answer: {ask.answer or '-'}")
+    for path in ask.files:
+        print(f"file: {path}")
+
+
+def cmd_ask(args: argparse.Namespace) -> int:
+    repo = _repo(args)
+    cfg = config.load(repo.root)
+    ask = delegate.start(repo, cfg, args.skill, args.task, args.input, args.agent)
+    timed_out = False
+    if args.wait:
+        ask, timed_out = delegate.wait(repo, ask.ask_id, args.timeout)
+    _print_ask(ask, args.json)
+    return EXIT_TIMEOUT if timed_out else 0
+
+
+def cmd_answer(args: argparse.Namespace) -> int:
+    repo = _repo(args)
+    if args.wait:
+        ask, timed_out = delegate.wait(repo, args.ask_id, args.timeout)
+    else:
+        ask, timed_out = delegate.read(repo, args.ask_id), False
+    _print_ask(ask, args.json)
+    return EXIT_TIMEOUT if timed_out else 0
+
+
+def cmd_ask_runner(args: argparse.Namespace) -> int:
+    if not delegate.ASK_ID.fullmatch(args.ask_id):
+        raise UsageError(f"not an ask id: {args.ask_id!r}")
+    return delegate.main(_repo(args), args.ask_id)
 
 
 def cmd_supervise(args: argparse.Namespace) -> int:

@@ -94,7 +94,9 @@ def build(
     schema = run_dir / paths.SCHEMA
     if agent.kind == "codex":  # OpenAI's strict structured outputs (SPEC §6.4.1)
         schema = run_dir / paths.STRICT_SCHEMA
-        schema.write_text(json.dumps(brief.strict_schema(), indent=2) + "\n", encoding="utf-8")
+        given = json.loads((run_dir / paths.SCHEMA).read_text(encoding="utf-8"))
+        strict = brief.strict_schema(given)  # an ask's or a review's, too (SPEC §6.10)
+        schema.write_text(json.dumps(strict, indent=2) + "\n", encoding="utf-8")
     argv, input_text = _ARGV[agent.kind](agent, config, run_dir, brief_text, mode)
     out = None
     if agent.kind == "command":  # where it writes its result, writable in its sandbox
