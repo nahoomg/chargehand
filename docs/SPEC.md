@@ -571,10 +571,10 @@ The brief names the result's fields itself. With `--json-schema`, agy enforces t
 | `usage` | `since?` | `usage [--since D]` |
 | `models` | `agent?` | `models [--agent A]` (never `--refresh`) |
 | `pick` | `agent`, `model?`, `effort?`, `clear?` | `pick A [--model M] [--effort E] [--clear]` |
-| `ask` | `skill`, `task`, `inputs?` (paths in the repository), `agent?`, `wait?`, `timeout_seconds?` (30m, at most 1h) | `ask SKILL TASK [--input P]... [--agent A] [--wait --timeout Ns]` |
+| `ask` | `skill`, `task`, `inputs?` (paths relative to the repository), `agent?` | `ask SKILL TASK [--input P]... [--agent A]`, which returns once the ask has started; it finishes even when canceled |
 | `answer` | `ask`, `wait?`, `timeout_seconds?` (30m, at most 1h) | `answer ID [--wait --timeout Ns]` |
 
-A call's child gets 15 minutes, `accept` an hour (a merged verify), and `wait`, `run`, and `ask` and `answer` with `wait`, their timeout plus a minute; `proc` kills a child that runs over. The result's `meaning` is `error` (1), `usage` (2), `timeout` (3), `refused` (4), `conflict` (5) or `stopped` (128+N). Calls run on their own threads, so `ping` and quick tools are answered while `wait` or `run` blocks, and `notifications/cancelled` stops a call (AC14.5). Clients have their own tool timeouts: give the server one longer than the longest `wait` or `run` you'll ask for (README).
+A call's child gets 15 minutes, `accept` an hour (a merged verify), and `wait`, `run` and `answer` with `wait` their timeout plus a minute; `proc` kills a child that runs over. The result's `meaning` is `error` (1), `usage` (2), `timeout` (3), `refused` (4), `conflict` (5) or `stopped` (128+N). Calls run on their own threads, so `ping` and quick tools are answered while `wait` or `run` blocks, and `notifications/cancelled` stops a call (AC14.5). Clients have their own tool timeouts: give the server one longer than the longest `wait` or `run` you'll ask for (README).
 
 ## 5. Architecture
 
