@@ -270,6 +270,16 @@ def test_ac10_1_bad_agent_tables_rejected(text, message):
         config.parse(text)
 
 
+@pytest.mark.parametrize("name", ["/etc/x", "../x", "a/../../x", "~/.bashrc", "", "."])
+def test_ac10_1_config_files_stay_in_the_state_directories(name):
+    text = f'[agents.g]\nkind = "gemini"\nconfig_files = ["{name}"]\n'
+    with pytest.raises(ConfigError, match="isn't a path in the state directories"):
+        config.parse(text)
+    ok = '[agents.g]\nkind = "gemini"\nconfig_files = ["AGENTS.md", "notes/me.md"]\n'
+    assert config.parse(ok).agents.get("g").config_files == ("AGENTS.md", "notes/me.md")
+    assert config.parse('[agents.g]\nkind = "gemini"\n').agents.get("g").config_files == ()
+
+
 @pytest.mark.parametrize(
     ("kind", "flag"),
     [

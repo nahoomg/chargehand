@@ -187,6 +187,8 @@ class Agent:
     soft_deny_patterns: tuple[str, ...]
     quota_patterns: tuple[str, ...]
     auth_patterns: tuple[str, ...]
+    # More names in state_dirs that its CLI loads as config, guarded like its kind's (§6.5).
+    config_files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -464,6 +466,7 @@ _COMMON_KEYS = frozenset(
         "extra_args",
         "skills",
         "state_dirs",
+        "config_files",
         "soft_deny_patterns",
         "quota_patterns",
         "auth_patterns",
@@ -567,6 +570,15 @@ def _skills(where: str, value: object) -> tuple[str, ...]:
     return names
 
 
+def _config_files(where: str, value: object) -> tuple[str, ...]:
+    names = _texts(where, value)
+    for name in names:
+        path = Path(name)
+        if not path.parts or path.is_absolute() or ".." in path.parts or name.startswith("~"):
+            raise ConfigError(f"{where}: {name!r} isn't a path in the state directories")
+    return names
+
+
 _AGENT_KEYS: dict[str, Converter] = {
     "binary": _word,
     "args": _texts,
@@ -582,6 +594,7 @@ _AGENT_KEYS: dict[str, Converter] = {
     "extra_args": _texts,
     "skills": _skills,
     "state_dirs": _paths,
+    "config_files": _config_files,
     "keyring": _flag,
     "soft_deny_patterns": _patterns,
     "quota_patterns": _patterns,
@@ -697,6 +710,7 @@ def _agent(name: str, values: dict, raw: dict, source: str) -> Agent:
         "extra_args": [],
         "skills": ["code"],
         "state_dirs": [raw["sandbox"]["agy_state_dir"]] if kind == "agy" else [],
+        "config_files": [],
         "keyring": kind == "agy",  # codex and gemini only on request, for its risk
         **{key: _TEMPLATE_WORKER[key] for key in _PATTERN_KEYS},
         **_KIND_DEFAULTS.get(kind, {}),
