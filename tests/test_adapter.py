@@ -59,10 +59,17 @@ def test_argv_with_model_effort_and_extra_args(run_dir):
     worker = {
         "model": "gemini-4-hydrogen-high",
         "effort": "high",
-        "extra_args": ["--add-dir", "/x"],
+        "extra_args": ["--log-file", "/x"],
     }
     argv = adapter.build(settings(worker=worker), "calc-01-a1", run_dir, "scoped").argv
-    assert argv[-6:] == ("--model", "gemini-4-hydrogen-high", "--effort", "high", "--add-dir", "/x")
+    assert argv[-6:] == (
+        "--model",
+        "gemini-4-hydrogen-high",
+        "--effort",
+        "high",
+        "--log-file",
+        "/x",
+    )
 
 
 def test_stream_input_drops_the_prompt_flag(run_dir):
