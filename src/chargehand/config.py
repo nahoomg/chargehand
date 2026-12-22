@@ -65,6 +65,9 @@ test_patterns = ['^\s*(async\s+)?def test_', '^\s*#\[(tokio::)?test\]', '^\s*(it
 gitleaks = "required"
 extra = []
 
+[review]
+agent = ""
+
 [pricing]
 input_per_mtok = 0.0
 output_per_mtok = 0.0
@@ -139,6 +142,11 @@ class Gates:
 
 
 @dataclass(frozen=True)
+class Review:
+    agent: str  # the agent that gives advice once a run's gates pass (AC11.6); "" for none
+
+
+@dataclass(frozen=True)
 class Pricing:
     input_per_mtok: float
     output_per_mtok: float
@@ -209,6 +217,7 @@ class Config:
     verify: Verify
     limits: Limits
     gates: Gates
+    review: Review
     pricing: Pricing
     agents: Agents
 
@@ -392,6 +401,7 @@ _SECTIONS: dict[str, tuple[type, dict[str, Converter]]] = {
         },
     ),
     "gates": (Gates, {"gitleaks": _choice("required", "optional"), "extra": _texts}),
+    "review": (Review, {"agent": _text}),
     "pricing": (Pricing, {"input_per_mtok": _price, "output_per_mtok": _price}),
 }
 
@@ -422,6 +432,10 @@ def parse(text: str, source: str = FILENAME) -> Config:
         }
         sections[section] = cls(**values)
     config = Config(**sections, agents=_agents(given, raw, sections, source))
+    if config.review.agent and config.agents.get(config.review.agent) is None:
+        raise ConfigError(
+            f"{source}: [review] agent names {config.review.agent!r}, which isn't an agent"
+        )
     if config.worker.auth == "api_key" and not config.worker.api_key_env:
         raise ConfigError(f'{source}: [worker] auth = "api_key" needs api_key_env')
     try:
