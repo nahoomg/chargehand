@@ -422,7 +422,7 @@ def test_ac10_3_each_agent_has_its_own_slots(toy, capsys, monkeypatch):
         return json.loads(out)["slots_free"]
 
     assert slots() == 1 + 2  # claude's one and mine's two; agy's one is taken
-    code, _, err = run_cli(capsys, "--repo", toy, "dispatch", "calc/02")
+    code, _, err = run_cli(capsys, "--repo", toy, "dispatch", "calc/02", "--agent", "agy")
     assert (code, err) == (
         4,
         "chargehand: no free slot for agy: its max_parallel is 1 and these runs of it are "
