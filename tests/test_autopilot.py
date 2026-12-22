@@ -65,11 +65,19 @@ def test_ac12_1_drives_the_toy_feature_waking_only_for_reviews(tmp_path, capsys)
         assert len(wakes) < 8, wakes
     assert out["integration_branch"] == INTEGRATION and out["base"] == "main"
     assert started[:3] == ["calc-01-a1", "calc-02-a1", "calc-03-a1"]
-    # calc/03 conflicts with calc/02 on calc.py, so it goes again without the lead asking.
-    assert started[3:] == ["calc-03-a2"]
+    # calc/02 and calc/03 conflict on calc.py. The one accepted second conflicts, so it
+    # goes again without the lead asking. Which one that is depends on which reaches
+    # review first.
+    assert started[3:] in (["calc-03-a2"], ["calc-02-a2"])
+    again = started[3]
+    first = "calc-02-a1" if again == "calc-03-a2" else "calc-03-a1"
     subjects = git(toy, "log", "--merges", "--format=%s", INTEGRATION).splitlines()
     assert sorted(subjects) == sorted(
-        ["Merge calc/01 (calc-01-a1)", "Merge calc/02 (calc-02-a1)", "Merge calc/03 (calc-03-a2)"]
+        [
+            "Merge calc/01 (calc-01-a1)",
+            f"Merge {first[:4]}/{first[5:7]} ({first})",
+            f"Merge {again[:4]}/{again[5:7]} ({again})",
+        ]
     )
 
 
