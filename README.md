@@ -107,6 +107,7 @@ Cursor and Claude Desktop take the same `command` and `args` in their MCP settin
 - `[setup]` and `[verify]`: commands run in each clone, inside the sandbox.
 - `[limits]`: attempts per ticket, the size of a change, forbidden paths, and what counts as a test.
 - `[gates]`: `gitleaks = "required"` or `"optional"`, and extra gate commands.
+- `[agents.<name>]`: more agents (codex, claude with an API key, gemini, or your own command), each with `skills` that tickets' `Needs:` labels are routed by. `[review] agent` adds an advisory cross-review. See [docs/AGENTS.md](docs/AGENTS.md) for each agent's setup, an image agent, `chargehand ask`, and best of two (`dispatch --agents a,b`).
 
 ## Safety model
 - **Sandbox.** In `bwrap` mode, the default wherever bubblewrap's probe passes, the worker and every command from the repository (setup, verify, extra and the merged verify) run with:
