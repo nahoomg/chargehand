@@ -19,6 +19,7 @@ from chargehand import (
     paths,
     proc,
     review,
+    runs,
     sandbox,
     state,
     workspace,
@@ -35,6 +36,7 @@ DETAIL_PATHS = 5  # conflicting paths named in run.json's detail; feedback.md na
 class Accepted:
     run: state.Run
     log: tuple[str, ...]  # `git log --oneline <base>..<integration branch>`, newest first
+    warnings: tuple[str, ...] = ()
 
 
 def accept(repo: Repo, cfg: Config, run_id: str) -> Accepted:
@@ -72,8 +74,10 @@ def accept(repo: Repo, cfg: Config, run_id: str) -> Accepted:
                         raise
                     continue  # the branch moved: merge again on its new head
                 done = state.transition(repo, run_id, "integrated", integrated_sha=new)
+                dropped = runs.discard_pair(repo, done)  # best of two (AC11.7)
                 since = gitx.commit_of(repo.root, cfg.integration.base) or run.base_sha
-                return Accepted(done, tuple(gitx.log_oneline(repo.root, since, new, LOG_LINES)))
+                log = tuple(gitx.log_oneline(repo.root, since, new, LOG_LINES))
+                return Accepted(done, log, (dropped,) if dropped else ())
     raise ChargehandError(f"{run.integration_branch} kept moving during accept; try again")
 
 

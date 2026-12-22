@@ -36,7 +36,7 @@ OUT_RESULT = "result.json"  # in OUT: its {result_file}
 MERGED = "merged"
 
 # `<feature>-<NN>-a<k>` (SPEC §3.1). Checked before a run id from the command line becomes a path.
-RUN_ID = re.compile(r"[a-z0-9][a-z0-9-]*-\d{2,3}-a[1-9]\d*")
+RUN_ID = re.compile(r"[a-z0-9][a-z0-9-]*-\d{2,3}-a[1-9]\d*(?:-b)?")  # -b: AC11.7
 
 
 def state_home() -> Path:

@@ -115,8 +115,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("ticket", help="feature/NN, or NN with --feature")
     sub.add_argument("--feature", metavar="F")
     sub.add_argument("--note-file", type=Path, metavar="P", help="a note for the worker's brief")
-    sub.add_argument(
-        "--agent", metavar="A", help="the agent to run it (default: the ticket's, or the default)"
+    agents = sub.add_mutually_exclusive_group()
+    agents.add_argument(
+        "--agent", metavar="A", help="the agent to run it (default: the ticket's, or routed)"
+    )
+    agents.add_argument(
+        "--agents",
+        metavar="A,B",
+        help="run it on two agents at once; accepting one drops the other",
     )
     sub = command("run", cmd_run, "dispatch, wait and retry until a decision point (autopilot)")
     sub.add_argument("--feature", required=True, metavar="F")
@@ -447,12 +453,20 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
     repo = _repo(args)
     cfg = config.load(repo.root)
     note = None if args.note_file is None else _read_text(args.note_file, "note")
-    run_id, warnings = runs.dispatch(repo, cfg, args.ticket, args.feature, note, args.agent)
+    if args.agents is not None:
+        names = [name.strip() for name in args.agents.split(",")]
+        run_ids, warnings = runs.dispatch_pair(repo, cfg, args.ticket, args.feature, note, names)
+    else:
+        run_id, warnings = runs.dispatch(repo, cfg, args.ticket, args.feature, note, args.agent)
+        run_ids = [run_id]
     _warn(warnings)
     if args.json:
-        _print_json({"run": run_id})
+        _print_json(
+            {"run": run_ids[0], "runs": run_ids} if len(run_ids) > 1 else {"run": run_ids[0]}
+        )
     else:
-        print(run_id)
+        for run_id in run_ids:
+            print(run_id)
     return 0
 
 
@@ -626,6 +640,7 @@ def cmd_accept(args: argparse.Namespace) -> int:
                 print(path)
         raise
     done = accepted.run
+    _warn(list(accepted.warnings))
     if args.json:
         _print_json(
             {

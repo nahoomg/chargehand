@@ -159,7 +159,8 @@ def derive(
     statuses = {}
     for ticket in board.tickets:
         ticket_runs = tuple(sorted(by_ticket.get(ticket.id, ()), key=lambda r: r.attempt))
-        used = sum(1 for r in ticket_runs if counts_as_attempt(r))
+        # By attempt number: a best-of-two pair shares one (AC11.7).
+        used = len({r.attempt for r in ticket_runs if counts_as_attempt(r)})
         waiting = tuple(b for b in ticket.blocked_by if b not in done_ids)
         cyclic = ticket.id in board.in_cycle
         if ticket.id in done_ids:
