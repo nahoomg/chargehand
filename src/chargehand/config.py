@@ -579,11 +579,13 @@ def _skills(where: str, value: object) -> tuple[str, ...]:
 
 
 def _config_files(where: str, value: object) -> tuple[str, ...]:
+    """File names only, as in adapter.CONFIG_FILES. Each guarded path's directory is then a
+    state directory itself, which the worker can't swap for a symlink that sends the check
+    after it to a file outside its sandbox (SPEC §6.5)."""
     names = _texts(where, value)
     for name in names:
-        path = Path(name)
-        if not path.parts or path.is_absolute() or ".." in path.parts or name.startswith("~"):
-            raise ConfigError(f"{where}: {name!r} isn't a path in the state directories")
+        if name in ("", ".", "..") or "/" in name or "\0" in name:
+            raise ConfigError(f"{where}: {name!r} must be a file name, without /")
     return names
 
 

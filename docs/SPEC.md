@@ -303,7 +303,7 @@ An agent's name matches `[a-z][a-z0-9-]*`. The name `agy` is `[worker]`'s. Each 
 | `extra_args` | all | `[]` |
 | `skills` | all | `["code"]`, for Phase 7's routing |
 | `state_dirs` | all | `[sandbox] agy_state_dir` for agy, `~/.codex`, `~/.gemini`; `[]` for `claude` and `command`. Another agent's state directory inside one of these, like agy's inside `~/.gemini`, is hidden from the worker (§6.5) |
-| `config_files` | all | `[]`. More paths in the agent's state directories that its CLI loads as config, guarded like its kind's (§6.5). Each is relative, without `..`. A gemini agent lists each file its `context.fileName` setting names, other than `GEMINI.md`, `AGENTS.md` and `CONTEXT.md`: Chargehand never reads `settings.json` |
+| `config_files` | all | `[]`. More files in the agent's state directories that its CLI loads as config, guarded like its kind's (§6.5). Each is a file name, without `/`: a guarded file in a subdirectory could be sent elsewhere, since the worker can make that directory a symlink. A gemini agent lists each file its `context.fileName` setting names, other than `GEMINI.md`, `AGENTS.md` and `CONTEXT.md`: Chargehand never reads `settings.json` |
 | `keyring` | `codex`, `gemini` | `false`. `true` gives the worker the session bus filtered to the Secret Service, as agy has it, for a sign-in kept in the OS keyring. The worker can then read and change every unlocked keyring item, agy's sign-in included (ADR 0003), so `doctor` suggests it only when a sign-in fails |
 | `soft_deny_patterns`, `quota_patterns`, `auth_patterns` | all | the kind's (§6.4.1) |
 

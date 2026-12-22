@@ -270,13 +270,17 @@ def test_ac10_1_bad_agent_tables_rejected(text, message):
         config.parse(text)
 
 
-@pytest.mark.parametrize("name", ["/etc/x", "../x", "a/../../x", "~/.bashrc", "", "."])
-def test_ac10_1_config_files_stay_in_the_state_directories(name):
+# Nor a file in a subdirectory: the worker could make that directory a symlink to
+# anywhere, and the check after it would move the file there aside.
+@pytest.mark.parametrize(
+    "name", ["notes/me.md", "/etc/x", "../x", "~/.bashrc", "", ".", "..", "a\\u0000b"]
+)
+def test_ac10_1_config_files_are_file_names(name):
     text = f'[agents.g]\nkind = "gemini"\nconfig_files = ["{name}"]\n'
-    with pytest.raises(ConfigError, match="isn't a path in the state directories"):
+    with pytest.raises(ConfigError, match="must be a file name, without /"):
         config.parse(text)
-    ok = '[agents.g]\nkind = "gemini"\nconfig_files = ["AGENTS.md", "notes/me.md"]\n'
-    assert config.parse(ok).agents.get("g").config_files == ("AGENTS.md", "notes/me.md")
+    ok = '[agents.g]\nkind = "gemini"\nconfig_files = ["AGENTS.md", "INSTRUCTIONS.md"]\n'
+    assert config.parse(ok).agents.get("g").config_files == ("AGENTS.md", "INSTRUCTIONS.md")
     assert config.parse('[agents.g]\nkind = "gemini"\n').agents.get("g").config_files == ()
 
 

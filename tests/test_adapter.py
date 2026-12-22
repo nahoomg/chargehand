@@ -580,12 +580,12 @@ def test_ac7_1_a_worker_cant_leave_hooks_policies_skills_or_agents(run_dir, kind
         ("CONTEXT.md", {}),
         # Any other name it gives, which Chargehand can't read from settings.json.
         ("INSTRUCTIONS.md", {"config_files": ["INSTRUCTIONS.md"]}),
-        ("notes/me.md", {"config_files": ["notes/me.md"]}),
+        ("MORE.md", {"config_files": ["INSTRUCTIONS.md", "MORE.md"]}),
     ],
 )
 def test_ac7_1_a_worker_cant_leave_gemini_context_files(run_dir, name, settings):
     state_dir = Path.home() / ".gemini"
-    (state_dir / "notes").mkdir(parents=True)
+    state_dir.mkdir()
     (run_dir / "ws").mkdir()
     cfg = kind_settings("gemini", **settings)
     command = adapter.build(cfg, "calc-01-a1", run_dir, "bwrap", agent=cfg.agents.get("gemini"))
