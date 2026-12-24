@@ -680,10 +680,22 @@ Append one entry per session, newest at the bottom. Keep each entry short and fa
 - **Deviations from the spec:** none.
 - **Open issues:**
   - **agy's state directory has no guarded list.** ADR 0003's follow-up needs a live agy run.
-  - **A gap in the late check:**
-    - It happens when a supervisor is killed by SIGKILL or the OOM killer while another run of the same agent waits for the locks.
-    - The waiting run takes the locks before any `reap_lost`, so its worker sees what the lost worker left as existing config.
-    - The late check moves it aside only after that run ends.
+  - **A gap in the late check,** closed on 2026-12-24 by 8bfe179 (next entry). A run waiting for a lost run's locks took them before any `reap_lost`, so its worker saw what the lost worker left as existing config.
   - **gemini's docs disagree** on whether folder trust is on by default. The variable covers both.
 - **Quota:** no agy prompts. No real agent CLI ran.
 - **Exact next step:** have the human review and merge this PR.
+
+### 2026-12-24 — Phase 6 follow-up: CI's flake and the late-check gap
+- **Done:** on `fix-phase-6-minor-findings`:
+  - 601ab37: cherry-picked Phase 7's d9b1705. CI failed on e1207b1 in `test_ac12_1_drives_the_toy_feature_waking_only_for_reviews`, which assumed calc/02 reaches review before calc/03.
+  - 8bfe179: a supervisor whose locks include all of a lost run's, exclusive ones as exclusive, runs that run's config check before it works out its own guard. What the check found replaces the lost run's `guard.json`, and `reap_lost` reports it with that run.
+- **Verification:**
+  - `make check` exited 0 before each commit, and at the tip (1107 passed).
+  - The new regression test failed on the code before 8bfe179: the waiting run's worker saw the `AGENTS.md` and `config.toml` that the lost worker planted.
+- **Decisions and why:** a run checks a lost run's paths only when its locks own that run's guard (`sandbox.owns`). Holding them shared can't show that no other worker writes there.
+- **Deviations from the spec:** none.
+- **Open issues:**
+  - `doctor --live` doesn't run a lost run's check before its prompt.
+  - A run whose locks don't own a lost run's guard leaves that check to `reap_lost`, as before.
+- **Quota:** no agy prompts. No real agent CLI ran.
+- **Exact next step:** have the human review and merge PR #15.
