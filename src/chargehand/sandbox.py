@@ -410,11 +410,14 @@ def hold(
     state_dirs: Sequence[Path],
     fds: list[int],
     wait: Callable[[], bool],
+    on_lock: Callable[[Mapping[Path, int]], None] = lambda held: None,
 ) -> Guard | None:
     """`work_out()`, a worker's guard, worked out under the locks of lock_modes, which
     `fds` then holds for the caller to unlock once the check after the worker is done
     (SPEC §6.5). While another run holds one of them, `wait()` waits a while and returns
-    True to try again, or returns False to give up, and then this returns None.
+    True to try again, or returns False to give up, and then this returns None. Each time
+    it takes them, `on_lock` gets the locks it holds, before the guard is worked out again
+    under them: the supervisor checks there what lost runs' workers left (owns).
     """
     held: Mapping[Path, int] | None = None
     while True:
@@ -431,6 +434,20 @@ def hold(
             continue
         fds.extend(taken)
         held = wanted  # the guard is worked out again, now under the locks
+        on_lock(held)
+
+
+def owns(held: Mapping[Path, int], guard: Guard) -> bool:
+    """Whether the locks `held` include every lock that the run of `guard` took
+    (lock_modes), its exclusive ones as exclusive, and it took one exclusive at least.
+
+    A run holds its locks from before it records its guard until after the check that the
+    guard is for (SPEC §6.5). So while another run holds locks that own a recorded guard,
+    the run that recorded it has lost its supervisor before its check, and no worker can
+    write where that check looks.
+    """
+    wanted = lock_modes(guard, guard.writable)
+    return fcntl.LOCK_EX in wanted.values() and covers(held, wanted)
 
 
 def covers(held: Mapping[Path, int], wanted: Mapping[Path, int]) -> bool:

@@ -873,6 +873,50 @@ def test_ac3_7_a_late_config_check_waits_for_other_runs_workers(tmp_path, capsys
     assert run_cli(capsys, "--repo", toy, "status")[2] == ""  # it ran once
 
 
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac3_7_a_run_waiting_for_a_lost_runs_locks_runs_its_config_check_first(
+    tmp_path, capsys, log_dir
+):
+    # A run waiting for another run's locks takes them as soon as that run's supervisor
+    # dies, before anything reaps the lost run. Without its check, the waiting run's
+    # worker would start with the config the lost worker left, as if the human made it.
+    codex_dir = Path.home() / ".codex"
+    codex_dir.mkdir()
+    bwrap = {"mode": "bwrap", "rw_paths": [str(log_dir)]}
+    toy = copy_toyrepo(tmp_path / "toy", sandbox=bwrap, agents=fake_agent("codex"))
+    assert run_cli(capsys, "--repo", toy, "mark-done", "calc/01")[0] == 0
+    first = start_run(capsys, toy, "calc/02", scenario="plant", seconds=60, log_dir=log_dir)
+    fake_record(log_dir, "plant")  # its worker has planted config, and sleeps
+    lost = wait_for_worker(toy, first)
+    second = start_run(capsys, toy, "calc/03", log_dir=log_dir)
+    log = run_dir(toy, second) / "supervisor.log"
+    deadline = time.monotonic() + WAIT
+    while "waiting for another run's worker" not in (log.read_text() if log.exists() else ""):
+        assert time.monotonic() < deadline, "the second run never waited"
+        time.sleep(0.05)
+    os.kill(lost.supervisor_pid, signal.SIGKILL)
+    assert wait_gone(lost.supervisor_pid)
+    wait_for(toy, second, "review")  # which reads run.json only: nothing reaps the lost run
+    records = [json.loads(path.read_text()) for path in log_dir.glob("*.json")]
+    (seen,) = [record["state_dir"] for record in records if record["ticket"] == "calc/03"]
+    assert seen == [f"AGENTS.md.chargehand-{first}", f"config.toml.chargehand-{first}"]
+    # What it found is reported with the lost run once something reaps it.
+    assert run_cli(capsys, "--repo", toy, "status")[0] == 0
+    ended = state.read_run(run_dir(toy, first))
+    aside = [codex_dir / f"{name}.chargehand-{first}" for name in ("config.toml", "AGENTS.md")]
+    found = "the worker created config its CLI would load: moved aside to " + ", ".join(
+        map(str, aside)
+    )
+    assert (ended.state, ended.reason, ended.detail) == (
+        "failed",
+        "supervisor_lost",
+        f"supervisor {lost.supervisor_pid} is gone; "
+        f"its worker's config, checked late by {second}: {found}",
+    )
+    assert not (run_dir(toy, first) / "guard.json").exists()
+
+
 def test_ac10_4_deeply_nested_output_fails_the_run_not_the_supervisor(toy, capsys, tmp_path):
     # Python parses this nesting but can't write it back to result.json (SPEC §6.3).
     worker = tmp_path / "deep worker.py"

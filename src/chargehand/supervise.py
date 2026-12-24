@@ -8,11 +8,13 @@ the outcome and runs the gates.
 
 import collections
 import contextlib
+import json
 import os
 import signal
 import sys
 import time
 import traceback
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 
@@ -365,7 +367,42 @@ class Supervisor:
             time.sleep(LOCK_POLL)
             return True
 
-        return sandbox.hold(lambda: adapter.guarded(cfg, agent), agent.state_dirs, fds, wait)
+        return sandbox.hold(
+            lambda: adapter.guarded(cfg, agent), agent.state_dirs, fds, wait, self.late_checks
+        )
+
+    def late_checks(self, held: Mapping[Path, int]) -> None:
+        """Run the config check after the worker of each other run whose recorded guard the
+        locks `held` own (sandbox.owns): its supervisor was lost before it ran the check
+        (SPEC §6.5). This runs before this run works out its own guard, so its worker never
+        starts with what that worker left as config the human made. What the check finds
+        replaces the record, for reap_lost to report with that run.
+        """
+        for record in sorted(self.repo.runs_dir.glob(f"*/{paths.GUARD}")):
+            run_id = record.parent.name
+            if run_id == self.run_id or not paths.RUN_ID.fullmatch(run_id):
+                continue
+            try:
+                guard = sandbox.guard_from(json.loads(record.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                continue  # gone, checked already, or bad, which reap_lost reports
+            if not sandbox.owns(held, guard):
+                continue  # its supervisor may still hold its locks
+            # Its worker dies with its supervisor, but may outlive it by a moment.
+            with contextlib.suppress(ChargehandError, OSError):
+                lost = state.read_run(record.parent)
+                if lost.worker_pgid is not None:
+                    proc.kill_marked_group(lost.worker_pgid, "CHARGEHAND_RUN_ID", run_id)
+            found = sandbox.check(guard, run_id)
+            ran = found or "it found nothing"
+            log(f"{run_id} lost its supervisor before its config check, which ran here: {ran}")
+            try:
+                if found:
+                    state.write_json(record, {"found": found, "by": self.run_id})
+                else:
+                    record.unlink(missing_ok=True)
+            except OSError as e:
+                log(f"couldn't record that: {e}")
 
     def planted(self, command: adapter.WorkerCommand) -> str | None:
         """Why the run fails if the worker created config its CLI would load on the host,

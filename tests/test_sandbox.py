@@ -732,3 +732,18 @@ def test_ac7_1_runs_that_share_a_state_directory_take_turns(tmp_path):
     held = sandbox.lock(pinning)
     assert held is not None
     sandbox.unlock(held)
+
+
+def test_ac3_7_only_locks_that_exclude_a_lost_run_own_its_guard(tmp_path):
+    gemini, codex = tmp_path / ".gemini", tmp_path / ".codex"
+
+    def held(state_dir, **guard):
+        return sandbox.lock_modes(sandbox.Guard(writable=(state_dir,), **guard), [state_dir])
+
+    lost = sandbox.Guard(watched=(gemini / "GEMINI.md",), writable=(gemini,))
+    assert sandbox.owns(held(gemini, watched=(gemini / "AGENTS.md",)), lost)  # ~/.gemini alone
+    assert not sandbox.owns(held(gemini), lost)  # shared: the lost run's own may be held too
+    assert not sandbox.owns(held(codex, watched=(codex / "AGENTS.md",)), lost)
+    # A guard that checks nothing took no exclusive lock, so no lock proves its run lost.
+    checks_nothing = sandbox.Guard(writable=(gemini,))
+    assert not sandbox.owns(held(gemini, watched=(gemini / "AGENTS.md",)), checks_nothing)

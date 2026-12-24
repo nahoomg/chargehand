@@ -34,7 +34,8 @@ WS = "ws"
 OUT = "out"  # a command agent writes its result here (SPEC §6.4.1)
 OUT_RESULT = "result.json"  # in OUT: its {result_file}
 MERGED = "merged"
-# What the check after the worker looks at, kept until it has run (SPEC §6.5).
+# What the check after the worker looks at, kept until it has run, or what another run's
+# supervisor found when it ran it for a lost supervisor (SPEC §6.5).
 GUARD = "guard.json"
 
 # `<feature>-<NN>-a<k>` (SPEC §3.1). Checked before a run id from the command line becomes a path.

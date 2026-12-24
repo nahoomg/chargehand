@@ -271,7 +271,13 @@ def _left_config(repo: Repo, run_id: str, quiet: bool = False) -> str | None:
     """
     record = repo.run_dir(run_id) / paths.GUARD
     try:
-        guard = sandbox.guard_from(json.loads(record.read_text(encoding="utf-8")))
+        data = json.loads(record.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("found"), str):
+            # Another run's supervisor ran the check first, when it took the locks.
+            record.unlink(missing_ok=True)
+            by = data.get("by") or "another run"
+            return f"its worker's config, checked late by {by}: {data['found']}"
+        guard = sandbox.guard_from(data)
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as e:
