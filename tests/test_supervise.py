@@ -771,6 +771,152 @@ def test_ac7_1_a_run_canceled_while_it_waits_never_starts_its_worker(tmp_path, c
     assert not list(log_dir.glob("*.json"))  # the worker never ran
 
 
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac7_1_a_stopped_supervisor_still_checks_its_workers_config(tmp_path, capsys, log_dir):
+    # A stop signal ends the run, but what its worker left must not stay where codex on
+    # the host would load it.
+    codex_dir = Path.home() / ".codex"
+    codex_dir.mkdir()
+    bwrap = {"mode": "bwrap", "rw_paths": [str(log_dir)]}
+    toy = copy_toyrepo(tmp_path / "toy", sandbox=bwrap, agents=fake_agent("codex"))
+    run_id = start_run(capsys, toy, "calc/01", scenario="plant", seconds=60, log_dir=log_dir)
+    fake_record(log_dir, "plant")  # it has planted config, and sleeps
+    run = wait_for_worker(toy, run_id)
+    os.kill(run.supervisor_pid, signal.SIGTERM)
+    ended = wait_for(toy, run_id, "failed")
+    assert proc.group_members(run.worker_pgid) == []  # its pid in the record is the sandbox's
+    aside = [codex_dir / f"{name}.chargehand-{run_id}" for name in ("config.toml", "AGENTS.md")]
+    assert sorted(codex_dir.iterdir()) == sorted(aside)
+    assert ended.reason == "worker_error"  # as after any worker that leaves config
+    assert ended.detail == (
+        "the worker created config its CLI would load: moved aside to "
+        + ", ".join(str(path) for path in aside)
+        + "; the supervisor got SIGTERM"
+    )
+
+
+def lost_after_planting(tmp_path, capsys, log_dir):
+    """A codex run whose worker planted config in ~/.codex, then whose supervisor was
+    killed before its check. Returns the repo, the run and ~/.codex."""
+    codex_dir = Path.home() / ".codex"
+    codex_dir.mkdir()
+    bwrap = {"mode": "bwrap", "rw_paths": [str(log_dir)]}
+    toy = copy_toyrepo(tmp_path / "toy", sandbox=bwrap, agents=fake_agent("codex"))
+    run_id = start_run(capsys, toy, "calc/01", scenario="plant", seconds=60, log_dir=log_dir)
+    fake_record(log_dir, "plant")  # it has planted config, and sleeps
+    run = wait_for_worker(toy, run_id)
+    os.kill(run.supervisor_pid, signal.SIGKILL)
+    assert wait_gone(run.supervisor_pid)
+    return toy, run, codex_dir
+
+
+def late_check(run, codex_dir):
+    """What the late check says, once it has moved the planted config aside."""
+    names = ("config.toml", "AGENTS.md")
+    aside = [codex_dir / f"{name}.chargehand-{run.run_id}" for name in names]
+    assert sorted(codex_dir.iterdir()) == sorted(aside)
+    return (
+        "its worker's config, checked late: the worker created config its CLI would load: "
+        "moved aside to " + ", ".join(str(path) for path in aside)
+    )
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+@pytest.mark.parametrize("command", ["status", "cancel"])
+def test_ac3_7_a_lost_supervisors_config_check_runs_when_its_run_is_reaped(
+    tmp_path, capsys, log_dir, command
+):
+    toy, run, codex_dir = lost_after_planting(tmp_path, capsys, log_dir)
+    args = ["cancel", run.run_id] if command == "cancel" else ["status"]
+    assert run_cli(capsys, "--repo", toy, *args)[0] == 0
+    ended = state.read_run(run_dir(toy, run.run_id))
+    # Late, the check can't tell the worker's files from what someone made since, so the
+    # run's state and reason stay what they'd be without it.
+    if command == "cancel":
+        expected = ("canceled", None, "canceled; its supervisor was gone")
+    else:
+        expected = ("failed", "supervisor_lost", f"supervisor {run.supervisor_pid} is gone")
+    late = late_check(run, codex_dir)
+    assert (ended.state, ended.reason, ended.detail) == (*expected[:2], f"{expected[2]}; {late}")
+    assert not (run_dir(toy, run.run_id) / "guard.json").exists()
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac3_7_a_late_config_check_waits_for_other_runs_workers(tmp_path, capsys, log_dir):
+    toy, run, codex_dir = lost_after_planting(tmp_path, capsys, log_dir)
+    record = run_dir(toy, run.run_id) / "guard.json"
+    held = sandbox.lock({codex_dir: fcntl.LOCK_EX})  # as a run whose worker plants would
+    assert held is not None
+    try:
+        code, _, err = run_cli(capsys, "--repo", toy, "status")
+        assert code == 0
+        detail = (
+            f"supervisor {run.supervisor_pid} is gone; "
+            "its worker's config check waits for other runs' workers to finish"
+        )
+        assert f"{run.run_id}: {detail}; marked it failed (supervisor_lost)" in err
+        assert state.read_run(run_dir(toy, run.run_id)).detail == detail
+        assert sorted(path.name for path in codex_dir.iterdir()) == ["AGENTS.md", "config.toml"]
+        assert run_cli(capsys, "--repo", toy, "status")[2] == ""  # it waits quietly
+        # A purge keeps the record, so the check still runs.
+        assert run_cli(capsys, "--repo", toy, "clean", "--run", run.run_id, "--purge")[0] == 0
+        assert record.exists()
+    finally:
+        sandbox.unlock(held)
+    code, _, err = run_cli(capsys, "--repo", toy, "status")
+    assert code == 0
+    assert f"chargehand: warning: {run.run_id}: {late_check(run, codex_dir)}\n" in err
+    assert not record.exists()
+    assert run_cli(capsys, "--repo", toy, "status")[2] == ""  # it ran once
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac3_7_a_run_waiting_for_a_lost_runs_locks_runs_its_config_check_first(
+    tmp_path, capsys, log_dir
+):
+    # A run waiting for another run's locks takes them as soon as that run's supervisor
+    # dies, before anything reaps the lost run. Without its check, the waiting run's
+    # worker would start with the config the lost worker left, as if the human made it.
+    codex_dir = Path.home() / ".codex"
+    codex_dir.mkdir()
+    bwrap = {"mode": "bwrap", "rw_paths": [str(log_dir)]}
+    toy = copy_toyrepo(tmp_path / "toy", sandbox=bwrap, agents=fake_agent("codex"))
+    assert run_cli(capsys, "--repo", toy, "mark-done", "calc/01")[0] == 0
+    first = start_run(capsys, toy, "calc/02", scenario="plant", seconds=60, log_dir=log_dir)
+    fake_record(log_dir, "plant")  # its worker has planted config, and sleeps
+    lost = wait_for_worker(toy, first)
+    second = start_run(capsys, toy, "calc/03", log_dir=log_dir)
+    log = run_dir(toy, second) / "supervisor.log"
+    deadline = time.monotonic() + WAIT
+    while "waiting for another run's worker" not in (log.read_text() if log.exists() else ""):
+        assert time.monotonic() < deadline, "the second run never waited"
+        time.sleep(0.05)
+    os.kill(lost.supervisor_pid, signal.SIGKILL)
+    assert wait_gone(lost.supervisor_pid)
+    wait_for(toy, second, "review")  # which reads run.json only: nothing reaps the lost run
+    records = [json.loads(path.read_text()) for path in log_dir.glob("*.json")]
+    (seen,) = [record["state_dir"] for record in records if record["ticket"] == "calc/03"]
+    assert seen == [f"AGENTS.md.chargehand-{first}", f"config.toml.chargehand-{first}"]
+    # What it found is reported with the lost run once something reaps it.
+    assert run_cli(capsys, "--repo", toy, "status")[0] == 0
+    ended = state.read_run(run_dir(toy, first))
+    aside = [codex_dir / f"{name}.chargehand-{first}" for name in ("config.toml", "AGENTS.md")]
+    found = "the worker created config its CLI would load: moved aside to " + ", ".join(
+        map(str, aside)
+    )
+    assert (ended.state, ended.reason, ended.detail) == (
+        "failed",
+        "supervisor_lost",
+        f"supervisor {lost.supervisor_pid} is gone; "
+        f"its worker's config, checked late by {second}: {found}",
+    )
+    assert not (run_dir(toy, first) / "guard.json").exists()
+
+
 def test_ac10_4_deeply_nested_output_fails_the_run_not_the_supervisor(toy, capsys, tmp_path):
     # Python parses this nesting but can't write it back to result.json (SPEC §6.3).
     worker = tmp_path / "deep worker.py"

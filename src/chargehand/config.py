@@ -187,6 +187,8 @@ class Agent:
     soft_deny_patterns: tuple[str, ...]
     quota_patterns: tuple[str, ...]
     auth_patterns: tuple[str, ...]
+    # More names in state_dirs that its CLI loads as config, guarded like its kind's (§6.5).
+    config_files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -428,10 +430,16 @@ def parse(text: str, source: str = FILENAME) -> Config:
         binary_words = shlex.split(config.worker.binary)
     except ValueError as e:
         raise ConfigError(f"{source}: [worker] binary doesn't split into words: {e}") from None
-    if any(_SKIP_PERMISSIONS.fullmatch(w) for w in (*binary_words, *config.worker.extra_args)):
+    words = (*binary_words, *config.worker.extra_args)
+    if any(_SKIP_PERMISSIONS.fullmatch(w) for w in words):
         raise ConfigError(
             f"{source}: [worker] binary and extra_args can't pass "
             "--dangerously-skip-permissions; Chargehand adds it in bwrap mode only"
+        )
+    if (word := _kind_flag("agy", words)) is not None:
+        raise ConfigError(
+            f"{source}: [worker] binary and extra_args can't pass {word!r}; Chargehand sets "
+            "the agy approval flags itself, in bwrap mode only (AC7.2)"
         )
     if config.worker.prompt_via == "stream" and config.worker.stdin_mode == "pty":
         raise ConfigError(
@@ -464,6 +472,7 @@ _COMMON_KEYS = frozenset(
         "extra_args",
         "skills",
         "state_dirs",
+        "config_files",
         "soft_deny_patterns",
         "quota_patterns",
         "auth_patterns",
@@ -520,12 +529,14 @@ _KIND_DEFAULTS: dict[str, dict[str, object]] = {
     },
 }
 # The approval and sandbox flags Chargehand sets itself, and the ones that widen what a
-# worker may do without asking, which no config may pass (AC7.2).
+# worker may do without asking, which no config may pass (AC7.2). agy's --settings and
+# --mode can change its permissions for the session, and --add-dir what it may reach.
+# codex's --trust saves the project's trust in the human's config.toml, for later sessions.
 _KIND_FLAGS = {
-    "agy": _SKIP_PERMISSIONS,
+    "agy": re.compile(r"--?(dangerously-skip-permissions|settings|mode|add-dir)(=.*)?"),
     "codex": re.compile(
-        r"--(dangerously-bypass-approvals-and-sandbox|yolo|sandbox|full-auto|ask-for-approval)"
-        r"(=.*)?|-[sa].*"
+        r"--(dangerously-bypass-approvals-and-sandbox|yolo|sandbox|full-auto|ask-for-approval"
+        r"|trust)(=.*)?|-[sa].*"
     ),
     "claude": re.compile(
         r"--((allow-)?dangerously-skip-permissions|permission-mode|allowedTools|allowed-tools"
@@ -567,6 +578,17 @@ def _skills(where: str, value: object) -> tuple[str, ...]:
     return names
 
 
+def _config_files(where: str, value: object) -> tuple[str, ...]:
+    """File names only, as in adapter.CONFIG_FILES. Each guarded path's directory is then a
+    state directory itself, which the worker can't swap for a symlink that sends the check
+    after it to a file outside its sandbox (SPEC §6.5)."""
+    names = _texts(where, value)
+    for name in names:
+        if name in ("", ".", "..") or "/" in name or "\0" in name:
+            raise ConfigError(f"{where}: {name!r} must be a file name, without /")
+    return names
+
+
 _AGENT_KEYS: dict[str, Converter] = {
     "binary": _word,
     "args": _texts,
@@ -582,6 +604,7 @@ _AGENT_KEYS: dict[str, Converter] = {
     "extra_args": _texts,
     "skills": _skills,
     "state_dirs": _paths,
+    "config_files": _config_files,
     "keyring": _flag,
     "soft_deny_patterns": _patterns,
     "quota_patterns": _patterns,
@@ -697,6 +720,7 @@ def _agent(name: str, values: dict, raw: dict, source: str) -> Agent:
         "extra_args": [],
         "skills": ["code"],
         "state_dirs": [raw["sandbox"]["agy_state_dir"]] if kind == "agy" else [],
+        "config_files": [],
         "keyring": kind == "agy",  # codex and gemini only on request, for its risk
         **{key: _TEMPLATE_WORKER[key] for key in _PATTERN_KEYS},
         **_KIND_DEFAULTS.get(kind, {}),

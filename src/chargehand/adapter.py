@@ -32,7 +32,12 @@ KIND_ENV = {
     # Otherwise agy starts a self-updater that leaves the group and outlives the run.
     "agy": {"AGY_CLI_DISABLE_AUTO_UPDATE": "true"},
     "claude": {"DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"},
-    "gemini": {"GEMINI_SANDBOX": "false"},  # Chargehand's sandbox stands in for Gemini's own
+    "gemini": {
+        "GEMINI_SANDBOX": "false",  # Chargehand's sandbox stands in for Gemini's own
+        # With folder trust on, headless gemini exits in an untrusted folder, which every
+        # run clone is. This trusts the clone for the session only, inside the sandbox.
+        "GEMINI_CLI_TRUST_WORKSPACE": "true",
+    },
 }
 _PLACEHOLDER = re.compile(r"\{(prompt_file|result_file|schema_file)\}")
 
@@ -120,19 +125,21 @@ def build(
 # config, instructions or code: a worker that wrote them would run unsandboxed in the
 # human's next session (SPEC §6.5). codex's hooks.json holds commands it runs on the host;
 # gemini's policies can let a shell command run unasked, and its skills and agents are
-# instructions.
+# instructions. gemini's AGENTS.md and CONTEXT.md are the context files its docs' examples
+# of `context.fileName` name, which an agent's `config_files` can add to.
 CONFIG_FILES = {
     "codex": ("config.toml", "AGENTS.md", "AGENTS.override.md", "hooks.json", "prompts", "rules"),
     "gemini": (
-        "settings.json", "GEMINI.md", ".env", "extensions", "commands", "policies", "skills",
-        "agents",
+        "settings.json", "GEMINI.md", "AGENTS.md", "CONTEXT.md", ".env", "extensions",
+        "commands", "policies", "skills", "agents",
     ),
 }  # fmt: skip
 
 
 def guarded_paths(agent: Agent) -> tuple[Path, ...]:
-    """The config paths of `agent`'s kind in each of its state directories (CONFIG_FILES)."""
-    names = CONFIG_FILES.get(agent.kind, ())
+    """The config paths of `agent`'s kind (CONFIG_FILES), and its own `config_files`, in
+    each of its state directories."""
+    names = dict.fromkeys((*CONFIG_FILES.get(agent.kind, ()), *agent.config_files))
     return tuple(state / name for state in agent.state_dirs for name in names)
 
 

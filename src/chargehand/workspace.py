@@ -176,8 +176,9 @@ def _remove(target: Path) -> bool:
 
 
 # What a purge keeps: ticket states and attempt counts come from run.json, and the
-# ticket's next brief from the newest feedback.md (AC8.3, SPEC §6.7).
-KEPT_BY_PURGE = (paths.MARKER, paths.RUN_JSON, paths.FEEDBACK)
+# ticket's next brief from the newest feedback.md (AC8.3, SPEC §6.7). guard.json is there
+# only while a lost supervisor's config check waits to run (SPEC §6.5).
+KEPT_BY_PURGE = (paths.MARKER, paths.RUN_JSON, paths.FEEDBACK, paths.GUARD)
 
 
 def purge_run(repo: Repo, run_id: str) -> list[str]:

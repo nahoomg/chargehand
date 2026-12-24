@@ -8,11 +8,13 @@ the outcome and runs the gates.
 
 import collections
 import contextlib
+import json
 import os
 import signal
 import sys
 import time
 import traceback
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 
@@ -83,25 +85,31 @@ def main(repo: Repo, run_id: str) -> int:
     for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(signum, stop)
     log(f"supervisor {os.getpid()} starts {run_id}")
+    supervisor = Supervisor(repo, run_id)
     try:
-        Supervisor(repo, run_id).run()
+        supervisor.run()
     except _Stopped as e:
-        give_up(repo, run_id, f"the supervisor got {e}")
+        give_up(repo, run_id, f"the supervisor got {e}", supervisor.left)
         return 1
     except Exception as e:
         log(traceback.format_exc())
-        give_up(repo, run_id, f"supervisor error: {e}")
+        give_up(repo, run_id, f"supervisor error: {e}", supervisor.left)
         return 1
     log("done")
     return 0
 
 
-def give_up(repo: Repo, run_id: str, detail: str) -> None:
-    """Fetch an active run's branch back, then end it `failed` with reason supervisor_lost.
+def give_up(repo: Repo, run_id: str, detail: str, left: str | None = None) -> None:
+    """Fetch an active run's branch back, then end it `failed` with reason supervisor_lost,
+    or worker_error when the check after its worker found config the worker left (`left`),
+    as after any worker that leaves some (SPEC §6.5).
 
     The worker's group is gone by now: run_streaming kills it when an error passes through.
     """
     log(detail)
+    reason = "supervisor_lost"
+    if left:
+        detail, reason = f"{left}; {detail}", "worker_error"
     try:
         run = state.read_run(repo.run_dir(run_id))
         if run.state in state.ACTIVE_STATES:
@@ -110,7 +118,7 @@ def give_up(repo: Repo, run_id: str, detail: str) -> None:
             repo,
             run_id,
             "failed",
-            reason="supervisor_lost",
+            reason=reason,
             detail=classify.one_line(detail),
             lock_timeout=LOCK_TIMEOUT,
         )
@@ -138,6 +146,7 @@ class Supervisor:
         self.run_id = run_id
         self.run_dir = repo.run_dir(run_id)
         self.ws = self.run_dir / paths.WS
+        self.left: str | None = None  # what the check after the worker found it had left
 
     def canceled(self) -> bool:
         """True once `cancel` has asked for this run to stop (SPEC §6.3 step 5)."""
@@ -237,6 +246,8 @@ class Supervisor:
                     sandbox.worker_bus(address, log_path=self.run_dir / paths.SUPERVISOR_LOG)
                 )
                 command = adapter.build(cfg, self.run_id, self.run_dir, mode, bus, agent, guard)
+                if guard.watched or guard.pinned:  # for reap_lost, should this process die
+                    state.write_json(self.run_dir / paths.GUARD, sandbox.guard_record(guard))
             except (ChargehandError, OSError) as e:
                 self.end("failed", reason="worker_error", detail=f"can't start the worker: {e}")
                 return
@@ -267,16 +278,23 @@ class Supervisor:
                     on_start=self.started,
                     canceled=self.canceled,
                 )
+                killed = f", stopped for {finished.killed}" if finished.killed else ""
+                log(f"worker exited {finished.returncode}{killed} after {finished.seconds:.1f}s")
             except ProcError as e:  # it couldn't start, or its group wouldn't die
+                failure = str(e)
+            else:
+                failure = None
+            finally:
+                # However the worker ended, a stop signal included, and while no other run
+                # can have touched its config. main() reports what a stop left.
+                self.left = self.planted(command)
+            if failure is not None:
                 fetch_back_quietly(self.repo, current)
-                self.end("failed", reason="worker_error", detail=self.planted(command) or str(e))
+                self.end("failed", reason="worker_error", detail=self.left or failure)
                 return
-            killed = f", stopped for {finished.killed}" if finished.killed else ""
-            log(f"worker exited {finished.returncode}{killed} after {finished.seconds:.1f}s")
-            planted = self.planted(command)  # while no other run can have touched its config
-        if planted:
+        if self.left:
             fetch_back_quietly(self.repo, current)
-            self.end("failed", reason="worker_error", detail=planted)
+            self.end("failed", reason="worker_error", detail=self.left)
             return
         result = reader.result(self.run_dir)
         if result is not None:
@@ -337,49 +355,63 @@ class Supervisor:
             return sandbox.Guard()
         fds: list[int] = []
         stack.callback(sandbox.unlock, fds)
-        held: dict[Path, int] | None = None
-        waiting = False
-        while True:
-            guard = adapter.guarded(cfg, agent)
-            wanted = sandbox.lock_modes(guard, agent.state_dirs)
-            if held is not None and sandbox.covers(held, wanted):
-                return guard
-            sandbox.unlock(fds)
-            fds.clear()
-            taken = sandbox.lock(wanted)
-            if taken is None:
-                if self.canceled():
-                    return None
-                if not waiting:
-                    log("waiting for another run's worker, which can write where this one can")
-                    waiting = True
-                time.sleep(LOCK_POLL)
+        waited = False
+
+        def wait() -> bool:
+            nonlocal waited
+            if self.canceled():
+                return False
+            if not waited:
+                log("waiting for another run's worker, which can write where this one can")
+                waited = True
+            time.sleep(LOCK_POLL)
+            return True
+
+        return sandbox.hold(
+            lambda: adapter.guarded(cfg, agent), agent.state_dirs, fds, wait, self.late_checks
+        )
+
+    def late_checks(self, held: Mapping[Path, int]) -> None:
+        """Run the config check after the worker of each other run whose recorded guard the
+        locks `held` own (sandbox.owns): its supervisor was lost before it ran the check
+        (SPEC §6.5). This runs before this run works out its own guard, so its worker never
+        starts with what that worker left as config the human made. What the check finds
+        replaces the record, for reap_lost to report with that run.
+        """
+        for record in sorted(self.repo.runs_dir.glob(f"*/{paths.GUARD}")):
+            run_id = record.parent.name
+            if run_id == self.run_id or not paths.RUN_ID.fullmatch(run_id):
                 continue
-            fds.extend(taken)
-            held = wanted  # the guard is worked out again, now under the locks
+            try:
+                guard = sandbox.guard_from(json.loads(record.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                continue  # gone, checked already, or bad, which reap_lost reports
+            if not sandbox.owns(held, guard):
+                continue  # its supervisor may still hold its locks
+            # Its worker dies with its supervisor, but may outlive it by a moment.
+            with contextlib.suppress(ChargehandError, OSError):
+                lost = state.read_run(record.parent)
+                if lost.worker_pgid is not None:
+                    proc.kill_marked_group(lost.worker_pgid, "CHARGEHAND_RUN_ID", run_id)
+            found = sandbox.check(guard, run_id)
+            ran = found or "it found nothing"
+            log(f"{run_id} lost its supervisor before its config check, which ran here: {ran}")
+            try:
+                if found:
+                    state.write_json(record, {"found": found, "by": self.run_id})
+                else:
+                    record.unlink(missing_ok=True)
+            except OSError as e:
+                log(f"couldn't record that: {e}")
 
     def planted(self, command: adapter.WorkerCommand) -> str | None:
         """Why the run fails if the worker created config its CLI would load on the host,
         or replaced a symlink on the way to it, else None. What it left is moved aside, and
-        the symlink put back (SPEC §6.5)."""
-        try:
-            moved, restored, failed = sandbox.tampered(command.guard, self.run_id)
-        except OSError as e:
-            return f"the worker created config outside its sandbox, which can't be checked: {e}"
-        if not (moved or restored or failed):
-            return None
-        log(f"the worker left config in its state directories: moved {moved}, put back {restored}")
-        asides = ", ".join(str(path) for path in moved)
-        if restored:
-            links = ", ".join(str(path) for path in restored)
-            why = f"the worker replaced a symlink to config its CLI would load: put back {links}"
-            why += f"; moved aside to {asides}" if moved else ""
-        elif moved:
-            why = f"the worker created config its CLI would load: moved aside to {asides}"
-        else:
-            why = "the worker created config its CLI would load"
-        if failed:  # still where its CLI loads it
-            why += "; remove by hand what can't be moved: " + "; ".join(failed)
+        the symlink put back (SPEC §6.5). Then the guard's record goes: the check has run."""
+        why = sandbox.check(command.guard, self.run_id)
+        if why:
+            log(why)
+        (self.run_dir / paths.GUARD).unlink(missing_ok=True)
         return why
 
     def gate(

@@ -349,11 +349,15 @@ def _live(cfg: Config, agent: Agent, mode: str, stop: proc.Stop) -> Check:
         return Check(name, "error", str(e))
     argv = [*prefix, "-p", LIVE_PROMPT, "--output-format", "json", "--print-timeout", "2m"]
     address = sandbox.session_bus() if mode == "bwrap" else None
+    fds: list[int] = []
+    guard = None
     with tempfile.TemporaryDirectory(prefix="chargehand-doctor-") as tmp:
         workdir = Path(tmp)
         try:
+            guard = _locked_guard(cfg, agent, mode, fds)
+            if guard is None:
+                return Check(name, "warn", BUSY)
             with sandbox.worker_bus(address) as bus:
-                guard = adapter.guarded(cfg, agent)
                 worker = sandbox.Worker(
                     binary_dirs, bus=bus, state_dirs=agent.state_dirs, guard=guard
                 )
@@ -364,6 +368,10 @@ def _live(cfg: Config, agent: Agent, mode: str, stop: proc.Stop) -> Check:
             raise
         except ChargehandError as e:
             return Check(name, "error", str(e))
+        finally:
+            left = _left(guard, fds)
+    if left:
+        return Check(name, "error", left)
     try:
         envelope = json.loads("\n".join(done.stdout))
     except ValueError:
@@ -394,6 +402,8 @@ def _live_agent(cfg: Config, agent: Agent, mode: str, stop: proc.Stop) -> Check:
     adapter, in its worker's sandbox (SPEC §6.4.1). It spends a little quota or money.
     """
     name = f"live {agent.name}"
+    fds: list[int] = []
+    guard = None
     with tempfile.TemporaryDirectory(prefix="chargehand-doctor-") as tmp:
         run_dir = Path(tmp)
         prompt = LIVE_PROMPT
@@ -407,17 +417,24 @@ def _live_agent(cfg: Config, agent: Agent, mode: str, stop: proc.Stop) -> Check:
         address = sandbox.session_bus() if mode == "bwrap" and adapter.wants_bus(agent) else None
         try:
             gitx.run(ws, "init", "-q")  # codex works only in a git repository
+            guard = _locked_guard(cfg, agent, mode, fds)
+            if guard is None:
+                return Check(name, "warn", BUSY)
             with sandbox.worker_bus(address) as bus:
-                command = adapter.build(cfg, "doctor", run_dir, mode, bus, agent)
+                command = adapter.build(cfg, "doctor", run_dir, mode, bus, agent, guard)
                 done = _capture(command.argv, ws, command.env, LIVE_TIMEOUT, stop)
         except StoppedError:
             raise
         except (ChargehandError, OSError) as e:
             return Check(name, "error", str(e))
+        finally:
+            left = _left(guard, fds)
         reader = adapter.reader(agent)
         for line in done.stdout:
             reader.feed(line)
         result = reader.result(run_dir) or {}
+    if left:
+        return Check(name, "error", left)
     finished = done.finished
     if result.get("status") == "SUCCESS" and finished.returncode == 0 and not finished.killed:
         tokens = result["usage"]["total_tokens"]
@@ -434,6 +451,30 @@ def _live_agent(cfg: Config, agent: Agent, mode: str, stop: proc.Stop) -> Check:
     return Check(
         name, "error", f"{agent.name} didn't answer ({status}): {_last_line(said) or 'no output'}"
     )
+
+
+BUSY = (
+    "not run: another run's worker can write where this one's would; run doctor --live "
+    "again once it has ended"
+)
+
+
+def _locked_guard(cfg: Config, agent: Agent, mode: str, fds: list[int]) -> sandbox.Guard | None:
+    """The live prompt's guard, worked out under the locks its agent's runs take, which
+    `fds` holds until the check after the prompt (SPEC §6.5). None while a run holds one:
+    the prompt would check what that run's worker left, or hand its own to that run."""
+    if mode != "bwrap":  # no guard, and nothing checked after the prompt
+        return sandbox.Guard()
+    return sandbox.hold(lambda: adapter.guarded(cfg, agent), agent.state_dirs, fds, lambda: False)
+
+
+def _left(guard: sandbox.Guard | None, fds: list[int]) -> str | None:
+    """What the live prompt left where its CLI would load it on the host, moved aside like
+    a worker's (SPEC §6.5), or None. Then its locks go."""
+    try:
+        return None if guard is None else sandbox.check(guard, "doctor")
+    finally:
+        sandbox.unlock(fds)
 
 
 def _failure(agent: Agent, said: str) -> str | None:
