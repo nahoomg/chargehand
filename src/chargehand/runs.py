@@ -371,14 +371,20 @@ def reap_lost(repo: Repo) -> list[str]:
     """Mark each active run whose supervisor is gone `failed`, reason supervisor_lost (AC3.7).
 
     What's left of its worker's process group is killed first, once its processes are
-    shown to be the run's, and its branch is fetched back (AC3.5). Returns a warning for
-    each run it marked.
+    shown to be the run's, and its branch is fetched back (AC3.5). Then the config check
+    its supervisor didn't run after the worker runs here, late (SPEC §6.5), or once other
+    runs' workers that can write where this one could are done. Returns a warning for each
+    run it marked, and for each check that ran late after its run ended.
     """
     warnings = []
     with state.locked(repo):
         runs, _ = state.load_runs(repo)
         for run in runs:
-            if run.state not in state.ACTIVE_STATES or supervise.is_alive(run):
+            if run.state not in state.ACTIVE_STATES:
+                if (left := delegate.left_config(repo.run_dir(run.run_id), quiet=True)) is not None:
+                    warnings.append(f"{run.run_id}: {left}")
+                continue
+            if supervise.is_alive(run):
                 continue
             stop_worker(run)  # the cross-review's group, when one was running (AC11.6)
             delegate.remove_review_clone(repo.run_dir(run.run_id))
@@ -388,6 +394,8 @@ def reap_lost(repo: Repo) -> list[str]:
                 detail = "no supervisor was recorded"
             else:
                 detail = f"supervisor {run.supervisor_pid} is gone"
+            if (left := delegate.left_config(repo.run_dir(run.run_id))) is not None:
+                detail += f"; {left}"
             state.transition(repo, run.run_id, "failed", reason="supervisor_lost", detail=detail)
             warnings.append(f"{run.run_id}: {detail}; marked it failed (supervisor_lost)")
     return warnings
@@ -439,6 +447,8 @@ def cancel(repo: Repo, run_id: str, timeout: float = CANCEL_WAIT) -> state.Run:
                     with contextlib.suppress(ChargehandError, OSError):
                         workspace.fetch_back(repo, run_id, run.branch, run.base_sha)
                     detail = "canceled; its supervisor was gone"
+                    if (left := delegate.left_config(repo.run_dir(run_id))) is not None:
+                        detail += f"; {left}"
                     return state.transition(repo, run_id, "canceled", detail=detail)
             continue
         if time.monotonic() >= deadline:

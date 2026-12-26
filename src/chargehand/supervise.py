@@ -38,7 +38,6 @@ from chargehand.paths import Repo
 LOCK_TIMEOUT = 600.0
 SETUP_TAIL = 200  # lines of a failing setup command's output kept for the feedback
 STDERR_TAIL = 1 << 20  # bytes at the end of stderr.log that the classifier reads
-LOCK_POLL = 0.5  # seconds between tries for state directories another run has locked
 
 
 def spawn(repo: Repo, run_id: str) -> int:
@@ -83,25 +82,31 @@ def main(repo: Repo, run_id: str) -> int:
     for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(signum, stop)
     log(f"supervisor {os.getpid()} starts {run_id}")
+    supervisor = Supervisor(repo, run_id)
     try:
-        Supervisor(repo, run_id).run()
+        supervisor.run()
     except _Stopped as e:
-        give_up(repo, run_id, f"the supervisor got {e}")
+        give_up(repo, run_id, f"the supervisor got {e}", supervisor.left)
         return 1
     except Exception as e:
         log(traceback.format_exc())
-        give_up(repo, run_id, f"supervisor error: {e}")
+        give_up(repo, run_id, f"supervisor error: {e}", supervisor.left)
         return 1
     log("done")
     return 0
 
 
-def give_up(repo: Repo, run_id: str, detail: str) -> None:
-    """Fetch an active run's branch back, then end it `failed` with reason supervisor_lost.
+def give_up(repo: Repo, run_id: str, detail: str, left: str | None = None) -> None:
+    """Fetch an active run's branch back, then end it `failed` with reason supervisor_lost,
+    or worker_error when the check after its worker found config the worker left (`left`),
+    as after any worker that leaves some (SPEC §6.5).
 
     The worker's group is gone by now: run_streaming kills it when an error passes through.
     """
     log(detail)
+    reason = "supervisor_lost"
+    if left:
+        detail, reason = f"{left}; {detail}", "worker_error"
     try:
         run = state.read_run(repo.run_dir(run_id))
         if run.state in state.ACTIVE_STATES:
@@ -110,7 +115,7 @@ def give_up(repo: Repo, run_id: str, detail: str) -> None:
             repo,
             run_id,
             "failed",
-            reason="supervisor_lost",
+            reason=reason,
             detail=classify.one_line(detail),
             lock_timeout=LOCK_TIMEOUT,
         )
@@ -138,6 +143,7 @@ class Supervisor:
         self.run_id = run_id
         self.run_dir = repo.run_dir(run_id)
         self.ws = self.run_dir / paths.WS
+        self.left: str | None = None  # what the check after the worker found it had left
 
     def canceled(self) -> bool:
         """True once `cancel` has asked for this run to stop (SPEC §6.3 step 5)."""
@@ -237,6 +243,7 @@ class Supervisor:
                     sandbox.worker_bus(address, log_path=self.run_dir / paths.SUPERVISOR_LOG)
                 )
                 command = adapter.build(cfg, self.run_id, self.run_dir, mode, bus, agent, guard)
+                delegate.record_guard(self.run_dir / paths.GUARD, guard)
             except (ChargehandError, OSError) as e:
                 self.end("failed", reason="worker_error", detail=f"can't start the worker: {e}")
                 return
@@ -267,16 +274,23 @@ class Supervisor:
                     on_start=self.started,
                     canceled=self.canceled,
                 )
+                killed = f", stopped for {finished.killed}" if finished.killed else ""
+                log(f"worker exited {finished.returncode}{killed} after {finished.seconds:.1f}s")
             except ProcError as e:  # it couldn't start, or its group wouldn't die
+                failure = str(e)
+            else:
+                failure = None
+            finally:
+                # However the worker ended, a stop signal included, and while no other run
+                # can have touched its config. main() reports what a stop left.
+                self.left = self.planted(command)
+            if failure is not None:
                 fetch_back_quietly(self.repo, current)
-                self.end("failed", reason="worker_error", detail=self.planted(command) or str(e))
+                self.end("failed", reason="worker_error", detail=self.left or failure)
                 return
-            killed = f", stopped for {finished.killed}" if finished.killed else ""
-            log(f"worker exited {finished.returncode}{killed} after {finished.seconds:.1f}s")
-            planted = self.planted(command)  # while no other run can have touched its config
-        if planted:
+        if self.left:
             fetch_back_quietly(self.repo, current)
-            self.end("failed", reason="worker_error", detail=planted)
+            self.end("failed", reason="worker_error", detail=self.left)
             return
         result = reader.result(self.run_dir)
         if result is not None:
@@ -329,11 +343,13 @@ class Supervisor:
         self, stack: contextlib.ExitStack, cfg: Config, agent: Agent, mode: str
     ) -> sandbox.Guard | None:
         """What the worker's sandbox keeps from it (SPEC §6.5); see delegate.locked_guard."""
-        return delegate.locked_guard(stack, cfg, agent, mode, self.canceled, log)
+        return delegate.locked_guard(
+            stack, cfg, agent, mode, self.canceled, log, self.repo, self.run_id
+        )
 
     def planted(self, command: adapter.WorkerCommand) -> str | None:
         """Why the run fails if its worker planted config (SPEC §6.5); see delegate.planted."""
-        return delegate.planted(command, self.run_id, log)
+        return delegate.planted(command, self.run_id, log, self.run_dir / paths.GUARD)
 
     def gate(
         self,

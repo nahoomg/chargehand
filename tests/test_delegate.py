@@ -1,5 +1,6 @@
 """Asks (SPEC F11, §6.10: AC11.4 and AC11.5)."""
 
+import fcntl
 import json
 import os
 import signal
@@ -8,21 +9,31 @@ from pathlib import Path
 
 import pytest
 from support import (
+    NO_BWRAP,
+    bwrap_works,
     copy_toyrepo,
     fake_agent,
     fake_env,
     run_cli,
     set_config,
     snapshot,
+    wait_gone,
 )
 
-from chargehand import cooldown, delegate, gitx, proc
+from chargehand import cooldown, delegate, gitx, proc, sandbox
 from chargehand.paths import Repo
 
 
 @pytest.fixture
 def toy(tmp_path):
     return copy_toyrepo(tmp_path / "toy repo")
+
+
+@pytest.fixture
+def log_dir(tmp_path):
+    path = tmp_path / "fake-log"
+    path.mkdir()
+    return path
 
 
 def with_claude(toy, monkeypatch, **claude):
@@ -153,6 +164,44 @@ def test_ac11_5_a_lost_runner_fails_the_ask(toy, capsys):
         "failed",
         "supervisor_lost",
     )
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+@pytest.mark.parametrize("waits", [False, True])
+def test_ac11_5_a_lost_asks_config_check_runs_late(tmp_path, capsys, log_dir, waits):
+    # What an ask's worker planted in ~/.codex must not stay there because its runner died.
+    codex_dir = Path.home() / ".codex"
+    codex_dir.mkdir()
+    bwrap = {"mode": "bwrap", "rw_paths": [str(log_dir)]}
+    toy = copy_toyrepo(tmp_path / "toy", sandbox=bwrap, agents=fake_agent("codex"))
+    args = ("code", "x", "--agent", "codex")
+    code, found, err = ask(capsys, toy, *args, scenario="plant", seconds=60, log_dir=log_dir)
+    assert code == 0, err
+    deadline = time.monotonic() + 30
+    while not (codex_dir / "config.toml").exists() or not (codex_dir / "AGENTS.md").exists():
+        assert time.monotonic() < deadline, "the worker never planted config"
+        time.sleep(0.05)
+    where = Path(found["dir"])
+    runner = json.loads((where / "ask.json").read_text())["runner_pid"]
+    assert (where / "guard.json").exists()
+    os.kill(runner, signal.SIGKILL)
+    assert wait_gone(runner)
+    if waits:
+        held = sandbox.lock({codex_dir: fcntl.LOCK_EX})  # as another codex worker would
+        assert held is not None
+        code, out, _ = run_cli(capsys, "--repo", toy, "--json", "answer", found["ask"])
+        sandbox.unlock(held)
+        assert "config check waits" in json.loads(out)["detail"]
+        assert (codex_dir / "config.toml").exists()
+    code, out, _ = run_cli(capsys, "--repo", toy, "--json", "answer", found["ask"])
+    ended = json.loads(out)
+    assert (code, ended["state"], ended["reason"]) == (0, "failed", "supervisor_lost")
+    assert "its worker's config, checked late: the worker created config" in ended["detail"]
+    names = ("AGENTS.md", "config.toml")
+    aside = [codex_dir / f"{name}.chargehand-{found['ask']}" for name in names]
+    assert sorted(codex_dir.iterdir()) == aside
+    assert not (where / "guard.json").exists()
 
 
 def test_ask_schema_has_a_status_for_the_classifier():

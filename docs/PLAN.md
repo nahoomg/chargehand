@@ -363,17 +363,17 @@ Each `feat` commit includes the tests for what it adds.
 **Goal:** agents declare skills, and each ticket goes to a free agent that has the skill it needs. A lead can hand one task to the agent best at it, and get the result and its files back.
 
 **Tasks**
-- [ ] SPEC: new feature F11 with its acceptance criteria. It covers:
+- [x] SPEC: new feature F11 with its acceptance criteria. It covers:
   - skills: `code`, `review`, `image`, `research`, or custom names;
   - `Needs: <skill>` in tickets;
   - the routing order: the ticket's own agent, then agents with the skill, then a free slot, then no cooldown, then config order. No model takes part in scheduling.
-- [ ] `dispatch` without `--agent` routes the ticket. `status` shows each agent's free slots and cooldown.
-- [ ] `chargehand ask <skill> "<task>" [--input FILE]... [--agent A] [--wait]` runs a one-off task in a scratch clone, inside the sandbox, with no gates or merge.
+- [x] `dispatch` without `--agent` routes the ticket. `status` shows each agent's free slots and cooldown.
+- [x] `chargehand ask <skill> "<task>" [--input FILE]... [--agent A] [--wait]` runs a one-off task in a scratch clone, inside the sandbox, with no gates or merge.
   - The answer, and any files the agent writes under `out/`, land in the state root under `asks/<id>/`. The command prints their paths.
   - Nothing is written to the user's checkout.
-- [ ] Cross-review: `[review] agent = "<name>"` runs a different agent, read-only, on a run's diff once its gates pass. Its verdict is stored as advice, and the lead or the autopilot still decides.
-- [ ] Best of two: `dispatch --agents a,b` runs one ticket on two agents. Accepting one discards the other, and the pair counts as one attempt.
-- [ ] Docs: how to set up each agent, including an `image` agent with Gemini CLI's Nano Banana extension (which needs an API key).
+- [x] Cross-review: `[review] agent = "<name>"` runs a different agent, read-only, on a run's diff once its gates pass. Its verdict is stored as advice, and the lead or the autopilot still decides.
+- [x] Best of two: `dispatch --agents a,b` runs one ticket on two agents. Accepting one discards the other, and the pair counts as one attempt.
+- [x] Docs: how to set up each agent, including an `image` agent with Gemini CLI's Nano Banana extension (which needs an API key).
 
 **Acceptance criteria:** SPEC F11, which is new in this phase.
 
@@ -381,7 +381,7 @@ Each `feat` commit includes the tests for what it adds.
 
 **Verification (expected output)**
 - `make check`: exits 0.
-- Live, after asking the human:
+- Live, after asking the human (still owed, as of 2026-12-26):
   - `chargehand ask image "<prompt>"` returns an image file;
   - one ticket is routed by skill;
   - one cross-review runs.

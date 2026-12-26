@@ -1,5 +1,6 @@
 """doctor: the setup checks of SPEC §4.1, through the CLI (AC8.4, AC7.3)."""
 
+import fcntl
 import json
 import os
 import shutil
@@ -24,7 +25,7 @@ from support import (
     write,
 )
 
-from chargehand import confine
+from chargehand import confine, sandbox
 
 
 def doctor(capsys, repo, *args):
@@ -313,6 +314,49 @@ def test_ac8_4_doctor_live_runs_codex_and_gemini_in_bwrap(toy, capsys):
     assert (code, last) == (0, "sandbox: bwrap")
     assert checks["live codex"] == ("ok", "codex answered in bwrap mode (1234 tokens)")
     assert checks["live gemini"] == ("ok", "gemini answered in bwrap mode (1234 tokens)")
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac8_4_doctor_live_moves_aside_config_its_prompt_left(toy, capsys):
+    # The live prompt runs in a worker's sandbox, so what it leaves where codex on the host
+    # would load it is moved aside, as a worker's is (SPEC §6.5).
+    codex_dir = Path.home() / ".codex"
+    codex_dir.mkdir()
+    set_config(toy, sandbox={"mode": "auto"}, agents=agents("codex"))
+    with fake_env("plant"):
+        code, checks, _ = doctor(capsys, toy, "--live")
+    assert code == 1
+    aside = [codex_dir / f"{name}.chargehand-doctor" for name in ("config.toml", "AGENTS.md")]
+    assert sorted(codex_dir.iterdir()) == sorted(aside)
+    assert checks["live codex"] == (
+        "error",
+        "the worker created config its CLI would load: moved aside to "
+        + ", ".join(str(path) for path in aside),
+    )
+
+
+@pytest.mark.bwrap
+@pytest.mark.skipif(not bwrap_works(), reason=NO_BWRAP)
+def test_ac8_4_doctor_live_waits_for_no_run_of_its_agent(toy, capsys):
+    # A run's worker can write where the live prompt's can: its check and the prompt's
+    # would each see what the other left.
+    codex_dir = Path.home() / ".codex"
+    codex_dir.mkdir()
+    set_config(toy, sandbox={"mode": "auto"}, agents=agents("codex"))
+    held = sandbox.lock({codex_dir: fcntl.LOCK_EX})  # as such a run's supervisor holds it
+    assert held is not None
+    try:
+        code, checks, _ = doctor(capsys, toy, "--live")
+    finally:
+        sandbox.unlock(held)
+    assert code == 0  # it isn't the setup's fault
+    assert checks["live codex"] == (
+        "warn",
+        "not run: another run's worker can write where this one's would; "
+        "run doctor --live again once it has ended",
+    )
+    assert list(codex_dir.iterdir()) == []  # the prompt never ran
 
 
 @pytest.mark.bwrap

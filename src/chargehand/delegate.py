@@ -55,6 +55,8 @@ def locked_guard(
     mode: str,
     canceled: collections.abc.Callable[[], bool],
     log: collections.abc.Callable[[str], None],
+    repo: Repo,
+    run_id: str,
 ) -> sandbox.Guard | None:
     """What the worker's sandbox keeps from it (SPEC §6.5), worked out under the locks of
     sandbox.lock_modes, which `stack` holds until the worker's config check is done. So
@@ -65,53 +67,135 @@ def locked_guard(
         return sandbox.Guard()
     fds: list[int] = []
     stack.callback(sandbox.unlock, fds)
-    held: dict[Path, int] | None = None
-    waiting = False
-    while True:
-        guard = adapter.guarded(cfg, agent)
-        wanted = sandbox.lock_modes(guard, agent.state_dirs)
-        if held is not None and sandbox.covers(held, wanted):
-            return guard
-        sandbox.unlock(fds)
-        fds.clear()
-        taken = sandbox.lock(wanted)
-        if taken is None:
-            if canceled():
-                return None
-            if not waiting:
-                log("waiting for another run's worker, which can write where this one can")
-                waiting = True
-            time.sleep(LOCK_POLL)
+    waited = False
+
+    def wait() -> bool:
+        nonlocal waited
+        if canceled():
+            return False
+        if not waited:
+            log("waiting for another run's worker, which can write where this one can")
+            waited = True
+        time.sleep(LOCK_POLL)
+        return True
+
+    return sandbox.hold(
+        lambda: adapter.guarded(cfg, agent),
+        agent.state_dirs,
+        fds,
+        wait,
+        lambda held: late_checks(repo, run_id, held, log),
+    )
+
+
+def record_guard(record: Path, guard: sandbox.Guard) -> None:
+    """Record the worker's guard before it starts, for left_config and late_checks should
+    this process die before the check after the worker (SPEC §6.5)."""
+    if guard.watched or guard.pinned:
+        state.write_json(record, sandbox.guard_record(guard))
+
+
+def late_checks(
+    repo: Repo,
+    run_id: str,
+    held: collections.abc.Mapping[Path, int],
+    log: collections.abc.Callable[[str], None],
+) -> None:
+    """Run the config check after the worker of each other run or ask whose recorded guard
+    the locks `held` own (sandbox.owns): its supervisor was lost before it ran the check
+    (SPEC §6.5). This runs before `run_id` works out its own guard, so its worker never
+    starts with what that worker left as config the human made. What the check finds
+    replaces the record, for left_config to report.
+    """
+    records = [*repo.runs_dir.glob(f"*/{paths.GUARD}"), *asks_dir(repo).glob(f"*/{paths.GUARD}")]
+    for record in sorted(records):
+        lost = record.parent.name
+        if lost == run_id or not (paths.RUN_ID.fullmatch(lost) or ASK_ID.fullmatch(lost)):
             continue
-        fds.extend(taken)
-        held = wanted  # the guard is worked out again, now under the locks
+        try:
+            guard = sandbox.guard_from(json.loads(record.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            continue  # gone, checked already, or bad, which left_config reports
+        if not sandbox.owns(held, guard):
+            continue  # its supervisor may still hold its locks
+        # Its worker dies with its supervisor, but may outlive it by a moment.
+        with contextlib.suppress(ChargehandError, OSError):
+            if record.parent.parent == repo.runs_dir:
+                pgid = state.read_run(record.parent).worker_pgid
+            else:
+                pgid = _load(record.parent).get("worker_pgid")
+            if isinstance(pgid, int):
+                proc.kill_marked_group(pgid, "CHARGEHAND_RUN_ID", lost)
+        found = sandbox.check(guard, lost)
+        ran = found or "it found nothing"
+        log(f"{lost} lost its supervisor before its config check, which ran here: {ran}")
+        try:
+            if found:
+                state.write_json(record, {"found": found, "by": run_id})
+            else:
+                record.unlink(missing_ok=True)
+        except OSError as e:
+            log(f"couldn't record that: {e}")
 
 
 def planted(
-    command: adapter.WorkerCommand, run_id: str, log: collections.abc.Callable[[str], None]
+    command: adapter.WorkerCommand,
+    run_id: str,
+    log: collections.abc.Callable[[str], None],
+    record: Path,
 ) -> str | None:
     """Why the work fails if the worker created config its CLI would load on the host, or
     replaced a symlink on the way to it, else None. What it left is moved aside, and the
-    symlink put back (SPEC §6.5)."""
-    try:
-        moved, restored, failed = sandbox.tampered(command.guard, run_id)
-    except OSError as e:
-        return f"the worker created config outside its sandbox, which can't be checked: {e}"
-    if not (moved or restored or failed):
-        return None
-    log(f"the worker left config in its state directories: moved {moved}, put back {restored}")
-    asides = ", ".join(str(path) for path in moved)
-    if restored:
-        links = ", ".join(str(path) for path in restored)
-        why = f"the worker replaced a symlink to config its CLI would load: put back {links}"
-        why += f"; moved aside to {asides}" if moved else ""
-    elif moved:
-        why = f"the worker created config its CLI would load: moved aside to {asides}"
-    else:
-        why = "the worker created config its CLI would load"
-    if failed:  # still where its CLI loads it
-        why += "; remove by hand what can't be moved: " + "; ".join(failed)
+    symlink put back (SPEC §6.5). Then the guard's `record` goes: the check has run."""
+    why = sandbox.check(command.guard, run_id)
+    if why:
+        log(why)
+    record.unlink(missing_ok=True)
     return why
+
+
+CHECK_WAITS = "its worker's config check waits for other runs' workers to finish"
+
+
+def left_config(work: Path, quiet: bool = False) -> str | None:
+    """The config check after the worker of the run or ask at `work`, whose supervisor was
+    lost before it ran it (SPEC §6.5), if one is pending: what it found, or why it couldn't
+    run, or None.
+
+    It runs late, so it can't tell what the worker left from what someone made since: like
+    the supervisor's check, it moves aside whatever stands where the worker could have
+    left config, but it leaves the run's state and reason alone. It runs only while no
+    other run's worker can write there, since a run that started after the supervisor was
+    lost may be using what this worker left. Until then it waits, and says so unless
+    `quiet`.
+    """
+    record, run_id = work / paths.GUARD, work.name
+    try:
+        data = json.loads(record.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("found"), str):
+            # Another run's supervisor ran the check first, when it took the locks.
+            record.unlink(missing_ok=True)
+            by = data.get("by") or "another run"
+            return f"its worker's config, checked late by {by}: {data['found']}"
+        guard = sandbox.guard_from(data)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        record.unlink(missing_ok=True)
+        return f"its worker's config check can't run: {e}"
+    try:
+        held = sandbox.lock(sandbox.lock_modes(guard, guard.writable))
+    except ChargehandError as e:
+        record.unlink(missing_ok=True)
+        return f"its worker's config check can't run: {e}"
+    if held is None:
+        return None if quiet else CHECK_WAITS
+    try:
+        found = sandbox.check(guard, run_id)
+    finally:
+        sandbox.unlock(held)
+    record.unlink(missing_ok=True)
+    return None if found is None else f"its worker's config, checked late: {found}"
 
 
 def run_once(
@@ -127,18 +211,21 @@ def run_once(
     canceled: collections.abc.Callable[[], bool],
     log: collections.abc.Callable[[str], None],
     on_start: collections.abc.Callable[[int], None] | None = None,
+    record: Path | None = None,
 ) -> Once:
     """Run `agent` once in `work/ws` with `brief_text`, and classify what it answered
     against `schema` (SPEC §6.3). A quota outcome starts its account's cooldown (AC6.1).
-    `work` gets brief.md, schema.json, events.ndjson, stderr.log and result.json.
+    `work` gets brief.md, schema.json, events.ndjson, stderr.log and result.json, and
+    `record` (by default `work`'s guard.json) the worker's guard while it runs.
     """
     (work / paths.BRIEF).write_text(brief_text, encoding="utf-8")
     (work / paths.SCHEMA).write_text(json.dumps(schema, indent=2) + "\n", encoding="utf-8")
+    record = record or work / paths.GUARD
     reader = adapter.reader(agent)
     address = sandbox.session_bus() if mode == "bwrap" and adapter.wants_bus(agent) else None
     with contextlib.ExitStack() as stack:
         try:
-            guard = locked_guard(stack, cfg, agent, mode, canceled, log)
+            guard = locked_guard(stack, cfg, agent, mode, canceled, log, repo, run_id)
             if guard is None:
                 return Once(
                     classify.Outcome("canceled", "canceled before the worker started"), None
@@ -147,6 +234,7 @@ def run_once(
                 sandbox.worker_bus(address, log_path=work / paths.SUPERVISOR_LOG)
             )
             command = adapter.build(cfg, run_id, work, mode, bus, agent, guard)
+            record_guard(record, guard)
         except (ChargehandError, OSError) as e:
             return Once(classify.Outcome("worker_error", f"can't start the worker: {e}"), None)
         events = stack.enter_context((work / paths.EVENTS).open("a", encoding="utf-8"))
@@ -176,11 +264,15 @@ def run_once(
                 canceled=canceled,
                 on_start=on_start,
             )
-        except ProcError as e:
-            why = planted(command, run_id, log) or str(e)
-            return Once(classify.Outcome("worker_error", classify.one_line(why)), None)
-        log(f"worker exited {finished.returncode} after {finished.seconds:.1f}s")
-        why = planted(command, run_id, log)
+            log(f"worker exited {finished.returncode} after {finished.seconds:.1f}s")
+        except ProcError as e:  # it couldn't start, or its group wouldn't die
+            failure = str(e)
+        else:
+            failure = None
+        finally:  # however the worker ended, a stop signal included
+            why = planted(command, run_id, log, record)
+    if failure is not None:
+        return Once(classify.Outcome("worker_error", classify.one_line(why or failure)), None)
     if why:
         return Once(classify.Outcome("worker_error", classify.one_line(why)), None)
     result = reader.result(work)
@@ -339,6 +431,7 @@ def cross_review(
         once = run_once(
             repo, cfg, reviewer, mode, work, run.run_id, text, REVIEW_SCHEMA,
             canceled=canceled, log=log, on_start=started,
+            record=repo.run_dir(run.run_id) / paths.GUARD,  # reap_lost looks there
         )  # fmt: skip
     except (ChargehandError, OSError) as e:
         return advice("none", classify.one_line(f"the cross-review couldn't start: {e}"))
@@ -602,16 +695,24 @@ def reap(repo: Repo) -> None:
     The caller holds the state-root lock."""
     for ask in _all(repo):
         if ask.state != "running":
+            # A lost ask's config check that had to wait may run now (SPEC §6.5).
+            if (left := left_config(ask.dir, quiet=True)) is not None:
+                record = _load(ask.dir)
+                record["detail"] = f"{record.get('detail')}; {left}"
+                state.write_json(ask.dir / ASK_JSON, record)
             continue
         record = _load(ask.dir)
         if record.get("runner_pid") is None or _runner_alive(record):
             continue  # start() records the PID under the lock this caller holds
         if isinstance(pgid := record.get("worker_pgid"), int):
             proc.kill_marked_group(pgid, "CHARGEHAND_RUN_ID", ask.ask_id)
+        detail = f"its runner {record.get('runner_pid')} is gone"
+        if (left := left_config(ask.dir)) is not None:
+            detail += f"; {left}"
         record.update(
             state="failed",
             reason="supervisor_lost",
-            detail=f"its runner {record.get('runner_pid')} is gone",
+            detail=detail,
             ended_at=state.now(),
         )
         state.write_json(ask.dir / ASK_JSON, record)

@@ -270,6 +270,20 @@ def test_ac10_1_bad_agent_tables_rejected(text, message):
         config.parse(text)
 
 
+# Nor a file in a subdirectory: the worker could make that directory a symlink to
+# anywhere, and the check after it would move the file there aside.
+@pytest.mark.parametrize(
+    "name", ["notes/me.md", "/etc/x", "../x", "~/.bashrc", "", ".", "..", "a\\u0000b"]
+)
+def test_ac10_1_config_files_are_file_names(name):
+    text = f'[agents.g]\nkind = "gemini"\nconfig_files = ["{name}"]\n'
+    with pytest.raises(ConfigError, match="must be a file name, without /"):
+        config.parse(text)
+    ok = '[agents.g]\nkind = "gemini"\nconfig_files = ["AGENTS.md", "INSTRUCTIONS.md"]\n'
+    assert config.parse(ok).agents.get("g").config_files == ("AGENTS.md", "INSTRUCTIONS.md")
+    assert config.parse('[agents.g]\nkind = "gemini"\n').agents.get("g").config_files == ()
+
+
 @pytest.mark.parametrize(
     ("kind", "flag"),
     [
@@ -296,6 +310,15 @@ def test_ac10_1_bad_agent_tables_rejected(text, message):
         ("claude", "--add-dir=/"),
         ("claude", "--mcp-config"),
         ("gemini", "--allowed-tools=run_shell_command"),
+        # agy's own (Go's flag package takes one dash or two): its session's permissions,
+        # and what it may reach.
+        ("agy", "--settings"),
+        ("agy", "-settings=mine.json"),
+        ("agy", "--mode=auto"),
+        ("agy", "-mode"),
+        ("agy", "--add-dir=/"),
+        # Saves the project's trust in the human's config.toml.
+        ("codex", "--trust"),
     ],
 )
 def test_ac7_2_agents_cant_pass_their_approval_flags(kind, flag):
@@ -303,6 +326,15 @@ def test_ac7_2_agents_cant_pass_their_approval_flags(kind, flag):
         with pytest.raises(ConfigError, match="Chargehand sets the"):
             config.parse(f'[agents.a]\nkind = "{kind}"\n{given}\n')
     assert config.parse(COMMAND + f'args = ["{{prompt_file}}", "{flag}"]\n').agents.all
+
+
+@pytest.mark.parametrize("flag", ["--settings", "-mode=auto", "--add-dir"])
+def test_ac7_2_worker_cant_pass_agys_widening_flags(flag):
+    for given in (f'extra_args = ["{flag}"]', f'binary = "agy {flag}"'):
+        with pytest.raises(ConfigError, match=f"can't pass '{flag}'; Chargehand sets the agy"):
+            config.parse(f"[worker]\n{given}\n")
+    for allowed in (["--model", "mode"], ["--model=x"]):  # a value, or a longer flag
+        assert config.parse(f"[worker]\nextra_args = {json.dumps(allowed)}\n").worker.extra_args
 
 
 @pytest.mark.parametrize(

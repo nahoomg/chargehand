@@ -251,6 +251,68 @@ def tampered(guard: Guard, run_id: str) -> tuple[list[Path], list[Path], list[st
     return moved, restored, failed
 
 
+def check(guard: Guard, run_id: str) -> str | None:
+    """Why a run fails if its worker left config its CLI would load on the host, or replaced
+    a symlink on the way to it, else None. What it left is moved aside, and the symlink put
+    back (tampered)."""
+    try:
+        moved, restored, failed = tampered(guard, run_id)
+    except OSError as e:
+        return f"the worker created config outside its sandbox, which can't be checked: {e}"
+    if not (moved or restored or failed):
+        return None
+    asides = ", ".join(str(path) for path in moved)
+    if restored:
+        links = ", ".join(str(path) for path in restored)
+        why = f"the worker replaced a symlink to config its CLI would load: put back {links}"
+        why += f"; moved aside to {asides}" if moved else ""
+    elif moved:
+        why = f"the worker created config its CLI would load: moved aside to {asides}"
+    else:
+        why = "the worker created config its CLI would load"
+    if failed:  # still where its CLI loads it
+        why += "; remove by hand what can't be moved: " + "; ".join(failed)
+    return why
+
+
+def guard_record(guard: Guard) -> dict[str, list]:
+    """What `check` needs of `guard`, as JSON: the supervisor keeps it in the run directory
+    until its check has run, so the check still runs if the supervisor is lost (§6.5)."""
+    return {
+        "watched": [str(path) for path in guard.watched],
+        "pinned": [[str(link), text] for link, text in guard.pinned],
+        "writable": [str(path) for path in guard.writable],
+    }
+
+
+def guard_from(record: object) -> Guard:
+    """The guard that `guard_record` wrote. ValueError if `record` isn't one."""
+    if not isinstance(record, dict):
+        raise ValueError("not a guard record")
+
+    def items(key: str) -> list:
+        found = record.get(key)
+        if not isinstance(found, list):
+            raise ValueError(f"the guard record's {key} isn't a list")
+        return found
+
+    def path(item: object) -> Path:
+        if not isinstance(item, str) or not item.startswith("/"):
+            raise ValueError(f"the guard record's {item!r} isn't an absolute path")
+        return Path(item)
+
+    pinned = []
+    for item in items("pinned"):
+        if not (isinstance(item, list) and len(item) == 2 and isinstance(item[1], str)):
+            raise ValueError(f"the guard record's {item!r} isn't a symlink and its text")
+        pinned.append((path(item[0]), item[1]))
+    return Guard(
+        watched=tuple(map(path, items("watched"))),
+        pinned=tuple(pinned),
+        writable=tuple(map(path, items("writable"))),
+    )
+
+
 def _move_aside(path: Path, run_id: str, moved: list[Path], failed: list[str]) -> bool:
     """Rename `path` to a name no CLI loads, which the worker can't have made first."""
     aside = path.with_name(f"{path.name}.chargehand-{run_id}")
@@ -341,6 +403,51 @@ def lock(modes: Mapping[Path, int]) -> list[int] | None:
         unlock([fd for fd, _, _ in held.values()])
         raise
     return [fd for fd, _, _ in held.values()]
+
+
+def hold(
+    work_out: Callable[[], Guard],
+    state_dirs: Sequence[Path],
+    fds: list[int],
+    wait: Callable[[], bool],
+    on_lock: Callable[[Mapping[Path, int]], None] = lambda held: None,
+) -> Guard | None:
+    """`work_out()`, a worker's guard, worked out under the locks of lock_modes, which
+    `fds` then holds for the caller to unlock once the check after the worker is done
+    (SPEC §6.5). While another run holds one of them, `wait()` waits a while and returns
+    True to try again, or returns False to give up, and then this returns None. Each time
+    it takes them, `on_lock` gets the locks it holds, before the guard is worked out again
+    under them: the supervisor checks there what lost runs' workers left (owns).
+    """
+    held: Mapping[Path, int] | None = None
+    while True:
+        guard = work_out()
+        wanted = lock_modes(guard, state_dirs)
+        if held is not None and covers(held, wanted):
+            return guard
+        unlock(fds)
+        fds.clear()
+        taken = lock(wanted)
+        if taken is None:
+            if not wait():
+                return None
+            continue
+        fds.extend(taken)
+        held = wanted  # the guard is worked out again, now under the locks
+        on_lock(held)
+
+
+def owns(held: Mapping[Path, int], guard: Guard) -> bool:
+    """Whether the locks `held` include every lock that the run of `guard` took
+    (lock_modes), its exclusive ones as exclusive, and it took one exclusive at least.
+
+    A run holds its locks from before it records its guard until after the check that the
+    guard is for (SPEC §6.5). So while another run holds locks that own a recorded guard,
+    the run that recorded it has lost its supervisor before its check, and no worker can
+    write where that check looks.
+    """
+    wanted = lock_modes(guard, guard.writable)
+    return fcntl.LOCK_EX in wanted.values() and covers(held, wanted)
 
 
 def covers(held: Mapping[Path, int], wanted: Mapping[Path, int]) -> bool:
