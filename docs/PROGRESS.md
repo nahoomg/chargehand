@@ -699,3 +699,18 @@ Append one entry per session, newest at the bottom. Keep each entry short and fa
   - A run whose locks don't own a lost run's guard leaves that check to `reap_lost`, as before.
 - **Quota:** no agy prompts. No real agent CLI ran.
 - **Exact next step:** have the human review and merge PR #15.
+
+### 2026-12-26 — Live view: a livelier crew that costs less
+- **Done:** on `ui-livelier-crew`:
+  - every agent kind is its own creature, with poses for what its run is doing, moods, reactions and fidgets, and a portrait in the rail;
+  - new effects: paper planes, a delivery drone, confetti, crumpled rejections, storm clouds, scanning light, string lights, daylight and lamps, and an office cat;
+  - everything that moves is on one canvas with a frame governor, and the SVG is redrawn only when it changes (UI-PLAN §5.10).
+- **Verification:**
+  - `make check` exited 0.
+  - CPU in headless Chromium with software rendering: busy 179% to 46%, still 155% to 39%, idle 121% to 26%, hidden 0.2%.
+  - Checked in the browser: light, dark, all four rotations, motion off, text view, pop-out, the terminal, and each effect but the crumpled ball.
+- **Decisions and why:** a canvas for motion, against ADR 0005's "drawn in SVG" (amended). Chrome doesn't composite SVG child animations, so each one repainted the whole board at 60 fps.
+- **Deviations from the spec:** none. AC13.15 is new.
+- **Open issues:** the canvas code has no tests of its own, as ADR 0005 accepts for the page's JavaScript.
+- **Quota:** no agent prompts.
+- **Exact next step:** have the human review and merge the PR.
