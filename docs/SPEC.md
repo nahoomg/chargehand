@@ -128,6 +128,7 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC12.8** With `[review] decides = true`, `run` acts on the review agent's advice (AC11.6) instead of returning for the review. `approve` is recorded as the verdict, under the agent's name with its notes, and the run is accepted under every rule of `accept` (AC5.2, §6.7). `changes` is recorded, and the run is rejected with the notes as feedback. A conflict, or a merge result that fails the verify commands, sends the ticket back as usual. A run with no advice, or advice `none`, stays in review, and `run` returns for it. When `accept` refuses for another reason, such as a checked-out integration branch, `run` returns `needs_human`. `decides` without `agent` is a config error.
 - **AC12.9** `--max-runs N` (1 or more) starts at most N runs in this call. Once they're started, `run` still waits for them and returns at decision points as usual. When nothing of F is active and only that limit keeps a ticket from being dispatched, it returns `max_runs`.
 - **AC12.10** `--dry-run` prints what the first pass would dispatch, as `would_dispatch` with each ticket's agent and attempt, and returns `dry_run`. A ticket that dispatch would refuse, such as one that needs a skill no agent has, is a warning on stderr. It starts nothing and writes nothing under the state root.
+- **AC12.11** `status --watch` shows a live view in plain text until Ctrl-C, then exits 0: each agent's busy slots and cooldown, each active run's state, elapsed time, last event and step, the runs in review and the last finished ones, and the ready tickets. On a terminal it redraws in place each second, cut to the terminal's size. Otherwise it prints a block when something other than the clock changes. Control characters from tickets and workers never reach the terminal. It writes nothing under the state root, and refuses `--json`.
 
 **F13. Live 2.5D view** (docs/UI-PLAN.md; ADR 0005)
 
@@ -161,7 +162,7 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - Pushing, opening PRs, or touching remotes.
 - Workers other than the official CLIs of §6.4 (`agy`, `codex`, `claude` with an API key only, and `gemini`) and `command` agents the human configures (ADR 0004).
 - Ticket sources other than the local markdown tracker (no GitHub or Linear issues in v0.1).
-- A web UI that acts. `chargehand ui` (F13, ADR 0005) is a live view on 127.0.0.1 whose only write is a note for the lead (AC13.10); `status`, `wait` and `show` stay the lead's interface. Phase 8 adds a live view in the terminal, `status --watch`.
+- A web UI that acts. `chargehand ui` (F13, ADR 0005) is a live view on 127.0.0.1 whose only write is a note for the lead (AC13.10); `status`, `wait` and `show` stay the lead's interface. `status --watch` is the live view in the terminal (AC12.11).
 - Windows. v0.1 is Linux only; Phase 9 adds macOS.
 
 ### 3.4 Cut line (if behind schedule)
@@ -181,7 +182,7 @@ Cut in this order: `usage` (F6.2), `verify_merged` (AC5.5, default it to false),
 | `mark-done <ticket>` | Records a ticket as done outside Chargehand. |
 | `dispatch <ticket> [--feature F] [--agent A \| --agents A,B] [--note-file P]` | Starts a run (§6.2) on agent A, or else the ticket's agent (§6.1), or else the agent routing chooses (AC11.2). With `--agents A,B` it starts one run on each (AC11.7). Prints the run ids. The note goes into the brief under "Notes from the lead". |
 | `run --feature F [--notes-dir D] [--retry T]... [--max-cooldown D] [--timeout D] [--max-runs N] [--dry-run]` | The autopilot (§6.9): dispatches, waits and retries until a decision point, then prints one line of the JSON of §4.6.1. Exit 3 on `--timeout`. |
-| `status` | Lists runs (newest first): run, ticket, agent, state, reason, gates, age. Then each agent's kind, skills, slots and cooldown (AC11.3), `slots_free` and `cooldown_until` (§4.6). |
+| `status` | Lists runs (newest first): run, ticket, agent, state, reason, gates, age. Then each agent's kind, skills, slots and cooldown (AC11.3), `slots_free` and `cooldown_until` (§4.6). With `--watch`, a live view in plain text until Ctrl-C (AC12.11). |
 | `ask <skill> "<task>" [--input FILE]... [--agent A] [--wait] [--timeout D]` | Runs a one-off task on an agent with the skill, in a scratch clone, with no gates or merge (AC11.4). Prints the ask's id, state, answer and files (§4.6.2). |
 | `answer <id> [--wait] [--timeout D]` | Prints an ask's state, answer and files, waiting with `--wait` until it ends (AC11.5). Exit 3 on `--timeout`. |
 | `wait [--any \| --all] [--timeout D] [RUN...]` | Blocks until watched runs leave the active states. Without RUN it watches all active runs, and returns at once when there are none. Default `--any --timeout 9m`. It always prints the JSON of §4.6. |
@@ -613,6 +614,7 @@ src/chargehand/
   lead.py       the lead's activity log, lead.ndjson, and the lead state the view derives (AC13.7)
   view.py       the live view's read-only snapshot and redactor (F13)
   ui.py         `chargehand ui`: the loopback server, token checks and event stream (F13)
+  watch.py      `status --watch`: a snapshot as plain text lines (AC12.11)
   ui_static/    the page: HTML, CSS and ES modules, with no build step
   mcp.py        the MCP server: protocol, tool schemas, each call run as a CLI child
   delegate.py   one agent run outside a ticket's run: asks (AC11.4) and cross-review (AC11.6)
