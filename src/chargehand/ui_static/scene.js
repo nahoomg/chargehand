@@ -1,14 +1,18 @@
-// The isometric office (docs/UI-PLAN.md §5): SVG only, no library, no build step.
-// Scene lays out the floor, draws the furniture and desks, and moves the people.
+// The isometric office (docs/UI-PLAN.md §5), with no library and no build step.
+// Scene lays out the floor and draws the room, the furniture and the labels as SVG, only
+// when they change. It decides where everyone goes; the stage draws them on its canvas.
 import { KINDS, PATHS, sparkInto, CLAUDE_COLOR } from "./icons.js";
 import { HW, HH, ZH, P, pts, el, text, shade, mix, palette, readPalette, stateColor } from "./svg.js";
 import { ACTIVE, FINAL, STATE_LABEL, LEAD_ICON, LEAD_WORDS, LEAD_MOOD, LEAD_POSE, RUN_POSE, stationMood, duration } from "./vocab.js";
-import { drawBot } from "./figures.js";
+import { Puppet, actOf, crewName, ell, poly, stroke } from "./crew.js";
+import { Stage, Cat } from "./stage.js";
 
 // How people move.
-const WALK_SPEED = 1.6; // tiles a second: a brisk office walk that matches the steps
-const STRIDE_MS = 600; // one walk cycle, as in style.css
+const WALK_SPEED = 1.6; // tiles a second: a brisk office walk
+const STRIDE = 5.2; // how far the stride's phase turns per tile, so feet don't slide
 const BREAK_STATES = new Set(["gating", "review", "integrated"]); // a worker may fetch a coffee
+const WORKER_SCALE = 1.36;
+const LEAD_SCALE = 1.52;
 
 export class Scene {
   constructor(svg, { onSelect, onHover } = {}) {
@@ -27,15 +31,29 @@ export class Scene {
     this.holds = new Map();
     this.errand = null;
     this.booted = false;
-    this.raf = 0;
+    this.moving = false; // whether anyone walks right now
+    this.labels = new Map(); // key -> {g, sig}: a label is redrawn only when it changes
+    this.incoming = new Set(); // merged tickets whose crate the drone still carries
     const defs = el("defs", {}, svg);
-    const grad = el("radialGradient", { id: "vignette", cx: "50%", cy: "45%", r: "65%" }, defs);
-    el("stop", { offset: "60%", "stop-color": "currentColor", "stop-opacity": 0 }, grad);
-    el("stop", { offset: "100%", "stop-color": "currentColor", "stop-opacity": 0.05 }, grad);
+    const grad = el("linearGradient", { id: "sunbeam", x1: 0, y1: 0, x2: 0.3, y2: 1 }, defs);
+    el("stop", { offset: "0%", "stop-color": "#ffe2a0", "stop-opacity": 0.5 }, grad);
+    el("stop", { offset: "100%", "stop-color": "#ffe2a0", "stop-opacity": 0 }, grad);
+    const lamp = el("radialGradient", { id: "lamplight" }, defs);
+    el("stop", { offset: "0%", "stop-color": "#ffd58a", "stop-opacity": 0.4 }, lamp);
+    el("stop", { offset: "100%", "stop-color": "#ffd58a", "stop-opacity": 0 }, lamp);
     this.world = el("g", { class: "world" }, svg);
+    this.signs = el("g", { class: "overlay" }, svg); // painted on the floor, under everyone's feet
     this.objects = el("g", { class: "objects" }, svg);
-    this.overlay = el("g", { class: "overlay" }, svg);
-    this.fx = el("g", { class: "fx" }, svg);
+    this.hits = el("g", { class: "hits" }, svg); // where each figure can be clicked
+    // The stage's canvas lies over the room, and the labels over the canvas.
+    this.stage = new Stage(svg, this);
+    this.top = el("svg", { class: "labels", "aria-hidden": "true" });
+    this.stage.canvas.after(this.top);
+    this.overlay = el("g", { class: "overlay" }, this.top);
+    this.cat = new Cat();
+    this.catHit = el("circle", { r: 17, class: "cat-hit" }, this.hits);
+    this.catHit.addEventListener("click", () => this.pet());
+    this.you = null; // the human's own figure
     this.dragging = null;
     this.anim = null;
     this._bindPanZoom();
@@ -184,11 +202,24 @@ export class Scene {
     this.assignSlots(byAgent);
     const before = this.layout ? JSON.stringify([this.layout.floor, this.rotation]) : "";
     this.layout = this.computeLayout(agents, byAgent);
-    this.drawWorld();
-    this.drawObjects(view);
-    this.drawStations(view.visible, view.now);
+    const look = [this.layout, this.rotation, palette.dark];
+    const minute = Math.floor(view.now / 60000);
+    const cold = agents.map((a) => !!a.cooldown_until && Date.parse(a.cooldown_until) > view.now);
+    const world = JSON.stringify([look, minute, cold, view.tickets]);
+    if (world !== this.worldSig) {
+      this.worldSig = world;
+      this.drawWorld();
+    }
+    const notes = (view.notes || []).filter((n) => n.status === "waiting").length;
+    const objects = JSON.stringify([look, notes, view.merged, [...this.incoming], view.lead && view.lead.state, [...this.slots].map(([k, v]) => [k, [...v]])]);
+    const refurnish = objects !== this.objectsSig;
+    if (refurnish) {
+      this.objectsSig = objects;
+      this.drawObjects(view);
+    }
+    const changed = this.drawStations(view.visible, view.now);
+    if (refurnish || changed) this.arrange();
     this.syncActors();
-    this.order();
     this.tick(view.now);
     this.booted = true;
     if (!this.viewBox || before !== JSON.stringify([this.layout.floor, this.rotation])) this.fit(!!this.viewBox);
@@ -196,8 +227,25 @@ export class Scene {
 
   repaint() {
     for (const g of this.stations.values()) g.dataset.sig = "";
-    for (const actor of this.actors.values()) actor.sig = "";
+    this.redrawAll();
     if (this.view) this.render(this.view);
+  }
+  redrawAll() {
+    this.worldSig = this.objectsSig = this.bubbleSig = "";
+    for (const label of this.labels.values()) label.sig = "";
+  }
+  // Put the furniture in depth order, and tell the stage what hides whom.
+  arrange() {
+    this.order();
+    this.stage.readMasks(this.objects);
+    this.stage.scans = [];
+    for (const run of (this.view && this.view.visible) || []) {
+      const pad = run.state === "gating" && this.padOf(run.run);
+      if (!pad) continue;
+      const [x, y] = this.iso(...pad);
+      this.stage.scans.push({ depth: this.depth(...pad) + 0.02, x, y, draw: (c, t) => scan(c, x, y, t, stateColor("gating")) });
+    }
+    this.stage.wake();
   }
 
   // The four edges of a rectangle, each with its outward normal and whether it faces away from the viewer.
@@ -250,6 +298,7 @@ export class Scene {
     const [lx, ly] = L.lounge;
     this.tile(w, lx - 0.55, ly - 0.45, 1.6, 2.9, { fill: mix(palette.floorTop, "#34a853", palette.dark ? 0.12 : 0.1), class: "rug" }, 0.01);
     this.drawWalls(w, back);
+    this.drawLight(w);
     const now = this.view.now;
     for (const bay of L.bays) {
       const info = KINDS[bay.agent.kind] || KINDS.other;
@@ -311,8 +360,10 @@ export class Scene {
       const [sx, sy] = wp(right, 0.68, dusk ? 1.35 : 1.85);
       el("circle", { cx: sx, cy: sy, r: 7, fill: dusk ? "#f9a64a" : "#fdd663", class: "sun" }, decor);
       const [kx, ky] = wp(right, 0.5, 1.95);
-      el("ellipse", { cx: kx, cy: ky, rx: 9, ry: 3.4, fill: "#fff", opacity: 0.85, class: "cloud" }, decor);
+      el("ellipse", { cx: kx, cy: ky, rx: 9, ry: 3.4, fill: "#fff", opacity: 0.85 }, decor);
     }
+    this.sun = night ? null : { wall: right, dusk };
+    this.drawBulbs(decor, walls, wp);
     const bar = { stroke: palette.wallCap, "stroke-width": 2.4 };
     const [m1x, m1y] = wp(right, 0.6, 1.06);
     const [m2x, m2y] = wp(right, 0.6, 2.24);
@@ -380,6 +431,51 @@ export class Scene {
     this.boardLabel = wp(left, 0.53, 0.55);
   }
 
+  // Daylight from the window falls across the floor; after dark, each pod's lamp is on.
+  drawLight(parent) {
+    const [fx, fy, fw, fd] = this.layout.floor;
+    if (this.sun && !palette.dark) {
+      const { C, E } = this.sun.wall;
+      const at = (t, k) => {
+        const x = C[0] + (E[0] - C[0]) * t;
+        const y = C[1] + (E[1] - C[1]) * t;
+        const [mx, my] = [fx + fw / 2, fy + fd / 2];
+        const inward = Math.abs(C[0] - E[0]) < 1e-6 ? [Math.sign(mx - x), 0.25] : [0.25, Math.sign(my - y)];
+        return this.iso(x + inward[0] * k, y + inward[1] * k, 0.02);
+      };
+      for (const [a, b] of [[0.43, 0.59], [0.61, 0.77]]) {
+        el("polygon", { points: pts([at(a, 0), at(b, 0), at(b + 0.02, 5), at(a + 0.02, 5)]), fill: "url(#sunbeam)", class: "beam" }, parent);
+      }
+    }
+    if (palette.dark) {
+      const glow = (x, y, r) => {
+        const [sx, sy] = this.iso(x, y, 0.02);
+        el("ellipse", { cx: sx, cy: sy, rx: r * HW * 1.4, ry: r * HH * 1.4, fill: "url(#lamplight)", class: "beam" }, parent);
+      };
+      for (const bay of this.layout.bays) glow(bay.x0 + bay.w / 2, bay.y0 + bay.d / 2, 2.1);
+      glow(this.layout.desk[0] + 1.5, this.layout.desk[1] + 0.8, 2.5);
+      glow(this.layout.lounge[0] + 0.3, this.layout.lounge[1] + 1, 1.8);
+    }
+  }
+
+  // A string of bulbs along the top of the back walls, in the crew's colours.
+  drawBulbs(parent, walls, wp) {
+    const colors = ["#fbbc04", "#ea4335", "#34a853", "#4285f4", "#d97757", "#7b6cf6"];
+    for (const wall of walls) {
+      const n = Math.max(3, Math.round(Math.hypot(wall.E[0] - wall.C[0], wall.E[1] - wall.C[1]) / 3.4));
+      for (let i = 0; i < n; i++) {
+        const hang = (k) => wp(wall, (i + k) / n, 2.7 - Math.sin(k * Math.PI) * 0.17);
+        el("polyline", { points: pts([0, 0.2, 0.4, 0.6, 0.8, 1].map(hang)), class: "bulb-wire" }, parent);
+        for (const k of [0.2, 0.5, 0.8]) {
+          const [x, y] = hang(k);
+          const color = colors[(i * 3 + Math.round(k * 3)) % colors.length];
+          if (palette.dark) el("circle", { cx: x, cy: y + 2.4, r: 5.4, fill: color, opacity: 0.22 }, parent);
+          el("circle", { cx: x, cy: y + 2.4, r: 2.1, fill: color }, parent);
+        }
+      }
+    }
+  }
+
   line(x0, y0, x1, y1) {
     const [ax, ay] = this.iso(x0, y0);
     const [bx, by] = this.iso(x1, y1);
@@ -433,8 +529,7 @@ export class Scene {
     this.prism(coffee, kx + 0.3, ky + 1.25, 0.2, 0.2, 0.18, "#ffffff", { z0: 0.62, top: "#6d4c41" });
     this.prism(coffee, kx + 0.3, ky + 1.7, 0.2, 0.2, 0.18, CLAUDE_COLOR, { z0: 0.62, top: "#6d4c41" });
     const [steamX, steamY] = this.iso(kx + 0.4, ky + 0.5, 1.35);
-    el("path", { d: `M ${steamX} ${steamY} q -3 -5 0 -10 q 3 -5 0 -10`, class: "steam" }, coffee);
-    el("path", { d: `M ${steamX + 4} ${steamY} q -3 -5 0 -10 q 3 -5 0 -10`, class: "steam late" }, coffee);
+    this.stage.props = [{ depth: this.depth(kx + 0.45, ky + 1.3) + 0.01, x: steamX, y: steamY, draw: (c, t) => steam(c, steamX, steamY, t) }];
     const bagColors = ["#8ab4f8", "#f6aea9", "#a8dab5"];
     for (let i = 0; i < 3; i++) {
       const [bx, by] = this.loungeSpot(i);
@@ -455,7 +550,7 @@ export class Scene {
     tower.onclick = () => this.onSelect({ type: "shipped" });
     tower.onkeydown = (ev) => (ev.key === "Enter" || ev.key === " ") && this.onSelect({ type: "shipped" });
     this.prism(tower, tx, ty, 2.1, 2.1, 0.2, palette.dark ? "#7a5c40" : "#c49a6c", { top: palette.dark ? "#8f6c4c" : "#d8b285" });
-    const shown = view.merged.slice(-10);
+    const shown = view.merged.filter((m) => !this.incoming.has(m.ticket || m)).slice(-10);
     const card = palette.dark ? "#a58463" : "#d9b48a";
     const green = stateColor("integrated");
     shown.forEach((ticket, i) => {
@@ -472,13 +567,8 @@ export class Scene {
       const g = this.keyed(`plant:${i}`, "plant", x, y);
       this.prism(g, x - 0.24, y - 0.24, 0.48, 0.48, 0.48, "#c9805a", { top: "#6d4c41" });
       const [px, py] = this.iso(x, y, 0.48);
-      const leaves = el("g", { class: "sway", transform: `translate(${px},${py})` }, g);
-      const inner = el("g", {}, leaves);
-      inner.style.animationDelay = `${-i * 1.3}s`;
-      [-62, -38, -14, 8, 30, 54, -24, 20].forEach((a, k) => {
-        const big = k < 6;
-        el("ellipse", { cx: 0, cy: big ? -12 : -9, rx: big ? 4.2 : 3.4, ry: big ? 12 : 9, transform: `rotate(${a})`, fill: ["#34a853", "#2d8f47", "#5bb974"][k % 3] }, inner);
-      });
+      const pot = { depth: this.depth(x, y) + 0.01, x: px, y: py, draw: (c, t) => leaves(c, px, py, t + i * 1.7) };
+      this.stage.props.push(pot);
     });
   }
 
@@ -534,10 +624,10 @@ export class Scene {
     const [cx, cy] = this.iso(dx + 1.3, dy - 0.15 + 0.57 * 1.2);
     const cu = el("g", { transform: `translate(${cx},${cy}) scale(1.2)` }, chair);
     this.drawChair(cu);
-    const seat = this.keyed("you:bot", "you-bot", dx + 1.3, dy - 0.4);
-    const [sx, sy] = this.iso(dx + 1.3, dy - 0.15);
-    const holder = el("g", { transform: `translate(${sx},${sy})` }, seat);
-    drawBot(holder, { color: "#1a73e8", kind: "other", letter: "You", mood: waiting ? "hopeful" : "calm", pose: "type", scale: 1.2 });
+    if (!this.you) this.you = { puppet: new Puppet("you", 0.61), color: "#1a73e8", minor: true };
+    Object.assign(this.you.puppet, { scale: 1.4, pose: "type", act: "type", color: "#1a73e8", mood: waiting ? "hopeful" : "calm" });
+    [this.you.x, this.you.y] = this.iso(dx + 1.3, dy - 0.15);
+    this.you.depth = this.depth(dx + 1.3, dy - 0.4);
     this.youSpot = [ux + uw / 2, dy + 1.55]; // in front of the desk, inside the door
     this.glass(this.layout.you, "you-glass", dx + 1.3, dy + 2.2);
   }
@@ -590,6 +680,7 @@ export class Scene {
 
   drawStations(runs, now) {
     const seen = new Set();
+    let changed = false;
     for (const run of runs) {
       const pad = this.padOf(run.run);
       if (!pad) continue;
@@ -609,7 +700,11 @@ export class Scene {
         this.stations.set(run.run, g);
       }
       const [x, y] = this.iso(pad[0], pad[1]);
-      g.setAttribute("transform", `translate(${x},${y})`);
+      const place = `translate(${x},${y})`;
+      if (g.getAttribute("transform") !== place) {
+        g.setAttribute("transform", place);
+        changed = true;
+      }
       g.dataset.depth = String(this.depth(pad[0], pad[1]));
       if (!g.chair) {
         g.chair = el("g", { class: "chair" }, this.objects);
@@ -628,14 +723,17 @@ export class Scene {
       g.classList.add(`st-${run.state}`);
       g.classList.toggle("final", FINAL.has(run.state));
       this.drawStation(g, run);
+      changed = true;
     }
     for (const [id, g] of this.stations) {
       if (!seen.has(id)) {
         g.remove();
         if (g.chair) g.chair.remove();
         this.stations.delete(id);
+        changed = true;
       }
     }
+    return changed;
   }
 
   // A run's desk: the laptop lid shows the ticket, and lights along the front show the gates.
@@ -730,7 +828,7 @@ export class Scene {
 
   besideGoal(run, mood, why) {
     const pad = this.padOf(run);
-    return this.spotGoal([pad[0] + 0.95, pad[1] + 0.2], "stand", mood, { key: `${why}:${run}` });
+    return this.spotGoal([pad[0] + 0.95, pad[1] + 0.2], why === "review" ? "inspect" : "stand", mood, { key: `${why}:${run}` });
   }
 
   // What everyone wants to be doing now.
@@ -755,7 +853,8 @@ export class Scene {
       const rest = BREAK_STATES.has(run.state) && !underReview;
       const seat = this.seatGoal(pad, RUN_POSE[run.state] || "sit", stationMood(run, now));
       const goal = rest && actor && actor.phase === "coffee" ? this.spotGoal(this.coffeeSpot(cups++), "sip", "happy") : seat;
-      want.set(id, { ...look(a.kind), agent: a.name, run: run.run, state: run.state, rest, goal });
+      const step = run.last_line && (run.last_line.step || run.last_line.kind);
+      want.set(id, { ...look(a.kind), agent: a.name, run: run.run, state: run.state, act: actOf(step), rest, goal });
     }
     let lounge = 0;
     for (const a of view.agents) {
@@ -793,7 +892,7 @@ export class Scene {
       goal = this.besideGoal(lead.run, "happy", "hand"); // hands the ticket over, then goes back
     }
     // Otherwise, waiting or idle included, the lead stays at its desk: it leaves only to review a run or hand one over.
-    want.set("lead", { kind: isClaude ? "claude" : "other", color: isClaude ? CLAUDE_COLOR : "#5f6368", letter: (lead.name || "L").slice(0, 1).toUpperCase(), scale: 1.3, lead: true, goal });
+    want.set("lead", { kind: isClaude ? "claude" : "other", color: isClaude ? CLAUDE_COLOR : "#5f6368", scale: LEAD_SCALE, lead: true, goal });
     return want;
   }
 
@@ -819,7 +918,7 @@ export class Scene {
         }
         this.actors.set(id, actor);
       }
-      Object.assign(actor, { kind: w.kind, color: w.color, letter: w.letter || null, scale: w.scale || 1.15, agent: w.agent || null, run: w.run || null, state: w.state || null, rest: !!w.rest, lead: !!w.lead, leaving: false });
+      Object.assign(actor, { kind: w.kind, color: w.color, act: w.act || null, scale: w.scale || WORKER_SCALE, agent: w.agent || null, run: w.run || null, state: w.state || null, rest: !!w.rest, lead: !!w.lead, leaving: false });
       // The lead keeps a goal at least a few seconds, so a quick change doesn't send it pacing.
       const hold = actor.lead && !this.errand && actor.goal && actor.goal.key !== w.goal.key && t - actor.goalAt < 6000;
       if (!hold) this.setGoal(actor, w.goal);
@@ -832,7 +931,7 @@ export class Scene {
     // Agents at rest go for a coffee now and then.
     for (const actor of this.actors.values()) {
       if (!actor.rest || actor.route.length) continue;
-      if (!actor.nextSwitch) actor.nextSwitch = t + 3000 + Math.random() * 5000;
+      if (!actor.nextSwitch) actor.nextSwitch = t + 6000 + Math.random() * 14000;
       if (t < actor.nextSwitch) continue;
       actor.phase = actor.phase === "coffee" ? "desk" : "coffee";
       actor.nextSwitch = 0;
@@ -840,7 +939,7 @@ export class Scene {
       return;
     }
     for (const actor of this.actors.values()) this.paint(actor);
-    this.kick();
+    this.stage.wake();
   }
 
   // Notes going from waiting to read send the lead to your office to fetch them.
@@ -859,12 +958,13 @@ export class Scene {
   }
 
   spawn(id, at) {
-    const g = el("g", { class: "actor", "data-actor": id, tabindex: 0, role: "button" }, this.objects);
-    const holder = el("g", {}, g);
+    // Its figure is on the canvas; this is the part of it that can be clicked or focused.
+    const g = el("g", { class: "actor", "data-actor": id, tabindex: 0, role: "button" }, this.hits);
+    el("rect", { x: -20, y: -72, width: 40, height: 62, rx: 18, class: "hit" }, g);
     const actor = {
       id,
-      g, // the figure's group, sorted by depth among the furniture
-      holder, // inside g: translated to pos, holds the drawn figure
+      g, // the group that takes clicks and focus
+      puppet: null, // the creature that the stage draws
       pos: [...at], // where it stands, in tiles
       route: [], // the points still to walk, each tagged "out", "lane" or "in"
       back: [], // the way back out to a lane from pos
@@ -872,18 +972,23 @@ export class Scene {
       startT: 0, // when the walk began, for speeding up at the start
       goal: null, // { at, via, depth, pose, mood, key }
       goalAt: 0,
-      sig: "", // what was last drawn, so a figure is redrawn only when it changes
       phase: null, // a resting figure's "desk" or "coffee"
       nextSwitch: 0, // when a resting figure next gets up
     };
     g.addEventListener("click", () => this.pick(actor));
     g.addEventListener("keydown", (e) => (e.key === "Enter" || e.key === " ") && this.pick(actor));
     g.addEventListener("pointerenter", () => {
+      this.hovered = actor;
+      if (actor.puppet && !actor.puppet.walking && actor.rest && !actor.puppet.cue) actor.puppet.react("wave", 1.3);
+      this.stage.wake();
       if (actor.lead) this.onHover({ type: "lead", lead: this.view.lead || {} });
       else if (actor.run) this.onHover({ type: "run", run: actor.run });
       else if (actor.agent) this.onHover({ type: "agent", agent: this.view.agents.find((a) => a.name === actor.agent) || { name: actor.agent } });
     });
-    g.addEventListener("pointerleave", () => this.onHover(null));
+    g.addEventListener("pointerleave", () => {
+      if (this.hovered === actor) this.hovered = null;
+      this.onHover(null);
+    });
     return actor;
   }
 
@@ -915,12 +1020,13 @@ export class Scene {
 
   arrive(actor) {
     if (actor.leaving) {
-      actor.g.classList.add("gone");
       this.actors.delete(actor.id);
-      setTimeout(() => actor.g.remove(), this.motion ? 500 : 0);
+      actor.g.remove();
+      const f = this.motion && actor.puppet && this.figureOf(actor);
+      if (f) this.stage.puff(f.x, f.y - 20, f.color, 6);
       return;
     }
-    if (actor.rest) actor.nextSwitch = Date.now() + (actor.phase === "coffee" ? 6500 + Math.random() * 3000 : 4000 + Math.random() * 7000);
+    if (actor.rest) actor.nextSwitch = Date.now() + (actor.phase === "coffee" ? 11000 + Math.random() * 9000 : 16000 + Math.random() * 26000);
     else {
       actor.phase = null;
       actor.nextSwitch = 0;
@@ -940,60 +1046,108 @@ export class Scene {
     }
   }
 
-  // Draw a figure again only when how it looks has changed.
+  // Tell an actor's puppet how to be now; the stage draws it.
   paint(actor) {
     const walking = actor.route.length > 0;
     const goal = actor.goal || {};
     const carrying = actor.lead && this.errand && this.errand.stage === "back";
-    const pose = walking ? (carrying ? "carry" : "walk") : goal.pose === "walk" ? "stand" : goal.pose || "sit";
-    let look = [0, 0];
-    if (walking) {
-      const [nx] = this.iso(...actor.route[0]);
-      const [px] = this.iso(...actor.pos);
-      look = [Math.sign(nx - px) * 1.4, 0.4];
-    } else if (pose === "type") look = [0, 1.2];
-    const sig = JSON.stringify([pose, goal.mood, actor.kind, actor.color, actor.letter, actor.scale, look, palette.dark]);
+    if (!actor.puppet || actor.puppet.kind !== actor.kind) actor.puppet = new Puppet(actor.kind);
+    const p = actor.puppet;
+    p.pose = walking ? (carrying ? "carry" : "walk") : goal.pose === "walk" ? "stand" : goal.pose || "sit";
+    p.mood = goal.mood || "neutral";
+    p.color = actor.color;
+    p.scale = actor.scale;
+    p.lead = actor.lead;
+    p.dead = actor.state === "failed" || actor.state === "canceled";
+    p.act = actor.act;
+    p.alpha = this.highlight && actor.run && !this.highlight.has(actor.run) ? 0.28 : 1;
+    p.ring = actor.run && this.selected === actor.run ? stateColor("running") : this.hovered === actor ? actor.color : null;
+    if (!walking) this.placeHit(actor);
+    const name = crewName(actor.kind).name;
+    const words = actor.lead ? "The lead" : actor.run ? `${name}, working on ${actor.run}` : `${name} (${actor.agent}), resting`;
+    if (actor.words !== words) actor.g.setAttribute("aria-label", (actor.words = words));
+  }
+
+  placeHit(actor) {
     const [x, y] = this.iso(...actor.pos);
-    actor.holder.setAttribute("transform", `translate(${x.toFixed(1)},${y.toFixed(1)})`);
-    actor.g.dataset.depth = String(!walking && goal.depth != null ? goal.depth : this.depth(...actor.pos));
-    for (const cls of [...actor.g.classList]) if (cls.startsWith("st-")) actor.g.classList.remove(cls);
-    if (actor.state) actor.g.classList.add(`st-${actor.state}`);
-    actor.g.classList.toggle("selected", !!actor.run && this.selected === actor.run);
-    actor.g.classList.toggle("dim", !!this.highlight && !!actor.run && !this.highlight.has(actor.run));
-    actor.g.classList.toggle("lead", actor.lead);
-    for (const cls of [...actor.g.classList]) if (cls.startsWith("mood-")) actor.g.classList.remove(cls);
-    if (actor.lead) actor.g.classList.add(`mood-${(this.view.lead || {}).state || "idle"}`);
-    if (actor.sig === sig) return;
-    actor.sig = sig;
-    actor.holder.replaceChildren();
-    drawBot(actor.holder, { color: actor.color, kind: actor.kind, letter: actor.letter, mood: goal.mood || "neutral", look, scale: actor.scale, pose });
-    actor.g.style.setProperty("--phase", `${-((performance.now() % STRIDE_MS) / 1000)}s`);
-    if (actor.lead && actor.kind === "claude") {
-      const halo = el("g", { class: "halo" }, actor.holder);
-      const top = pose === "walk" || pose === "stand" || pose === "carry" ? -94 : -86;
-      el("circle", { cx: 0, cy: top, r: 13, fill: palette.dark ? "#2a2421" : "#fff7f1", stroke: "rgba(217,119,87,0.35)" }, halo);
-      sparkInto(halo, 0, top, 10);
+    const place = `translate(${x.toFixed(0)},${y.toFixed(0)})`;
+    if (actor.place !== place) actor.g.setAttribute("transform", (actor.place = place));
+  }
+
+  // The part of the board that anything is ever drawn on: the room, with air above it.
+  bounds() {
+    if (!this.layout) return null;
+    const [fx, fy, fw, fd] = this.layout.floor;
+    const at = [[fx, fy], [fx + fw, fy], [fx + fw, fy + fd], [fx, fy + fd]].map(([a, b]) => this.iso(a, b));
+    const xs = at.map((p) => p[0]);
+    const ys = at.map((p) => p[1]);
+    return [Math.min(...xs) - 40, Math.min(...ys) - 190, Math.max(...xs) + 40, Math.max(...ys) + 30];
+  }
+
+  // Everyone the stage draws, with where they stand on the board.
+  figures() {
+    const out = [];
+    for (const actor of this.actors.values()) if (actor.puppet) out.push(this.figureOf(actor));
+    if (this.you) out.push(this.you);
+    if (this.cat.pos && this.layout) {
+      const [x, y] = this.iso(...this.cat.pos);
+      out.push({ puppet: this.catPuppet(), x, y, depth: this.depth(...this.cat.pos), color: "#f0a35c" });
     }
-    actor.g.setAttribute("aria-label", actor.lead ? "The lead" : actor.run ? `Worker on ${actor.run}` : `${actor.agent}, resting`);
+    return out;
+  }
+  figureOf(actor) {
+    if (!actor || !actor.puppet) return null;
+    const [x, y] = this.iso(...actor.pos);
+    const still = !actor.route.length && actor.goal && actor.goal.depth != null;
+    return { puppet: actor.puppet, x, y, depth: still ? actor.goal.depth : this.depth(...actor.pos), color: actor.color, cloud: actor.state === "failed" && !actor.route.length };
+  }
+  // The cat, behind the few things the stage asks of a puppet.
+  catPuppet() {
+    if (!this.catFace) {
+      this.catFace = { events: [], scale: 1, lively: false, walking: true, step() {}, settle() {}, draw: (c, x, y) => this.cat.draw(c, x, y, performance.now() / 1000) };
+    }
+    return this.catFace;
+  }
+  catSpots() {
+    const L = this.layout;
+    const spot = (at, via = []) => ({ at, via });
+    return [
+      spot([L.lounge[0] + 0.75, L.lounge[1] + 1.15]),
+      spot([L.desk[0] - 0.55, L.desk[1] + 1.75], [[L.desk[0] + 1.5, L.desk[1] + 1.75]]),
+      spot([L.tower[0] - 0.55, L.tower[1] + 1.2]),
+      spot([L.spine, L.door[1] - 0.8]),
+      spot([L.coffee[0] + 1.5, L.coffee[1] + 2.9]),
+    ];
+  }
+  pet() {
+    if (!this.cat.pos || !this.motion) return;
+    this.cat.purr = performance.now() / 1000 + 2.5;
+    if (this.cat.mode === "nap") this.cat.mode = "sit";
+    this.cat.until = Math.max(this.cat.until, this.cat.purr + 2);
+    const [x, y] = this.iso(...this.cat.pos);
+    for (let i = 0; i < 5; i++) this.stage.bit({ x: x - 8 + i * 5, y: y - 26, vx: (i - 2) * 5, vy: -24 - i * 3, life: 1.4, size: 11, glyph: "♥", color: "#ea6a7a" });
+    this.stage.wake();
   }
 
-  kick() {
-    if (this.raf) return;
-    this.lastT = performance.now();
-    this.raf = requestAnimationFrame((t) => this.animatePeople(t));
-  }
-
-  animatePeople(t) {
-    const dt = Math.min(0.5, (t - this.lastT) / 1000); // a late frame catches up along the route
-    this.lastT = t;
+  // One frame's worth of walking, called by the stage.
+  advance(dt) {
     let moving = false;
+    const prowls = this.cat.advance(dt, this);
+    const [cx, cy] = this.cat.pos ? this.iso(...this.cat.pos) : [0, 0];
+    const catPlace = `translate(${cx.toFixed(0)},${(cy - 10).toFixed(0)})`;
+    if (!prowls && this.catPlace !== catPlace) this.catHit.setAttribute("transform", (this.catPlace = catPlace));
     for (const actor of [...this.actors.values()]) {
       if (!actor.route.length) continue;
       moving = true;
       // Ease into the walk and out of it, so nobody starts or stops dead.
-      const since = (t - actor.startT) / 1000;
+      const since = (performance.now() - actor.startT) / 1000;
       const ease = Math.min(1, 0.35 + since / 0.5, 0.3 + actor.remaining / 0.6);
       let step = WALK_SPEED * ease * dt;
+      const [wasX] = this.iso(...actor.pos);
+      if (actor.puppet) {
+        actor.puppet.phase += step * STRIDE;
+        actor.puppet.speed = ease;
+      }
       actor.remaining = Math.max(0, actor.remaining - step);
       while (step > 0 && actor.route.length) {
         const [tx, ty] = actor.route[0];
@@ -1014,17 +1168,21 @@ export class Scene {
           step = 0;
         }
       }
+      const dx = this.iso(...actor.pos)[0] - wasX;
+      if (actor.puppet && Math.abs(dx) > 0.05) actor.puppet.dir = Math.sign(dx);
       if (!actor.route.length) this.arrive(actor);
       this.paint(actor);
+      if (actor.lead) this.placeBubble();
     }
-    if (moving) {
-      this.order();
-      this.placeBubble();
-      this.raf = requestAnimationFrame((n) => this.animatePeople(n));
-    } else {
-      this.raf = 0;
-      this.placeBubble();
-    }
+    this.moving = moving;
+    this.chat();
+  }
+
+  // Two at the coffee machine talk, in turns, and look at each other.
+  chat() {
+    const here = [...this.actors.values()].filter((a) => a.puppet && !a.route.length && a.goal && a.goal.pose === "sip");
+    const turn = Math.floor(performance.now() / 2300) % Math.max(1, here.length);
+    for (const a of this.actors.values()) if (a.puppet) a.puppet.talking = here.length > 1 && here[turn] === a;
   }
 
   leadPos() {
@@ -1036,7 +1194,7 @@ export class Scene {
     const b = this.bubbleEl;
     if (!b || !b.isConnected) return;
     const [x, y] = this.iso(...this.leadPos());
-    b.setAttribute("transform", `translate(${Math.round(x + 34)},${Math.round(y - 138)})`);
+    b.setAttribute("transform", `translate(${Math.round(x + 38)},${Math.round(y - 128)})`);
   }
 
   // A text that may change only after it has been shown a while, so it can be read.
@@ -1059,15 +1217,12 @@ export class Scene {
     return { value: h.value, fresh: now - h.since < 700 };
   }
 
-  // Sort by depth, moving only what is out of place: moving a node restarts its CSS
-  // animations, so re-appending everything each frame made walkers judder.
+  // Sort the furniture by depth, moving only what is out of place.
   order() {
     const kids = this.objects.children;
     const items = [...kids].sort((a, b) => (Number(a.dataset.depth) || 0) - (Number(b.dataset.depth) || 0));
     items.forEach((item, i) => {
-      if (kids[i] === item) return;
-      this.objects.insertBefore(item, kids[i]);
-      item.style.setProperty("--phase", `${-((performance.now() % STRIDE_MS) / 1000)}s`);
+      if (kids[i] !== item) this.objects.insertBefore(item, kids[i]);
     });
   }
 
@@ -1075,6 +1230,7 @@ export class Scene {
     this.selected = runId;
     for (const [id, g] of this.stations) g.classList.toggle("selected", id === runId);
     for (const actor of this.actors.values()) this.paint(actor);
+    this.stage.wake();
   }
 
   setHighlight(ids) {
@@ -1096,48 +1252,73 @@ export class Scene {
         stale = true;
       }
     }
-    if (stale) {
-      this.drawStations(view.visible, now);
-      this.order();
-    }
+    if (stale && this.drawStations(view.visible, now)) this.arrange();
     this.syncActors();
-    const o = this.overlay;
-    o.replaceChildren();
-    for (const bay of this.layout.bays) this.baySign(o, bay, now);
+    // Each label has a key and a signature: only those whose words changed are redrawn.
+    const kept = new Set();
+    const label = (key, sig, draw, layer = this.overlay) => {
+      kept.add(key);
+      let entry = this.labels.get(key);
+      if (!entry) this.labels.set(key, (entry = { g: el("g", {}, layer), sig: "" }));
+      const full = JSON.stringify([sig, this.rotation, palette.dark, this.layout.floor]);
+      if (entry.sig === full) return;
+      entry.sig = full;
+      entry.g.replaceChildren();
+      draw(entry.g);
+    };
+    for (const bay of this.layout.bays) {
+      const cooling = !!bay.agent.cooldown_until && Date.parse(bay.agent.cooldown_until) > now;
+      label(`bay:${bay.agent.name}`, [bay.agent.busy, bay.agent.max_parallel, cooling, bay.x0, bay.y0, bay.w], (g) => this.baySign(g, bay, now), this.signs);
+    }
     for (const run of view.visible) {
       const pad = this.padOf(run.run);
-      if (pad) this.runLabel(o, run, pad, now);
+      if (!pad) continue;
+      const active = ACTIVE.has(run.state);
+      const line = run.last_line || {};
+      const step = active ? this.held(`step:${run.run}`, line.text || line.step || "", 4000) : null;
+      const dim = !!this.highlight && !this.highlight.has(run.run);
+      label(`run:${run.run}`, [pad, run.state, run.reason, run.review, run.supervisor, dim, active ? Math.floor(now / 1000) : 0, step && step.value], (g) => this.runLabel(g, run, pad, now, step));
     }
-    this.leadBubble(o, view.lead || { state: "idle" });
-    if (this.boardLabel) this.zoneLabelAt(o, this.boardLabel, this.shelfCount ? `BACKLOG · ${this.shelfCount}` : "BACKLOG · EMPTY");
+    this.leadBubble(this.overlay, view.lead || { state: "idle" });
+    if (this.boardLabel) label("shelf", [this.shelfCount, this.boardLabel], (g) => this.zoneLabelAt(g, this.boardLabel, this.shelfCount ? `BACKLOG · ${this.shelfCount}` : "BACKLOG · EMPTY"));
     const merged = view.merged.length;
-    this.zoneLabel(o, this.layout.tower[0] + 1.05, this.layout.tower[1] + 2.9, merged ? `${merged} SHIPPED` : "NOTHING SHIPPED YET");
+    label("tower", [merged, view.branch, this.layout.tower], (g) => {
+      this.zoneLabel(g, [this.layout.tower[0], this.layout.tower[1], 2.1, 2.1], 16, merged ? `${merged} SHIPPED` : "NOTHING SHIPPED YET");
+      if (view.branch) this.zoneLabel(g, [this.layout.tower[0], this.layout.tower[1], 2.1, 2.1], 29, view.branch, "mono");
+    });
     for (const actor of this.actors.values()) {
       if (!actor.goal || actor.goal.pose !== "lounge" || actor.route.length) continue;
       const agent = view.agents.find((a) => a.name === actor.agent);
-      if (!agent || !agent.cooldown_until) continue;
-      const until = Date.parse(agent.cooldown_until);
+      const until = agent && agent.cooldown_until ? Date.parse(agent.cooldown_until) : 0;
       if (until <= now) continue;
-      const at = this.iso(actor.pos[0], actor.pos[1], 4.1);
-      const chip = el("g", { class: "chip-cool", transform: `translate(${at[0]},${at[1] - 8})` }, o);
-      const label = `${agent.name} · back in ${duration((until - now) / 1000)}`;
-      const cw = label.length * 6 + 34;
-      el("rect", { x: -cw / 2, y: -13, width: cw, height: 26, rx: 13 }, chip);
-      el("path", { d: PATHS.snow, fill: "#fff", transform: `translate(${-cw / 2 + 9},-7) scale(0.58)` }, chip);
-      text(chip, -cw / 2 + 26, 4, label);
+      const words = `${agent.name} · back in ${duration((until - now) / 1000)}`;
+      label(`cool:${agent.name}`, [words, actor.pos], (g) => {
+        const at = this.iso(actor.pos[0], actor.pos[1], 4.1);
+        const chip = el("g", { class: "chip-cool", transform: `translate(${at[0]},${at[1] - 8})` }, g);
+        const cw = words.length * 6 + 34;
+        el("rect", { x: -cw / 2, y: -13, width: cw, height: 26, rx: 13 }, chip);
+        el("path", { d: PATHS.snow, fill: "#fff", transform: `translate(${-cw / 2 + 9},-7) scale(0.58)` }, chip);
+        text(chip, -cw / 2 + 26, 4, words);
+      });
     }
-    if (view.branch) this.zoneLabel(o, this.layout.tower[0] + 1.05, this.layout.tower[1] + 3.5, view.branch, "mono");
     const [ux, uy, uw, ud] = this.layout.you;
-    this.zoneLabel(o, ux + uw / 2, uy + ud + 0.45, "YOUR OFFICE");
+    label("you", [this.layout.you], (g) => this.zoneLabel(g, [ux, uy, uw, ud], 14, "YOUR OFFICE"));
     const waiting = (view.notes || []).filter((n) => n.status === "waiting").length;
     if (waiting && this.noteTray) {
-      const [x, y] = this.noteTray;
-      const chip = el("g", { class: "note-chip" }, el("g", { transform: `translate(${x},${y - 26})` }, o));
       const words = `${waiting} note${waiting > 1 ? "s" : ""} for ${(view.lead && view.lead.name) || "the lead"}`;
-      const cw = words.length * 6 + 30;
-      el("rect", { x: -cw / 2, y: -12, width: cw, height: 24, rx: 12 }, chip);
-      el("path", { d: PATHS.note, transform: `translate(${-cw / 2 + 7},-7.5) scale(0.6)` }, chip);
-      text(chip, -cw / 2 + 24, 4, words);
+      label("notes", [words, this.noteTray], (g) => {
+        const [x, y] = this.noteTray;
+        const chip = el("g", { class: "note-chip", transform: `translate(${x},${y - 26})` }, g);
+        const cw = words.length * 6 + 30;
+        el("rect", { x: -cw / 2, y: -12, width: cw, height: 24, rx: 12 }, chip);
+        el("path", { d: PATHS.note, transform: `translate(${-cw / 2 + 7},-7.5) scale(0.6)` }, chip);
+        text(chip, -cw / 2 + 24, 4, words);
+      });
+    }
+    for (const [key, entry] of this.labels) {
+      if (kept.has(key)) continue;
+      entry.g.remove();
+      this.labels.delete(key);
     }
   }
 
@@ -1146,9 +1327,11 @@ export class Scene {
     text(g, 0, 0, words, { "text-anchor": "middle" });
   }
 
-  zoneLabel(o, x, y, words, cls = "") {
-    const [sx, sy] = this.iso(x, y);
-    const g = el("g", { class: "zone", transform: `translate(${sx},${sy})` }, o);
+  // Words under a zone's nearest corner, `drop` below it, whichever way the room is turned.
+  zoneLabel(o, [x, y, w, d], drop, words, cls = "") {
+    const corners = [[x, y], [x + w, y], [x + w, y + d], [x, y + d]].map(([a, b]) => this.iso(a, b));
+    const [sx, sy] = corners.reduce((a, b) => (b[1] > a[1] ? b : a));
+    const g = el("g", { class: "zone", transform: `translate(${sx},${sy + drop})` }, o);
     text(g, 0, 0, words, { "text-anchor": "middle", class: cls });
   }
 
@@ -1190,8 +1373,8 @@ export class Scene {
     text(g, w - 10, 4, sub, { "text-anchor": "end", class: "sub" });
   }
 
-  runLabel(o, run, pad, now) {
-    const [x, y] = this.iso(pad[0], pad[1], 3.55);
+  runLabel(o, run, pad, now, shown) {
+    const [x, y] = this.iso(pad[0], pad[1], 3.95);
     const g = el("g", { class: `label-card st-${run.state}`, transform: `translate(${x},${y})` }, o);
     if (this.highlight && !this.highlight.has(run.run)) g.setAttribute("opacity", "0.3");
     const active = ACTIVE.has(run.state);
@@ -1203,6 +1386,7 @@ export class Scene {
     if (run.state === "review" && run.review) meta = run.review.verdict === "approve" ? "Approved" : "Changes asked";
     const title = run.ticket;
     const w = Math.max(96, 30 + title.length * 6.6 + meta.length * 5.9);
+    el("rect", { x: -w / 2, y: -32, width: w, height: active ? 30 : 24, rx: 8, class: "drop" }, g);
     el("rect", { x: -w / 2, y: -34, width: w, height: active ? 30 : 24, rx: 8, class: "bg" }, g);
     el("circle", { cx: -w / 2 + 11, cy: -22, r: 4, fill: stateColor(run.state), class: "dot" }, g);
     text(g, -w / 2 + 20, -18.2, title, { class: "t" });
@@ -1213,9 +1397,7 @@ export class Scene {
       const stall = run.stall_timeout_s ? (now - last) / 1000 / run.stall_timeout_s : 0;
       el("rect", { x: -w / 2 + 9, y: -11, width: w - 18, height: 3, rx: 1.5, class: "track" }, g);
       el("rect", { x: -w / 2 + 9, y: -11, width: Math.max(2, (w - 18) * frac), height: 3, rx: 1.5, fill: stateColor(run.state), class: stall > 0.5 ? "bar warn" : "bar" }, g);
-      const line = run.last_line || {};
-      const shown = this.held(`step:${run.run}`, line.text || line.step || "", 4000);
-      const step = shown.value;
+      const step = shown ? shown.value : "";
       if (step) {
         const short = step.length > 34 ? `${step.slice(0, 33)}…` : step;
         text(g, 0, 8, short, { class: `step${shown.fresh ? " fresh" : ""}`, "text-anchor": "middle" });
@@ -1263,6 +1445,7 @@ export class Scene {
     const need = Math.max(150, words.length * 6.7 + 44);
     this.bubbleW = this.bubbleW && need <= this.bubbleW && need > this.bubbleW - 60 ? this.bubbleW : need;
     const w = this.bubbleW;
+    el("rect", { x: 0, y: -13, width: w, height: 32, rx: 16, class: "drop" }, g);
     el("rect", { x: 0, y: -16, width: w, height: 32, rx: 16 }, g);
     el("path", { d: "M 6 10 L -6 22 L 18 14 Z", class: "tail" }, g);
     el("path", { d: PATHS[heldIcon], class: "ic", transform: "translate(12,-8) scale(0.66)" }, g);
@@ -1284,82 +1467,79 @@ export class Scene {
     return null;
   }
 
-  flyCard(path, color, label) {
-    if (!this.motion) return Promise.resolve();
-    const points = path.filter(Boolean);
-    if (points.length < 2) return Promise.resolve();
-    const g = el("g", { class: "flycard" }, this.fx);
-    const w = Math.max(46, (label || "").length * 6.6 + 22);
-    el("rect", { x: -w / 2, y: -11, width: w, height: 22, rx: 5 }, g);
-    el("rect", { x: -w / 2, y: -11, width: 5, height: 22, rx: 2, fill: color, class: "stripe" }, g);
-    if (label) text(g, 3, 3.8, label, { "text-anchor": "middle" });
-    const frames = [];
-    points.forEach(([x, y], i) => {
-      if (i > 0) {
-        const [px, py] = points[i - 1];
-        frames.push({ transform: `translate(${(px + x) / 2}px, ${Math.min(py, y) - 70}px) rotate(${x > px ? 6 : -6}deg)` });
-      }
-      frames.push({ transform: `translate(${x}px, ${y}px) rotate(0deg)` });
+  runActor(runId) {
+    return this.actors.get(`run:${runId}`) || null;
+  }
+  lead() {
+    return this.actors.get("lead") || null;
+  }
+
+  // The lead throws a ticket to a worker as a paper plane.
+  dispatched(run, color) {
+    if (!this.motion) return;
+    const lead = this.lead();
+    if (lead && lead.puppet) lead.puppet.react("throw", 0.9);
+    this.stage.plane([this.anchor("shelf"), this.anchor("desk"), this.anchor("run", run.run)].filter(Boolean), color, run.ticket, () => {
+      const actor = this.runActor(run.run);
+      if (actor) this.stage.emote(actor, "!", { color });
     });
-    const anim = g.animate(frames, { duration: 720 * (points.length - 1), easing: "cubic-bezier(0.2, 0, 0, 1)", fill: "forwards" });
-    return anim.finished.then(
-      () => g.remove(),
-      () => g.remove(),
-    );
   }
-
-  sparkle(runId, color) {
+  // The worker's result flies to the lead for review.
+  handedIn(run, color) {
     if (!this.motion) return;
-    const at = this.anchor("run", runId);
-    if (!at) return;
-    for (let i = 0; i < 12; i++) {
-      const a = (i / 12) * Math.PI * 2;
-      const star = "M 0 -4 L 1.2 -1.2 L 4 0 L 1.2 1.2 L 0 4 L -1.2 1.2 L -4 0 L -1.2 -1.2 Z";
-      const s = el("path", { d: star, fill: i % 2 ? color : "#fbbc04" }, this.fx);
-      const dx = Math.cos(a) * (34 + (i % 3) * 8);
-      const dy = Math.sin(a) * (24 + (i % 3) * 6);
-      s.animate(
-        [
-          { transform: `translate(${at[0]}px, ${at[1] - 20}px) scale(0.4)`, opacity: 1 },
-          { transform: `translate(${at[0] + dx}px, ${at[1] - 20 + dy}px) scale(1.1) rotate(90deg)`, opacity: 0 },
-        ],
-        { duration: 900, easing: "cubic-bezier(0.05, 0.7, 0.1, 1)", fill: "forwards" },
-      ).finished.then(
-        () => s.remove(),
-        () => s.remove(),
-      );
-    }
+    const actor = this.runActor(run.run);
+    if (actor && actor.puppet) actor.puppet.react("throw", 0.9);
+    this.stage.plane([this.anchor("run", run.run), this.anchor("desk")].filter(Boolean), color, run.ticket, () => this.stage.emote(this.lead(), "?", { color }));
   }
-
-  puff(runId) {
+  // Merged: confetti, cheers from the room, and a drone that takes the crate to the pallet.
+  shipped(run, color) {
     if (!this.motion) return;
-    const at = this.anchor("run", runId);
+    const at = this.anchor("run", run.run);
     if (!at) return;
-    for (let i = 0; i < 6; i++) {
-      const c = el("circle", { cx: 0, cy: 0, r: 6 + (i % 3) * 2, fill: palette.dark ? "#5f6368" : "#bdc1c6" }, this.fx);
-      const dx = (i - 2.5) * 7;
-      c.animate(
-        [
-          { transform: `translate(${at[0] + dx * 0.3}px, ${at[1]}px) scale(0.5)`, opacity: 0.85 },
-          { transform: `translate(${at[0] + dx}px, ${at[1] - 50 - i * 6}px) scale(1.7)`, opacity: 0 },
-        ],
-        { duration: 1300 + i * 80, easing: "cubic-bezier(0.2, 0, 0, 1)", fill: "forwards" },
-      ).finished.then(
-        () => c.remove(),
-        () => c.remove(),
-      );
+    const actor = this.runActor(run.run);
+    if (actor && actor.puppet && !actor.puppet.walking) actor.puppet.react("cheer", 2.6);
+    this.stage.confetti(at[0], at[1] - 34, color);
+    for (const other of this.actors.values()) {
+      if (other === actor || !other.puppet || other.puppet.walking || other.puppet.mood === "sleep" || other.puppet.dead) continue;
+      if (other.lead || other.rest) other.puppet.react("clap", 1.8);
     }
+    const to = this.anchor("tower");
+    if (!to) return;
+    const settle = () => {
+      this.incoming.delete(run.ticket);
+      if (this.view) this.render(this.view);
+    };
+    this.incoming.add(run.ticket);
+    setTimeout(settle, 9000); // in case the drone never lands, such as when the page is hidden
+    this.stage.deliver(at, to, color, run.ticket, settle);
+    if (this.view) this.render(this.view);
+  }
+  sentBack(run, color) {
+    if (!this.motion) return;
+    this.stage.crumple([this.anchor("desk"), this.anchor("run", run.run), this.anchor("shelf")].filter(Boolean), color);
+    const actor = this.runActor(run.run);
+    if (actor && actor.puppet) actor.puppet.react("facepalm", 2.4);
+  }
+  failed(run) {
+    if (!this.motion) return;
+    const at = this.anchor("run", run.run);
+    if (at) this.stage.puff(at[0], at[1], palette.dark ? "#5f6368" : "#aeb4bd", 12);
+    const actor = this.runActor(run.run);
+    if (actor && actor.puppet) actor.puppet.react("startle", 0.7);
+  }
+  started(run, color) {
+    const at = this.motion && this.anchor("run", run.run);
+    if (at) this.stage.sparkle(at[0], at[1], color);
+  }
+  approved(run, color) {
+    if (this.motion) this.stage.emote(this.runActor(run.run), "✓", { color, life: 2 });
   }
 
   flash(runId, cls, ms = 1500) {
-    const actor = this.actors.get(`run:${runId}`);
-    for (const g of [this.stations.get(runId), actor && actor.g]) {
-      if (!g) continue;
-      g.classList.remove(cls);
-      void g.getBBox();
-      g.classList.add(cls);
-      setTimeout(() => g.classList.remove(cls), ms);
-    }
+    const g = this.stations.get(runId);
+    if (!g || !this.motion) return;
+    g.classList.add(cls);
+    setTimeout(() => g.classList.remove(cls), ms);
   }
 
   // --- camera ---
@@ -1485,7 +1665,10 @@ export class Scene {
 
   applyViewBox() {
     const v = this.viewBox;
-    this.svg.setAttribute("viewBox", `${v.x} ${v.y} ${v.w} ${v.h}`);
+    const box = `${v.x} ${v.y} ${v.w} ${v.h}`;
+    this.svg.setAttribute("viewBox", box);
+    this.top.setAttribute("viewBox", box);
+    this.stage.wake();
     if (this.onPan) this.onPan();
   }
 
@@ -1501,7 +1684,7 @@ export class Scene {
     this.rotation = (this.rotation + 1) % 4;
     if (this.view) {
       for (const g of this.stations.values()) g.dataset.sig = "";
-      for (const actor of this.actors.values()) actor.sig = "";
+      this.redrawAll();
       this.render(this.view);
       this.fit(true);
     }
@@ -1551,4 +1734,38 @@ export class Scene {
     svg.addEventListener("pointerup", end);
     svg.addEventListener("pointercancel", end);
   }
+}
+
+// The gates at work: a sheet of light sweeps over the desk.
+function scan(c, x, y, t, color) {
+  const at = Math.sin(t * 1.7) * 0.6;
+  const sheet = [P(at, -0.24, 0.42), P(at, 0.5, 0.42), P(at, 0.5, 1.5), P(at, -0.24, 1.5)].map(([px, py]) => [x + px, y + py]);
+  c.globalAlpha = 0.2;
+  poly(c, sheet, color);
+  c.globalAlpha = 0.95;
+  stroke(c, 1.8, color, () => {
+    c.moveTo(...sheet[0]);
+    c.lineTo(...sheet[1]);
+  });
+}
+
+// Steam over the coffee machine, and a potted plant's leaves: small enough to draw each frame.
+function steam(c, x, y, t) {
+  for (let i = 0; i < 2; i++) {
+    const k = (t * 0.36 + i * 0.5) % 1;
+    c.globalAlpha = Math.sin(k * Math.PI) * 0.5;
+    stroke(c, 1.6, "#a7adb8", () => {
+      c.moveTo(x + i * 5, y - k * 10);
+      c.quadraticCurveTo(x + i * 5 - 4, y - 6 - k * 10, x + i * 5, y - 11 - k * 10);
+      c.quadraticCurveTo(x + i * 5 + 4, y - 16 - k * 10, x + i * 5, y - 21 - k * 10);
+    });
+  }
+}
+const LEAVES = [[-62, 12], [-38, 12], [-14, 12], [8, 12], [30, 12], [54, 12], [-24, 9], [20, 9]];
+const GREENS = ["#34a853", "#2d8f47", "#5bb974"];
+function leaves(c, x, y, t) {
+  LEAVES.forEach(([deg, long], k) => {
+    const a = (deg * Math.PI) / 180 + Math.sin(t * 1.1 + k * 0.5) * 0.045;
+    ell(c, x + Math.sin(a) * long, y - Math.cos(a) * long, long * 0.35, long, GREENS[k % 3], a);
+  });
 }

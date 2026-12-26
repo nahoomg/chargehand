@@ -132,6 +132,13 @@ def test_ac13_2_serves_every_module_the_page_imports():
     assert {p.name for p in static.iterdir()} == set(ui.STATIC)
 
 
+def test_ac13_15_no_style_animates_without_end():
+    # One endless animation, however small, repaints the page at the screen's full rate.
+    css = (Path(ui.__file__).parent / "ui_static" / "style.css").read_text()
+    endless = re.findall(r"animation[\w-]*:[^;}]*infinite[^;}]*", css)
+    assert [rule for rule in endless if "steps(" not in rule] == []
+
+
 def test_ac13_3_ui_writes_nothing_and_marks_no_run_lost(repo):
     # An active run with no supervisor: `status` would mark it lost, the view must not.
     run_dir = add_run(repo, state="running", started_at="2027-01-20T09:12:05Z")

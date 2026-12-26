@@ -141,7 +141,7 @@ kbd {
 }
 .status i { width: 8px; height: 8px; border-radius: 50%; background: var(--s-canceled); }
 .status[data-state="live"] { color: var(--s-integrated); background: color-mix(in srgb, var(--s-integrated) 12%, transparent); }
-.status[data-state="live"] i { background: var(--s-integrated); animation: livepulse 2.4s var(--ease) infinite; }
+.status[data-state="live"] i { background: var(--s-integrated); box-shadow: 0 0 0 3px color-mix(in srgb, var(--s-integrated) 22%, transparent); }
 .status[data-state="reconnecting"], .status[data-state="stale"] { color: var(--s-changes); }
 .status[data-state="reconnecting"] i, .status[data-state="stale"] i { background: var(--s-changes); }
 .status[data-state="locked"] { color: var(--s-failed); }
@@ -210,6 +210,7 @@ kbd {
 }
 .avatar.k-claude { background: color-mix(in srgb, var(--kind) 14%, var(--surface)); }
 .avatar.k-claude .spark { transform-origin: center; }
+.avatar.crew-face { background: color-mix(in srgb, var(--kind) 16%, var(--surface)) center bottom / cover no-repeat; overflow: hidden; }
 
 .lead-card {
   margin-top: auto; padding: 14px; border-radius: var(--radius-lg); background: var(--surface-2);
@@ -243,16 +244,13 @@ kbd {
 .bay-plate { transition: fill 0.4s var(--ease); }
 .glass { fill: rgba(150, 195, 235, 0.14); stroke: rgba(120, 170, 215, 0.35); stroke-width: 0.8; pointer-events: none; }
 .glass-rail { stroke: rgba(120, 140, 160, 0.6); stroke-width: 1.4; pointer-events: none; }
-.steam { fill: none; stroke: rgba(160, 160, 160, 0.6); stroke-width: 1.4; stroke-linecap: round; animation: steam 2.8s var(--ease) infinite; }
-.sway > g { transform-box: fill-box; transform-origin: bottom center; animation: sway 5s var(--ease) infinite; }
 .pinned { cursor: pointer; }
 .pinned:hover polygon { filter: brightness(1.04); }
-.cloud { animation: drift 30s linear infinite alternate; }
 .seat { opacity: 0.9; }
 .pad { fill: none; stroke-width: 1.2; stroke-dasharray: 3 4; opacity: 0.55; }
 .pad.busy { opacity: 0; }
-.frost { fill: rgba(120, 200, 240, 0.18); stroke: rgba(120, 200, 240, 0.6); stroke-width: 1.2; animation: frost 3.2s var(--ease) infinite; }
-.sign rect { fill: var(--label-bg); stroke: var(--outline); filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.12)); }
+.frost { fill: rgba(120, 200, 240, 0.18); stroke: rgba(120, 200, 240, 0.6); stroke-width: 1.2; }
+.sign rect { fill: var(--label-bg); stroke: var(--outline); }
 .sign text { font: 500 11.5px var(--font); fill: var(--label-ink); }
 .sign .sub { fill: var(--on-variant); font-weight: 400; }
 .zone text { font: 500 11px var(--font); fill: var(--on-variant); letter-spacing: 0.04em; }
@@ -261,139 +259,54 @@ kbd {
 
 .station { cursor: pointer; }
 .station .unit { transition: transform 0.45s var(--ease), opacity 0.45s var(--ease); }
-.station:hover .unit, .station.selected .unit { transform: translateY(-3px); }
+.station:hover .bench .face-t { stroke: var(--primary); stroke-width: 1.4; }
 .station.dim { opacity: 0.28; }
 .station.final .bench { opacity: 0.85; }
-.station.st-failed .bot, .station.st-canceled .bot { filter: grayscale(1); opacity: 0.7; }
 .lid-sticker { stroke: rgba(255, 255, 255, 0.55); stroke-width: 0.6; }
 .lid-text { font: 700 7px var(--mono); fill: #ffffff; }
-.station.st-running .lid-sticker { animation: lit 2.6s var(--ease) infinite; }
 @keyframes lit { 0%, 100% { opacity: 1; } 50% { opacity: 0.78; } }
 .station .led { transition: fill 0.3s var(--ease), opacity 0.3s var(--ease); }
 .station .led.on { animation: ledon 0.45s var(--ease-out) both; }
-.station.st-running .typing { animation: typing 0.9s var(--ease) infinite; }
-.station .held { animation: float 2.4s var(--ease) infinite; }
 .station.rising .unit { animation: rise 0.8s var(--ease-out); }
 .station.sinking .unit { animation: sink 1.1s var(--ease-in) forwards; }
-.station.celebrate .bot { animation: hop 0.7s var(--ease-out) 2; }
-.station.sad .bot { animation: droop 1.2s var(--ease) 1; }
 .station.selected .bench .face-t { stroke: var(--primary); stroke-width: 2; }
 
-.bot .eye { transform-box: fill-box; transform-origin: center; animation: blink 5.2s infinite; }
-.bot .pupils { transition: transform 0.5s var(--ease); }
-.bot .darting { animation: dart 2.8s var(--ease) infinite; }
-.bot .sweat { animation: sweat 1.6s var(--ease-in) infinite; }
-.bot .zz { font: 600 10px var(--font); fill: var(--on-variant); animation: zz 2.6s var(--ease) infinite; }
-.bot .think circle { animation: think 1.4s var(--ease) infinite; }
-.bot .think circle:nth-child(2) { animation-delay: 0.2s; }
-.bot .think circle:nth-child(3) { animation-delay: 0.4s; }
-.bot .breathe { transform-box: fill-box; transform-origin: bottom center; animation: breathe 3.6s var(--ease) infinite; }
-
-.lead { cursor: pointer; }
-.lead .spark { transform-box: fill-box; transform-origin: center; }
-.lead.mood-planning .halo .spark, .lead.mood-reviewing .halo .spark { animation: spin 6s linear infinite; }
-.lead.mood-dispatching .halo .spark { animation: pulse 0.9s var(--ease) infinite; }
-.lead.mood-accepting .bot { animation: hop 0.6s var(--ease-out) 2; }
-.lead.mood-rejecting .bot { animation: shake 0.6s var(--ease) 1; }
-.lead .halo { animation: hover 5s var(--ease) infinite; }
-@keyframes hover { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-1.5px); } }
-
-/* People: each pose sets the shoulder (.arm) and the elbow (.fore); legs step with a knee.
-   --phase keeps the stride on one shared clock, so re-sorting a walker doesn't restart it. */
-.bot .arm, .bot .fore, .bot .leg, .bot .shin { transition: transform 0.5s var(--ease); }
-.bot .upper { transform-box: fill-box; transform-origin: bottom center; }
-.bot .arm.l { transform: rotate(8deg); }
-.bot .arm.l .fore { transform: rotate(4deg); }
-.bot .arm.r { transform: rotate(-8deg); }
-.bot .arm.r .fore { transform: rotate(-4deg); }
-.pose-sit .arm.l { transform: rotate(-10deg); }
-.pose-sit .arm.l .fore { transform: rotate(-45deg); }
-.pose-sit .arm.r { transform: rotate(10deg); }
-.pose-sit .arm.r .fore { transform: rotate(45deg); }
-.pose-type .arm.l { transform: rotate(-18deg); }
-.pose-type .arm.r { transform: rotate(18deg); }
-.pose-type .arm.l .fore { animation: key-l 0.38s ease-in-out infinite alternate; }
-.pose-type .arm.r .fore { animation: key-r 0.38s ease-in-out -0.19s infinite alternate; }
-.pose-type .upper { animation: typing-sway 3.2s var(--ease) infinite; }
-.pose-chill .arm.l { animation: stretch-l 7s var(--ease) infinite; }
-.pose-chill .arm.l .fore { animation: stretch-lf 7s var(--ease) infinite; }
-.pose-chill .arm.r { animation: stretch-r 7s var(--ease) infinite; }
-.pose-chill .arm.r .fore { animation: stretch-rf 7s var(--ease) infinite; }
-.pose-chill .upper { animation: lean 7s var(--ease) infinite; }
-.pose-read .arm.l, .pose-carry .arm.l { transform: rotate(20deg); }
-.pose-read .arm.l .fore, .pose-carry .arm.l .fore { transform: rotate(-100deg); }
-.pose-read .arm.r, .pose-carry .arm.r { transform: rotate(-20deg); }
-.pose-read .arm.r .fore, .pose-carry .arm.r .fore { transform: rotate(100deg); }
-.pose-read .paper { animation: float 4s var(--ease) infinite; }
-.pose-read .pupils { animation: scan 2.6s var(--ease) infinite; }
-.pose-sip .arm.r { animation: sip-arm 5.2s var(--ease) infinite; }
-.pose-sip .arm.r .fore { animation: sip-fore 5.2s var(--ease) infinite; }
-.pose-walk .leg.l, .pose-carry .leg.l { animation: stride 0.6s ease-in-out var(--phase, 0s) infinite; }
-.pose-walk .leg.r, .pose-carry .leg.r { animation: stride 0.6s ease-in-out calc(var(--phase, 0s) - 0.3s) infinite; }
-.pose-walk .leg.l .shin, .pose-carry .leg.l .shin { animation: knee 0.6s ease-in-out var(--phase, 0s) infinite; }
-.pose-walk .leg.r .shin, .pose-carry .leg.r .shin { animation: knee 0.6s ease-in-out calc(var(--phase, 0s) - 0.3s) infinite; }
-.pose-walk .arm.l { animation: swing 0.6s ease-in-out calc(var(--phase, 0s) - 0.3s) infinite; }
-.pose-walk .arm.r { animation: swing-r 0.6s ease-in-out var(--phase, 0s) infinite; }
-.pose-walk .arm.l .fore { transform: rotate(-14deg); }
-.pose-walk .arm.r .fore { transform: rotate(14deg); }
-.pose-walk .upper, .pose-carry .upper { animation: bob 0.3s ease-in-out var(--phase, 0s) infinite; }
-.pose-lounge .upper { animation: snooze 5.6s var(--ease) infinite; }
-.pose-lounge .arm.l { transform: rotate(-28deg); }
-.pose-lounge .arm.l .fore { transform: rotate(-55deg); }
-.pose-lounge .arm.r { transform: rotate(28deg); }
-.pose-lounge .arm.r .fore { transform: rotate(55deg); }
-.bot .zz.late { animation-delay: 1.3s; }
-.steam.late { animation-delay: 1.4s; }
-.charge { animation: float 3s var(--ease) infinite; }
-.charge-ring { fill: none; stroke: #34a853; stroke-width: 2; stroke-linecap: round; stroke-dasharray: 16 54; transform-box: fill-box; transform-origin: center; animation: spin 2.2s linear infinite; }
-.charge-shell { fill: var(--label-bg); stroke: var(--label-ink); stroke-width: 1.2; }
-.charge-tip { fill: var(--label-ink); }
-.charge-fill { transform-box: fill-box; transform-origin: left center; animation: charge 3.6s ease-in-out infinite; }
-.charge-bolt { fill: #fff; }
-
-.actor { cursor: pointer; }
-.actor.gone { opacity: 0; transition: opacity 0.45s var(--ease); }
-.actor.dim { opacity: 0.28; }
-.actor.st-failed .bot, .actor.st-canceled .bot { filter: grayscale(1); opacity: 0.75; }
-.actor.celebrate .bot { animation: hop 0.7s var(--ease-out) 2; }
-.actor.sad .bot { animation: droop 1.2s var(--ease) 1; }
-.actor.selected .shadow { fill: color-mix(in srgb, var(--primary) 50%, transparent); }
-.actor:hover .bot, .actor:focus-visible .bot { filter: brightness(1.06) drop-shadow(0 0 3px color-mix(in srgb, var(--primary) 45%, transparent)); }
-.actor:focus-visible { outline: none; }
+/* The canvas with the crew, and the labels over it, lie on the board and let clicks through. */
+.crew, svg.labels { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#scene[hidden] ~ .crew, #scene[hidden] ~ .labels { display: none; }
+.beam, .bulb-wire { pointer-events: none; }
+.bulb-wire { fill: none; stroke: var(--outline-strong); stroke-width: 1; }
+.hit, .cat-hit { fill: transparent; stroke: none; cursor: pointer; }
+.actor:focus { outline: none; }
+.actor:focus-visible .hit { stroke: var(--primary); stroke-width: 2.4; stroke-dasharray: 5 3; }
 .step.fresh { animation: fadein 0.7s var(--ease-out); }
 
 .you-desk, .tower { cursor: pointer; }
 .you-desk:hover .deskbox .face-t, .tower:hover .face-t { filter: brightness(1.06); }
-.you-desk.has-notes .note-paper .face-t { animation: paperglow 1.8s var(--ease) infinite; }
-.you-bot .bot { opacity: 0.96; }
 .beanbag { pointer-events: none; }
-.note-chip { animation: float 2.6s var(--ease) infinite; }
-.note-chip rect { fill: #fff8c5; stroke: #f9ab00; stroke-width: 1; filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.15)); }
+.note-chip rect { fill: #fff8c5; stroke: #f9ab00; stroke-width: 1; }
 .note-chip path { fill: #b06000; }
 .note-chip text { font: 600 11px var(--font); fill: #5f4b00; }
 
-.label-card rect.bg { fill: var(--label-bg); stroke: var(--outline); filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.12)); }
+.label-card rect.bg { fill: var(--label-bg); stroke: var(--outline); }
+.label-card .drop, .bubble .drop { fill: rgba(0, 0, 0, 0.1); stroke: none; }
 .label-card .t { font: 600 11px var(--font); fill: var(--label-ink); }
 .label-card .m { font: 400 10.5px var(--font); fill: var(--on-variant); font-variant-numeric: tabular-nums; }
 .label-card .step { font: 400 10px var(--mono); fill: var(--on-variant); }
 .label-card .track { fill: var(--surface-3); }
-.label-card .bar { transition: width 0.9s linear; }
 .label-card .bar.warn { fill: var(--s-changes); }
 .label-card .dot { stroke: var(--label-bg); stroke-width: 2; }
 
-.bubble rect { fill: var(--label-bg); stroke: var(--outline); filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.14)); }
+.bubble rect:not(.drop) { fill: var(--label-bg); stroke: var(--outline); }
 .bubble path.tail { fill: var(--label-bg); }
 .bubble text { font: 500 12px var(--font); fill: var(--label-ink); }
 .bubble .ic { fill: var(--primary); }
-.bubble.inferred rect { stroke-dasharray: 4 3; }
+.bubble.inferred rect:not(.drop) { stroke-dasharray: 4 3; }
 .bubble .inferred-tag { font: 400 10px var(--font); fill: var(--on-variant); }
 .bubble.fresh { animation: pop 0.35s var(--ease-out); }
 .overlay, .fx { pointer-events: none; }
 .chip-cool rect { fill: rgba(31, 135, 189, 0.92); }
 .chip-cool text { font: 500 11px var(--font); fill: #fff; }
-.flycard rect { fill: var(--label-bg); stroke: var(--outline); filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.2)); }
-.flycard text { font: 600 10.5px var(--mono); fill: var(--label-ink); }
-.flycard .stripe { stroke: none; }
 
 /* --- right side --- */
 .side { grid-area: side; background: var(--surface); border-left: 1px solid var(--outline); display: flex; flex-direction: column; min-height: 0; position: relative; }
@@ -439,7 +352,7 @@ kbd {
 .detail-title { font: 400 20px/1.3 var(--font-display); margin: 10px 0 2px; }
 .detail-sub { color: var(--on-variant); font-size: 13px; margin-bottom: 16px; }
 .progress { height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden; margin: 4px 0 2px; }
-.progress i { display: block; height: 100%; background: var(--tone, var(--primary)); border-radius: 3px; transition: width 1s linear; }
+.progress i { display: block; height: 100%; background: var(--tone, var(--primary)); border-radius: 3px; }
 .facts { display: grid; grid-template-columns: 112px 1fr; gap: 8px 12px; margin: 16px 0; font-size: 13px; }
 .facts dt { color: var(--on-variant); }
 .facts dd { margin: 0; word-break: break-word; }
@@ -463,7 +376,7 @@ pre { white-space: pre-wrap; font: 12px/1.5 var(--mono); background: var(--surfa
 .term-dots i:nth-child(3) { background: #28c840; }
 .term-title { font-family: var(--mono); color: #8b949e; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .term-status { color: #8b949e; }
-.term-status.live::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: #3fb950; animation: lit 1.6s ease-in-out infinite; }
+.term-status.live::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: #3fb950; animation: lit 1.6s steps(4) infinite; }
 .term-screen { height: 280px; overflow: auto; padding: 10px 12px; font: 12px/1.55 var(--mono); }
 .terminal.big .term-screen { height: auto; flex: 1; }
 .term-screen:focus-visible { outline: 2px solid #58a6ff; outline-offset: -2px; }
@@ -630,49 +543,11 @@ body.textpage { overflow: auto; padding: 24px; }
 }
 
 /* --- motion --- */
-@keyframes livepulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--s-integrated) 50%, transparent); } 70%, 100% { box-shadow: 0 0 0 6px transparent; } }
 @keyframes bump { 0% { transform: scale(1); } 40% { transform: scale(1.18); } 100% { transform: scale(1); } }
-@keyframes blink { 0%, 94%, 100% { transform: scaleY(1); } 96% { transform: scaleY(0.1); } }
-@keyframes dart { 0%, 30% { transform: translateX(-1.2px); } 50%, 80% { transform: translateX(1.2px); } 100% { transform: translateX(-1.2px); } }
-@keyframes typing { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-1.2px); } }
-@keyframes breathe { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(1.03); } }
-@keyframes glow { 0%, 100% { opacity: 0.25; } 50% { opacity: 0.6; } }
-@keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
 @keyframes rise { from { transform: translateY(26px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes sink { to { transform: translateY(26px); opacity: 0; } }
-@keyframes hop { 0%, 100% { transform: translateY(0); } 40% { transform: translateY(-9px); } 70% { transform: translateY(1px); } }
-@keyframes droop { 0%, 100% { transform: rotate(0); } 50% { transform: translateY(2px) rotate(-4deg); } }
-@keyframes shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-3px); } 75% { transform: translateX(3px); } }
-@keyframes sweat { 0% { transform: translateY(-2px); opacity: 0; } 30% { opacity: 1; } 100% { transform: translateY(6px); opacity: 0; } }
-@keyframes zz { 0% { transform: translate(0, 0); opacity: 0; } 30% { opacity: 1; } 100% { transform: translate(6px, -12px); opacity: 0; } }
-@keyframes think { 0%, 100% { opacity: 0.25; transform: translateY(0); } 50% { opacity: 1; transform: translateY(-2px); } }
-@keyframes key-l { from { transform: rotate(-34deg); } to { transform: rotate(-46deg); } }
-@keyframes key-r { from { transform: rotate(34deg); } to { transform: rotate(46deg); } }
-@keyframes typing-sway { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(1deg) translateY(0.4px); } }
-@keyframes stretch-l { 0%, 100% { transform: rotate(138deg); } 45%, 62% { transform: rotate(152deg); } }
-@keyframes stretch-lf { 0%, 100% { transform: rotate(84deg); } 45%, 62% { transform: rotate(70deg); } }
-@keyframes stretch-r { 0%, 100% { transform: rotate(-138deg); } 45%, 62% { transform: rotate(-152deg); } }
-@keyframes stretch-rf { 0%, 100% { transform: rotate(-84deg); } 45%, 62% { transform: rotate(-70deg); } }
-@keyframes sip-arm { 0%, 34%, 100% { transform: rotate(-10deg); } 46%, 72% { transform: rotate(135deg); } 84% { transform: rotate(-10deg); } }
-@keyframes sip-fore { 0%, 34%, 100% { transform: rotate(60deg); } 46%, 72% { transform: rotate(15deg); } 84% { transform: rotate(60deg); } }
-@keyframes stride { 0%, 50%, 100% { transform: translateY(0) rotate(0deg); } 25% { transform: translateY(-2.6px) rotate(5deg); } }
-@keyframes knee { 0%, 50%, 100% { transform: translateY(0); } 25% { transform: translateY(-1.4px); } }
-@keyframes swing { 0%, 100% { transform: rotate(24deg); } 50% { transform: rotate(-10deg); } }
-@keyframes swing-r { 0%, 100% { transform: rotate(-24deg); } 50% { transform: rotate(10deg); } }
-@keyframes bob { 0%, 50%, 100% { transform: translateY(0); } 25%, 75% { transform: translateY(-1.5px); } }
-@keyframes scan { 0%, 100% { transform: translate(-1px, 1px); } 50% { transform: translate(1px, 1px); } }
-@keyframes lean { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(-3deg); } }
-@keyframes snooze { 0%, 100% { transform: rotate(-7deg) translateY(1px); } 50% { transform: rotate(-9deg) translateY(2px); } }
-@keyframes charge { 0% { transform: scaleX(0.12); fill: #fbbc04; } 70%, 100% { transform: scaleX(1); fill: #34a853; } }
-@keyframes paperglow { 0%, 100% { filter: brightness(1); } 50% { filter: brightness(1.12) drop-shadow(0 0 4px #fbbc04); } }
 @keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
-@keyframes spin { to { transform: rotate(360deg); } }
-@keyframes pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.18); } }
 @keyframes ledon { from { opacity: 0; transform: scale(0.4); } to { opacity: 1; transform: scale(1); } }
-@keyframes frost { 0%, 100% { opacity: 0.7; } 50% { opacity: 1; } }
-@keyframes steam { 0% { opacity: 0; transform: translateY(2px); } 40% { opacity: 1; } 100% { opacity: 0; transform: translateY(-6px); } }
-@keyframes sway { 0%, 100% { transform: rotate(-2deg); } 50% { transform: rotate(2deg); } }
-@keyframes drift { to { transform: translateX(8px); } }
 @keyframes pop { from { transform: scale(0.85) translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes slidein { from { transform: translateY(-6px); opacity: 0; } }
 @keyframes sheetin { from { transform: translateX(24px); opacity: 0; } }

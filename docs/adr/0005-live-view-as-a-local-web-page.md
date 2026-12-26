@@ -19,7 +19,7 @@ What still holds:
 - **Read-only:** the page and its server never write state, take the state-root lock, mark runs lost, run git or start agents. A new module, `view.py`, builds a snapshot from the state root and the config. Both the page and `status --watch` use it.
 - **What the lead is doing:** the CLI appends each lead command to `<state root>/lead.ndjson`, with no arguments' text. The page derives the lead's state from it, and labels inferred states as inferred.
 - **Private by default:** no briefs, notes, feedback, review notes, logs or worker output text, no absolute paths and no process ids. `--show-output` and `--show-prompts` opt in, through a redactor.
-- **No build step:** the front end is static HTML, CSS and ES modules in the package, drawn in SVG. No npm, bundler, framework, external font or CDN.
+- **No build step:** the front end is static HTML, CSS and ES modules in the package, drawn in SVG, with one canvas for what moves (amended 2026-12-26, docs/UI-PLAN.md §5.10). No npm, bundler, framework, external font or CDN.
 - **Terminal view stays:** `status --watch` remains the SSH and plain-text view. The page also has its own text view, and a page that needs no JavaScript.
 - **Later amendment:** the page writes three small files of its own in the state root, never a run: a note for the lead (UI-PLAN §5.6), a model pick for an agent's next runs (§5.8), and the cached list of agy's models, by running `agy models` through `proc` (§5.8). Each route takes JSON only, with the token and a same-origin `Origin`. The page still never accepts, cancels or dispatches. Its terminal (§5.9) only reads.
 - **Phase:** Phase 8 adds `view.py` and `lead.ndjson`. The page is a phase of its own after Phase 8 (docs/UI-PLAN.md §7).

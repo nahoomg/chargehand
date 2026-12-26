@@ -127,7 +127,7 @@ The bubble above the lead, the lead's card, its detail panel and the text page s
 It can ship that way. The files live in `src/chargehand/ui_static/` as package data, read with `importlib.resources`:
 - plain HTML, CSS and JavaScript ES modules, which current browsers load directly. No npm, bundler or transpiler;
 - no external fonts, scripts or images (the CSP forbids them anyway), and the system font stack only;
-- the scene is **SVG**, not Canvas or WebGL. A board of about twenty stations is small, and SVG gives each element hit-testing, `aria-label`s, CSS transitions and crisp zoom for free. Three.js or another engine would be a dependency, vendored or fetched, and 2.5D doesn't need one.
+- the room, the furniture and the labels are **SVG**, which gives hit-testing, `aria-label`s and crisp zoom for free, and is redrawn only when it changes. Everything that moves is drawn on **one canvas** over it (§5.10). Three.js or another engine would be a dependency, vendored or fetched, and 2.5D doesn't need one.
 
 No dependency is needed, runtime or dev. The page's modules, each with one job:
 
@@ -135,12 +135,13 @@ No dependency is needed, runtime or dev. The page's modules, each with one job:
 | --- | --- |
 | `index.html` | The page's frame: header, rail, board, side panel and dialogs. |
 | `app.js` | Connects to the stream, diffs each snapshot into events, and drives the rail, lists, popups and keys. |
-| `scene.js` | The office: lays out the floor, draws the rooms, desks and furniture, moves the people, and owns the camera. |
-| `figures.js` | Draws one person: face, mood, arms, legs and pose. |
+| `scene.js` | The office: lays out the floor, draws the rooms, desks, furniture and labels as SVG, decides where everyone goes, and owns the camera. |
+| `stage.js` | The canvas: when to draw a frame, who hides behind what, the effects and particles, and the cat. |
+| `crew.js` | The creatures: one design per agent kind, and the puppet that poses and moves them. |
 | `vocab.js` | What each run state and lead state is called, and the pose, mood and icon it shows. |
 | `svg.js` | SVG and colour helpers, the isometric projection, and the theme's palette. |
 | `icons.js` | Icon paths, agent kinds and their avatars. |
-| `style.css` | Theme, layout, and every animation; motion turns off with M or `prefers-reduced-motion`. |
+| `style.css` | Theme, layout, and the page's own small transitions; motion turns off with M or `prefers-reduced-motion`. |
 
 A test checks that every module a script imports is in the server's allowlist.
 
@@ -220,23 +221,21 @@ An isometric floor of 2:1 diamond tiles, seen from the south-east:
 
 ### 5.2 Animations for state changes
 
-The client diffs each new snapshot against the last one and plays one animation per change, at most 1.2 s each, queued per station:
+The client diffs each new snapshot against the last one and plays what changed:
 
 | Change | Animation |
 |---|---|
-| a new run (dispatch) | a card leaves the backlog shelf, passes the lead's desk and slides to a free pad, where the station rises from the floor |
-| `preparing` to `running` | the station's lights come on, and it starts a slow pulse |
-| a new output event | the ticker scrolls one line, and the stall ring resets |
-| `running` to `gating` | the gate lights fill one by one as `gates.json` reports them |
-| `gating` to `review` | the station raises a card, which floats to the lead's desk |
-| a review recorded | the verdict badge drops onto the station |
-| `integrated` | the card rides the conveyor to the tower, which gains a block, and the pad empties |
-| `changes_requested` | the card goes back to the backlog shelf with a red flag and one more attempt pip |
-| `conflict` | the card bounces off the tower, red, and returns to the shelf |
-| `failed` | the station greys out with a puff of smoke and a reason tag (`stall`, `quota` and so on) |
-| `canceled` | the station sinks into the floor |
-| a cooldown starts | the agent's bay frosts over with a countdown, and thaws when it ends |
-| supervisor gone, not yet marked | the station flickers under a warning sign |
+| a new run (dispatch) | the lead throws the ticket as a paper plane, which loops on its way from the shelf past the lead's desk to a pad, where the station rises and the worker looks up with a "!" |
+| `preparing` to `running` | sparks at the desk, and the worker starts |
+| a new output event | the label's step changes, and the worker acts it out: typing, reading a book, searching with a magnifier, launching a command, or pondering |
+| `running` to `gating` | a sheet of light sweeps over the desk while the gate lights fill as `gates.json` reports them |
+| `gating` to `review` | the worker throws its result to the lead as a violet plane |
+| a review recorded | the verdict badge shows on the station, and an approved worker gets a "✓" |
+| `integrated` | confetti, the worker cheers and everyone idle claps, then a drone carries the crate to the pallet, which gains it when it lands |
+| `changes_requested`, `conflict` | a crumpled ball bounces from the lead by the worker to the shelf, and the worker facepalms |
+| `failed` | a puff of smoke, then a small storm cloud stays over the worker |
+| `canceled` | a puff of smoke |
+| a cooldown starts | the agent walks to the lounge and sleeps on a beanbag in a nightcap, with the time it's back |
 
 Finished stations stay on their pad, faded, for 60 s, then clear. A toggle keeps them.
 
@@ -259,16 +258,16 @@ Three levels, all from the same snapshot:
 
 ### 5.5 People and pace
 
-Everyone in the room is a small figure whose arms bend at the elbow and legs at the knee:
+Each kind of agent is its own creature, drawn for Chargehand: agy is Zip, an astronaut that hovers; codex is Tock, a walking terminal; claude is Ember, with a mane of rays (and a cape when it leads); gemini is a pair of twins; cursor is a paper fox; and so on through `crew.js`, which names each one. The same drawings are the agents' portraits in the rail and popups. They blink, breathe, look at the pointer, and now and then fidget each in their own way. An office cat naps and wanders, and purrs when clicked.
 - Each desk has a laptop. A run's worker sits at it and types while the run runs; the open lid's back shows the ticket in the run's state colour. A free desk's laptop is shut.
 - While its gates run, it waits for review, or it's merged, a worker leans back, and now and then gets up for a coffee at the machine. An agent with no run sits at a free desk and does the same.
-- An agent on a quota cooldown walks to the lounge and recharges on a beanbag, with a battery filling over its head and the time it's back.
+- An agent on a quota cooldown walks to the lounge and recharges on a beanbag, in a nightcap, under a chip with the time it's back.
 - The lead walks to a run it reviews, but only once that worker is at its desk, and the worker skips its coffee meanwhile. It also walks over briefly to hand a ticket to a worker it dispatches. Otherwise, waiting included, it stays at its desk.
 
 How people move:
 - Every walk follows the lanes: out of a room through its door, along the lane in front of the pods, across rows by the nearest aisle, and in through the next door. Each route point is tagged as leading out of a room, along a lane, or into one, so a goal that changes mid-walk leads back out the way the figure came, never through a desk or a glass wall.
-- Walks ease in and out at about 1.6 tiles a second. The stride runs on one shared clock (the `--phase` CSS variable), so re-sorting figures by depth, which moves their nodes, never restarts a step. Depth sorting moves only the nodes out of place.
-- A figure is redrawn only when its pose, mood or facing changes.
+- Walks ease in and out at about 1.6 tiles a second, and the stride follows the distance walked, so feet don't slide.
+- Two or more at the coffee machine chat in turns.
 
 Text on the board changes calmly: a worker's latest step stays up at least 4 s and the lead's bubble 6 s. The bubble is one element that keeps its place and width; it is redrawn, with a short pop, only when its words change. The demo script runs at the same pace.
 
@@ -302,6 +301,24 @@ Each run's panel has a **Terminal**: a dark box, opened by clicking the laptop o
 - With `ui --show-output`, also the command's output (at most 40 lines a step), the agent's own words, joined from the pieces agy streams into whole lines, and the worker's stderr. Without it, the box shows the steps only and says how to see the rest.
 
 `GET /api/terminal/<run>?events=N&stderr=M` returns the lines after those byte offsets of `events.ndjson` and `stderr.log`, and the offsets to ask from next. `terminal.py` reads whole lines only, at most 256 KiB a request, and passes every line through the redactor. The page asks once a second while the run is active and once for a finished run, keeps one terminal per run so a new snapshot never starts it over, follows the end unless the human scrolls up, and can grow to fill the room. It polls rather than riding the SSE stream: the stream carries one snapshot for every open page, while terminal output is large and wanted for one run at a time, so only an open panel asks for it, and from where it left off. The brief and prompts never appear: the terminal skips the user's turn in every event stream. It reads agy's, codex's, claude's and gemini's stream events, and a command agent's plain output (AC13.14).
+
+### 5.10 Keeping it light
+
+The view is meant to stay open all day beside real work, so what it costs is part of its design. An SVG or CSS animation makes the browser repaint the board at the screen's full rate for as long as it runs, however small it is. So:
+- Everything that moves is on one canvas, cropped to the room, over an SVG that is redrawn only when its inputs change. Labels are keyed, and only one whose words changed is redrawn.
+- The stage draws at 30 frames a second while someone walks or an effect plays, 20 while someone works, and 10 while everyone rests. It waits out the gaps on a timer. If a frame takes over 7 ms to draw, the rates halve.
+- With the page hidden, the board off screen or motion off, no frames run. With motion off, each change draws one still frame.
+- Furniture stays in the SVG below the canvas. Its outline is cut out of whoever stands behind it, so nothing is drawn twice.
+- No style animates without end, except in steps (AC13.15).
+
+Total CPU of a headless Chromium with software rendering, the worst case, on the same five-run board (100% is one core, measured 2026-12-26):
+
+| Board | Before | After |
+|---|---|---|
+| busy, runs changing state | 179% | 46% |
+| five runs, no changes | 155% | 39% |
+| no runs | 121% | 26% |
+| page hidden | not measured | 0.2% |
 
 ## 6. Snapshot shape (schema 1)
 

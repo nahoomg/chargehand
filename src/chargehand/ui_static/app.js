@@ -3,6 +3,7 @@ import { Scene } from "./scene.js";
 import { readPalette, stateColor } from "./svg.js";
 import { ACTIVE, STATE_LABEL, LEAD_ICON, LEAD_WORDS, leadDoing, leadState, duration } from "./vocab.js";
 import { icon, avatar, KINDS } from "./icons.js";
+import { crewName, portrait } from "./crew.js";
 import { h } from "./dom.js";
 import { modelSection } from "./picker.js";
 import { Terminal } from "./terminal.js";
@@ -64,6 +65,15 @@ function elapsedOf(run) {
   return (end - start) / 1000;
 }
 
+// An agent's face: its creature, which also works the room.
+function crewFace(kind, size, options) {
+  const node = avatar(kind, size);
+  node.replaceChildren();
+  node.classList.add("crew-face");
+  node.style.backgroundImage = `url(${portrait(kind in KINDS ? kind : "other", options)})`;
+  return node;
+}
+
 // --- icons on the static buttons ---
 const ICONS = {
   "btn-rail": "list",
@@ -92,7 +102,7 @@ const scene = new Scene($("scene"), {
 
 const pip = { win: null, scene: null };
 function fx(fn) {
-  for (const s of [scene, pip.scene]) if (s) fn(s, (kind, key) => s.anchor(kind, key));
+  for (const s of [scene, pip.scene]) if (s) fn(s);
 }
 let popFrame = 0;
 scene.onPan = () => {
@@ -183,6 +193,12 @@ function onSnapshot(snap) {
   fillFeatures(snap);
   $("repo").textContent = snap.repo;
   $("banner").hidden = !(snap.options.show_output || snap.options.show_prompts);
+  if (document.hidden && !pip.win) {
+    // Nobody is looking: keep the log and the toasts going, and draw once the page is back.
+    if (prev) diff(prev, snap);
+    ui.stale = true;
+    return;
+  }
   const model = viewModel(snap);
   scene.render(model);
   if (pip.scene) pip.scene.render({ ...model });
@@ -204,9 +220,9 @@ function diff(before, after) {
     const was = old.get(run.run);
     if (!was) {
       log("send", `Dispatched ${run.ticket} to ${run.agent}`, run.state, run.run);
-      fx((s, at) => {
+      fx((s) => {
         s.flash(run.run, "rising", 900);
-        s.flyCard([at("shelf"), at("desk"), at("run", run.run)], stateColor("running"), run.ticket);
+        s.dispatched(run, stateColor("running"));
       });
       continue;
     }
@@ -214,6 +230,7 @@ function diff(before, after) {
     if (!was.review && run.review) {
       const ok = run.review.verdict === "approve";
       log(ok ? "checkCircle" : "undo", `${run.review.reviewer || "Lead"} ${ok ? "approved" : "asked for changes on"} ${run.ticket}`, ok ? "integrated" : "changes_requested", run.run);
+      if (ok) fx((s) => s.approved(run, stateColor("integrated")));
     }
   }
   const oldAgents = new Map(before.agents.map((a) => [a.name, a]));
@@ -243,39 +260,30 @@ function transition(run) {
   switch (run.state) {
     case "running":
       log("motion", `${run.ticket} started on ${run.agent}`, "running", id);
+      fx((s) => s.started(run, stateColor("running")));
       break;
     case "gating":
       log("gate", `${run.ticket} is running its gates`, "gating", id);
       break;
     case "review":
       log("search", `${run.ticket} is ready for review${run.gates ? ` · gates ${run.gates.overall}` : ""}`, "review", id);
-      fx((s, at) => s.flyCard([at("run", id), at("desk")], stateColor("review"), run.ticket));
+      fx((s) => s.handedIn(run, stateColor("review")));
       break;
     case "integrated":
       log("merge", `${run.ticket} merged`, "integrated", id);
       toast(`${run.ticket} merged into the integration branch`, "integrated", "merge", id);
-      fx((s, at) => {
-        s.sparkle(id, stateColor("integrated"));
-        s.flash(id, "celebrate", 1500);
-        setTimeout(() => s.flyCard([at("run", id), at("tower")], stateColor("integrated"), run.ticket), 450);
-      });
+      fx((s) => s.shipped(run, stateColor("integrated")));
       break;
     case "changes_requested":
     case "conflict":
       log("undo", `${run.ticket}: ${STATE_LABEL[run.state].toLowerCase()}`, run.state, id);
-      fx((s, at) => {
-        s.flash(id, "sad", 1300);
-        s.flyCard([at("run", id), at("desk"), at("shelf")], stateColor(run.state), run.ticket);
-      });
+      fx((s) => s.sentBack(run, stateColor(run.state)));
       break;
     case "failed": {
       const why = run.reason ? ` (${run.reason.replace(/_/g, " ")})` : "";
       log("error", `${run.ticket} failed${why}`, "failed", id);
       toast(`${run.ticket} failed${why}`, "failed", "error", id);
-      fx((s) => {
-        s.puff(id);
-        s.flash(id, "sad", 1300);
-      });
+      fx((s) => s.failed(run));
       break;
     }
     case "canceled":
@@ -359,7 +367,7 @@ function renderRail(snap) {
       meter.firstChild.style.width = `${((agent.usage_today.total_tokens || 0) / max) * 100}%`;
       const cost = agent.usage_today.cost;
       card.append(
-        avatar(agent.kind, 36),
+        crewFace(agent.kind, 40),
         h("span", { class: "name", text: agent.name }),
         h("span", { class: "load", text: `${agent.busy}/${agent.max_parallel}` }),
         h("span", { class: "kind", text: `${info.label}${agent.model ? ` · ${agent.model}` : ""}${agent.default ? " · default" : ""}` }),
@@ -392,7 +400,7 @@ function renderRail(snap) {
   const isClaude = (lead.name || "").toLowerCase() === "claude";
   const card = $("lead-card");
   card.replaceChildren(
-    isClaude ? avatar("claude", 40) : avatar("other", 40),
+    crewFace(isClaude ? "claude" : "other", 44, { lead: true }),
     h("b", { text: `${isClaude ? "Claude" : lead.name} · lead` }),
     h("span", { text: leadDoing(lead) }),
   );
@@ -575,7 +583,7 @@ function renderDetail(refresh = false) {
     const isClaude = (lead.name || "").toLowerCase() === "claude";
     title = "The lead";
     body.append(
-      h("div", { style: { display: "flex", alignItems: "center", gap: "14px" } }, avatar(isClaude ? "claude" : "other", 48), h("div", {}, h("div", { class: "detail-title", text: isClaude ? "Claude" : lead.name }), h("div", { class: "detail-sub", text: "Plans, dispatches and reviews" }))),
+      h("div", { style: { display: "flex", alignItems: "center", gap: "14px" } }, crewFace(isClaude ? "claude" : "other", 56, { lead: true }), h("div", {}, h("div", { class: "detail-title", text: isClaude ? "Claude" : lead.name }), h("div", { class: "detail-sub", text: "Plans, dispatches and reviews" }))),
     );
     const dl = h("dl", { class: "facts" });
     fact(dl, "Doing", lead.activity || leadState(lead));
@@ -878,7 +886,7 @@ function agentPop(name) {
     ),
   );
   return {
-    head: [avatar(a.kind, 40), h("div", { class: "pop-titles" }, h("b", { text: a.name }), h("span", { text: `${info.label}${a.model ? ` · ${a.model}` : ""}${a.default ? " · default" : ""}` }))],
+    head: [crewFace(a.kind, 52), h("div", { class: "pop-titles" }, h("b", { text: a.name }), h("span", { text: `${crewName(a.kind).name}, ${crewName(a.kind).what} · ${info.label}${a.model ? ` · ${a.model}` : ""}${a.default ? " · default" : ""}` }))],
     body,
   };
 }
@@ -1149,6 +1157,11 @@ function setText(on) {
 function setMotion(on) {
   ui.motion = on;
   scene.motion = on;
+  if (pip.scene) {
+    pip.scene.motion = on;
+    pip.scene.stage.wake();
+  }
+  scene.stage.wake();
   document.body.classList.toggle("nomotion", !on);
   $("btn-motion").setAttribute("aria-pressed", String(on));
   $("btn-motion").replaceChildren(icon(on ? "pause" : "motion", 20));
@@ -1294,8 +1307,16 @@ setTheme(ui.theme);
 setText(ui.textView);
 setMotion(ui.motion);
 setKeep(ui.keep);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || !ui.snap || !ui.stale) return;
+  ui.stale = false;
+  scene.render(viewModel(ui.snap));
+  renderRail(ui.snap);
+  renderLists();
+  if (ui.textView) renderText(ui.snap);
+});
 setInterval(() => {
-  if (!ui.snap) return;
+  if (!ui.snap || (document.hidden && !pip.win)) return;
   const model = viewModel(ui.snap);
   if (model.visible.length !== scene.view.visible.length) scene.render(model);
   else {
