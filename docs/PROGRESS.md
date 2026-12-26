@@ -713,3 +713,19 @@ Append one entry per session, newest at the bottom. Keep each entry short and fa
   - Phase 6's spike on the real codex, claude and gemini CLIs is owed too: none is installed here.
 - **Quota:** no agent prompts.
 - **Exact next step:** the rest of Phase 8: `run --max-runs` and `--dry-run`, review without a lead, a lead procedure for other CLIs, and `status --watch`.
+
+### 2026-12-26 — Phase 8: autopilot without a lead, and live status
+- **Done:** on `phase-8-autopilot-status`, stacked on Phase 7 (PR #16), whose cross-review it uses:
+  - `[review] decides`: `run` accepts and rejects by the review agent's verdict, so a feature can reach its integration branch with no lead (AC12.8);
+  - `run --max-runs N` and `run --dry-run` (AC12.9, AC12.10), also in the MCP `run` tool;
+  - `status --watch`, in the new `watch.py` (AC12.11);
+  - `docs/LEADS.md`: leading from Codex, Gemini CLI, `agy` or a script.
+- **Verification:** `make check` exited 0. The toy feature goes from tickets to three merges with fakes and no lead. `status --watch` was also tried on a pseudo-terminal.
+- **Decisions and why:**
+  - **A config key, not a flag, lets the review agent decide.** Only the human edits `chargehand.toml`, so a lead can't hand off its own reviews.
+  - **A conflict sends the ticket back** instead of stopping `run`, as the plan first said: AC12.1 already does that, and `max_attempts` bounds it.
+  - **Ctrl-C leaves the runs going** (AC12.6), also unlike the first plan.
+- **Deviations from the spec:** none.
+- **Open issues:** owed, since they spend quota: one live autopilot run with two agents, and a real Codex, Gemini CLI or `agy` session as lead.
+- **Quota:** no agent prompts.
+- **Exact next step:** the human merges PR #16, then this one. Then Phase 9.

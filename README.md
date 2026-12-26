@@ -50,7 +50,7 @@ bash scripts/demo.sh
 4. In Claude Code, run `/chargehand <feature>`.
 5. When the lead reports the feature integrated, push `crew/integration/<feature>` and open the PR.
 
-`chargehand status`, `wait`, `show`, `review`, `accept`, `reject`, `cancel`, `usage` and `clean` are the lead's interface. `chargehand --help` lists them, and SPEC §4.1 describes each.
+`chargehand status`, `wait`, `show`, `review`, `accept`, `reject`, `cancel`, `usage` and `clean` are the lead's interface. `chargehand --help` lists them, and SPEC §4.1 describes each. `chargehand status --watch` keeps a live view in the terminal. To lead from Codex, Gemini CLI, `agy` or a script, see [docs/LEADS.md](docs/LEADS.md).
 
 ## Watch it live
 `chargehand ui` opens a live 2.5D view of the repository in your browser: an office where the lead works at its desk and each agent's workers sit at laptops in their pod. You see each run's ticket, state, elapsed time, last step, gate lights and review verdict, plus the backlog, what has shipped, cooldowns and today's tokens. Workers type while they run and take coffee breaks while their gates run; an agent on a quota cooldown recharges in the lounge; the lead walks over to review a run. Click a desk, an agent, the backlog or the shipped pallet for details. Your own office is in the corner: leave the lead a note there (`N`), and the lead walks over to fetch it at its next step. Press `T` for a text view, `R` to turn the board and `M` to turn animations off.

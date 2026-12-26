@@ -124,7 +124,11 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC12.4** Cooldowns are per account (AC6.1): a ticket whose agent's account is cooling down waits while others go. A cooldown that ends within `--max-cooldown` is waited out, and dispatch resumes when it ends. `run` doesn't return for it.
 - **AC12.5** While F's runs are only working, failing and being retried, `run` doesn't return. With no decision point within `--timeout` (default 3h) it prints the JSON with `stop: "timeout"` and exits 3.
 - **AC12.6** Only one `run` per feature at a time: a second refuses with exit 4. SIGTERM, SIGHUP or SIGINT make `run` exit 128 plus the signal's number at its next safe point, never inside a dispatch. Its runs keep going, since their supervisors are detached, and the next `run` picks them up.
-- **AC12.7** `run` never reviews, accepts, rejects or pushes, and starts no process other than the supervisors that `dispatch` starts. It calls no model: reviews stay with the lead (ADR 0004).
+- **AC12.7** `run` never pushes, and calls no model itself (ADR 0004). It never reviews, accepts or rejects, unless the human set `[review] decides` (AC12.8). It starts no process other than the supervisors that `dispatch` starts and, with `decides`, what `accept` runs.
+- **AC12.8** With `[review] decides = true`, `run` acts on the review agent's advice (AC11.6) instead of returning for the review. `approve` is recorded as the verdict, under the agent's name with its notes, and the run is accepted under every rule of `accept` (AC5.2, §6.7). `changes` is recorded, and the run is rejected with the notes as feedback. A conflict, or a merge result that fails the verify commands, sends the ticket back as usual. A run with no advice, or advice `none`, stays in review, and `run` returns for it. When `accept` refuses for another reason, such as a checked-out integration branch, `run` returns `needs_human`. `decides` without `agent` is a config error.
+- **AC12.9** `--max-runs N` (1 or more) starts at most N runs in this call. Once they're started, `run` still waits for them and returns at decision points as usual. When nothing of F is active and only that limit keeps a ticket from being dispatched, it returns `max_runs`.
+- **AC12.10** `--dry-run` prints what the first pass would dispatch, as `would_dispatch` with each ticket's agent and attempt, and returns `dry_run`. A ticket that dispatch would refuse, such as one that needs a skill no agent has, is a warning on stderr. It starts nothing and writes nothing under the state root.
+- **AC12.11** `status --watch` shows a live view in plain text until Ctrl-C, then exits 0: each agent's busy slots and cooldown, each active run's state, elapsed time, last event and step, the runs in review and the last finished ones, and the ready tickets. On a terminal it redraws in place each second, cut to the terminal's size. Otherwise it prints a block when something other than the clock changes. Control characters from tickets and workers never reach the terminal. It writes nothing under the state root, and refuses `--json`.
 
 **F13. Live 2.5D view** (docs/UI-PLAN.md; ADR 0005)
 
@@ -158,7 +162,7 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - Pushing, opening PRs, or touching remotes.
 - Workers other than the official CLIs of §6.4 (`agy`, `codex`, `claude` with an API key only, and `gemini`) and `command` agents the human configures (ADR 0004).
 - Ticket sources other than the local markdown tracker (no GitHub or Linear issues in v0.1).
-- A web UI that acts. `chargehand ui` (F13, ADR 0005) is a live view on 127.0.0.1 whose only write is a note for the lead (AC13.10); `status`, `wait` and `show` stay the lead's interface. Phase 8 adds a live view in the terminal, `status --watch`.
+- A web UI that acts. `chargehand ui` (F13, ADR 0005) is a live view on 127.0.0.1 whose only write is a note for the lead (AC13.10); `status`, `wait` and `show` stay the lead's interface. `status --watch` is the live view in the terminal (AC12.11).
 - Windows. v0.1 is Linux only; Phase 9 adds macOS.
 
 ### 3.4 Cut line (if behind schedule)
@@ -177,8 +181,8 @@ Cut in this order: `usage` (F6.2), `verify_merged` (AC5.5, default it to false),
 | `frontier [--feature F]` | Lists ready tickets only, in id order. |
 | `mark-done <ticket>` | Records a ticket as done outside Chargehand. |
 | `dispatch <ticket> [--feature F] [--agent A \| --agents A,B] [--note-file P]` | Starts a run (§6.2) on agent A, or else the ticket's agent (§6.1), or else the agent routing chooses (AC11.2). With `--agents A,B` it starts one run on each (AC11.7). Prints the run ids. The note goes into the brief under "Notes from the lead". |
-| `run --feature F [--notes-dir D] [--retry T]... [--max-cooldown D] [--timeout D]` | The autopilot (§6.9): dispatches, waits and retries until a decision point, then prints one line of the JSON of §4.6.1. Exit 3 on `--timeout`. |
-| `status` | Lists runs (newest first): run, ticket, agent, state, reason, gates, age. Then each agent's kind, skills, slots and cooldown (AC11.3), `slots_free` and `cooldown_until` (§4.6). |
+| `run --feature F [--notes-dir D] [--retry T]... [--max-cooldown D] [--timeout D] [--max-runs N] [--dry-run]` | The autopilot (§6.9): dispatches, waits and retries until a decision point, then prints one line of the JSON of §4.6.1. Exit 3 on `--timeout`. |
+| `status` | Lists runs (newest first): run, ticket, agent, state, reason, gates, age. Then each agent's kind, skills, slots and cooldown (AC11.3), `slots_free` and `cooldown_until` (§4.6). With `--watch`, a live view in plain text until Ctrl-C (AC12.11). |
 | `ask <skill> "<task>" [--input FILE]... [--agent A] [--wait] [--timeout D]` | Runs a one-off task on an agent with the skill, in a scratch clone, with no gates or merge (AC11.4). Prints the ask's id, state, answer and files (§4.6.2). |
 | `answer <id> [--wait] [--timeout D]` | Prints an ask's state, answer and files, waiting with `--wait` until it ends (AC11.5). Exit 3 on `--timeout`. |
 | `wait [--any \| --all] [--timeout D] [RUN...]` | Blocks until watched runs leave the active states. Without RUN it watches all active runs, and returns at once when there are none. Default `--any --timeout 9m`. It always prints the JSON of §4.6. |
@@ -261,6 +265,7 @@ extra = []
 
 [review]
 agent = ""
+decides = false
 
 [pricing]
 input_per_mtok = 0.0
@@ -274,7 +279,7 @@ Notes:
 - `prompt_via = "stream"` writes the brief to the worker's stdin, so it needs stdin to be a pipe: together with `stdin_mode = "pty"` it's a config error.
 - `extra_args` and the words of `binary` can't include `--dangerously-skip-permissions`, in any spelling Go's flag parser accepts: Chargehand adds it itself, in bwrap mode only (AC7.2). Nor can they include `--settings`, `--mode` or `--add-dir`, which widen what a worker may do without asking (§6.4.1).
 - `soft_deny_patterns` are still guesses: Phase 0 saw no soft-deny (docs/SPIKE.md P4). Replace them once a real notice is recorded. The second `auth_patterns` entry is agy's text when it has no usable login (docs/SPIKE.md P5b).
-- `[review] agent` names an agent that gives advice on each run whose gates pass (AC11.6). `""` means none.
+- `[review] agent` names an agent that gives advice on each run whose gates pass (AC11.6). `""` means none. `decides = true` lets `run` accept and reject by that advice, with no lead (AC12.8). It needs `agent`. Only the human edits `chargehand.toml`, so a lead can't give its reviews away.
 - `extra` gate commands may use `{base}`, `{head}` and `{ws}`. Chargehand shell-quotes them before substituting.
 - Unknown keys are errors. A missing file means the defaults above, except that `verify.commands` empty is a `doctor` warning.
 - `~` expands to the real home directory.
@@ -455,7 +460,7 @@ One line, with keys that would be empty or null left out:
 {"stop": "review", "feature": "calc", "review": [{"run": "calc-01-a1", "ticket": "calc/01", "gates": "pass", "summary": "Added sub() with two tests"}], "blocked": [{"run": "calc-03-a1", "ticket": "calc/03", "question": "Should div round half up or half to even?"}], "needs_human": [{"run": "calc-02-a1", "ticket": "calc/02", "reason": "auth", "detail": "authentication required"}], "dispatched": ["calc-02-a2"], "active": ["calc-02-a2"], "held": [{"ticket": "calc/03", "run": "calc-03-a1", "reason": "blocked"}], "exhausted": ["calc/04"], "waiting": ["calc/05"], "cooldowns": {"agy": "2027-01-20T10:00:00Z"}, "integration_branch": "crew/integration/calc", "base": "main"}
 ```
 
-`stop` is `review`, `blocked`, `needs_human`, `cooldown`, `done`, `stuck` (nothing active, nothing to dispatch, and F isn't done) or `timeout`. `dispatched` holds the runs this call started. `waiting` lists tickets whose blockers aren't done. `cooldowns` is as in §4.6. `integration_branch` and `base` are always there.
+`stop` is `review`, `blocked`, `needs_human`, `cooldown`, `done`, `stuck` (nothing active, nothing to dispatch, and F isn't done), `max_runs` (AC12.9), `dry_run` (AC12.10) or `timeout`. With `[review] decides`, `accepted` and `rejected` list the runs this call decided. `would_dispatch` is `[{"ticket": "calc/01", "agent": "agy", "attempt": 1}]`, only with `--dry-run`. `dispatched` holds the runs this call started. `waiting` lists tickets whose blockers aren't done. `cooldowns` is as in §4.6. `integration_branch` and `base` are always there.
 
 ### 4.6.2 `ask` and `answer` JSON
 
@@ -564,7 +569,7 @@ The brief names the result's fields itself. With `--json-schema`, agy enforces t
 | `show` | `run`, `view?` (default `result`), `max_lines?` | `show RUN --VIEW --max-lines N` |
 | `dispatch` | `ticket`, `feature?`, `note?`, `agent?`, `agents?` (two names) | `dispatch T [--feature F] [--note-file tmp] [--agent A \| --agents A,B]` |
 | `wait` | `runs?`, `all?`, `timeout_seconds?` (9m, at most 1h) | `wait [--all] --timeout Ns [RUN...]` |
-| `run` | `feature`, `retry?`, `notes_dir?`, `max_cooldown_seconds?`, `timeout_seconds?` (30m, at most 1h) | `run --feature F ...` |
+| `run` | `feature`, `retry?`, `notes_dir?`, `max_runs?`, `dry_run?`, `max_cooldown_seconds?`, `timeout_seconds?` (30m, at most 1h) | `run --feature F ...` |
 | `review` | `run`, `verdict`, `notes`, `reviewer?` | `review RUN --verdict V --notes-file tmp` |
 | `accept` | `run` | `accept RUN` |
 | `reject` | `run`, `feedback` | `reject RUN --feedback-file tmp` |
@@ -609,6 +614,7 @@ src/chargehand/
   lead.py       the lead's activity log, lead.ndjson, and the lead state the view derives (AC13.7)
   view.py       the live view's read-only snapshot and redactor (F13)
   ui.py         `chargehand ui`: the loopback server, token checks and event stream (F13)
+  watch.py      `status --watch`: a snapshot as plain text lines (AC12.11)
   ui_static/    the page: HTML, CSS and ES modules, with no build step
   mcp.py        the MCP server: protocol, tool schemas, each call run as a CLI child
   delegate.py   one agent run outside a ticket's run: asks (AC11.4) and cross-review (AC11.6)
@@ -941,12 +947,13 @@ Attempt counting: the ticket's runs in any final state except `quota`, `auth`, `
 `run --feature F` saves the lead's tokens: it does in code what the lead's loop did between decisions, so the lead wakes only to review or to decide. It holds `<state root>/autopilot-<feature>.lock` (a non-blocking flock; held means exit 4) and treats SIGTERM, SIGHUP and SIGINT as in `accept`. Each pass, at most once a second:
 1. Mark lost supervisors (AC3.7), then derive F's ticket states. For each ready ticket take its newest run: none, a retryable end (AC12.1), or held (AC12.2). Runs of F in `review`, and held runs not yet named in `<state root>/autopilot-<feature>.json`, are the decision points.
 2. If a held run is newly `auth` or `permission_denied`, return `needs_human`.
-3. Dispatch the dispatchable tickets in id order, each through `dispatch` (§6.2) on the agent it would choose (AC10.2, AC11.2), skipping a ticket whose agent's account has a cooldown running or whose agent has no free slot (AC10.3), with its note: the notes file if any, then for `stall` or `timeout`, "The previous attempt ran out of time (<reason>). Work in smaller steps: run the tests and commit after each small change, so progress is saved and the run keeps printing output." A refusal that a cooldown, a full slot or a changed ticket state doesn't explain returns `needs_human`.
-4. If a run is in `review`, return `review`; else if a held run is newly `blocked`, return `blocked`. Record the reported held runs in `autopilot-<feature>.json` first.
-5. With nothing of F active: return `done` if every ticket is done. If every dispatchable ticket's agent is cooling down and the soonest cooldown ends after `--max-cooldown`, return `cooldown`. Otherwise sleep: a cooldown ends soon, or a slot is taken by another feature's run. Otherwise return `stuck`.
-6. Sleep a second and start over, or return `timeout` once `--timeout` has passed.
+3. With `[review] decides`, decide each run in `review` that has a verdict (AC12.8), one at a time, and start over if any left `review`. A stop signal takes effect between runs, or inside `accept` as §6.7 says.
+4. Dispatch the dispatchable tickets in id order, at most `--max-runs` in all, each through `dispatch` (§6.2) on the agent it would choose (AC10.2, AC11.2), skipping a ticket whose agent's account has a cooldown running or whose agent has no free slot (AC10.3), with its note: the notes file if any, then for `stall` or `timeout`, "The previous attempt ran out of time (<reason>). Work in smaller steps: run the tests and commit after each small change, so progress is saved and the run keeps printing output." A refusal that a cooldown, a full slot or a changed ticket state doesn't explain returns `needs_human`.
+5. If a run is in `review`, return `review`; else if a held run is newly `blocked`, return `blocked`. Record the reported held runs in `autopilot-<feature>.json` first.
+6. With nothing of F active: return `done` if every ticket is done, or `max_runs` if only that limit holds a dispatchable ticket back. If every dispatchable ticket's agent is cooling down and the soonest cooldown ends after `--max-cooldown`, return `cooldown`. Otherwise sleep: a cooldown ends soon, or a slot is taken by another feature's run. Otherwise return `stuck`.
+7. Sleep a second and start over, or return `timeout` once `--timeout` has passed.
 
-The lead's part stays the same: the `chargehand-reviewer` subagent reviews, then the lead runs `review`, `accept` or `reject`, and starts `run` again. The autopilot never calls `claude` or any other model (ADR 0004).
+The lead's part stays the same: the `chargehand-reviewer` subagent reviews, then the lead runs `review`, `accept` or `reject`, and starts `run` again. The autopilot never calls `claude` or any other model (ADR 0004). With `[review] decides`, no lead is needed: the reviews come from the review agent, which each run's supervisor starts (§6.10). Its verdict comes from a model that read the worker's diff, so a diff can try to talk it round. That's why only the human can turn this on, why the gates and the merged verify still have to pass, and why nothing leaves the integration branch.
 
 ### 6.10 Routing and delegation (F11)
 - **Routing** (AC11.2) is a sort, never a model's choice: the agents whose `skills` hold the ticket's need, by the key (no free slot, cooldown running, not the default agent, place in config). The first one gets the ticket. `dispatch` then checks it as in §6.2, so a full or cooling best choice means every agent with the skill is full or cooling, and the ticket waits.

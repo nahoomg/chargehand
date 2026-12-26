@@ -165,7 +165,9 @@ def _run_argv(args: dict, _file: Callable[[str, str], str]) -> list[str]:
     argv += ["--max-cooldown", f"{cooldown}s", *_optional(args, "notes_dir", "--notes-dir")]
     for ticket in args.get("retry", []):
         argv += ["--retry", ticket]
-    return argv
+    if "max_runs" in args:
+        argv += ["--max-runs", str(args["max_runs"])]
+    return [*argv, "--dry-run"] if args.get("dry_run") else argv
 
 
 def _show_argv(args: dict, _file: Callable[[str, str], str]) -> list[str]:
@@ -296,7 +298,8 @@ TOOLS = (
         "Run a feature (autopilot)",
         "Dispatch the feature's ready tickets, wait, and retry failed runs, returning only "
         "at a decision point: runs to review, a worker's question, a run that needs a human, "
-        "a long cooldown, done, stuck, or timeout (exit 3). It never reviews or accepts. "
+        "a long cooldown, done, stuck, or timeout (exit 3). It leaves reviews to you, "
+        "unless the human set [review] decides. "
         f"timeout_seconds defaults to {RUN_DEFAULT} and is capped at {MAX_BLOCK}.",
         {
             "feature": FEATURE_ARG,
@@ -308,6 +311,15 @@ TOOLS = (
                 "a directory of <feature>-<NN>.md notes, relative to the repository",
                 NOT_AN_OPTION,
             ),
+            "max_runs": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "start at most this many runs, then return",
+            },
+            "dry_run": {
+                "type": "boolean",
+                "description": "only say what it would dispatch first",
+            },
             "max_cooldown_seconds": _seconds("wait out a cooldown up to this (default 1800)"),
             "timeout_seconds": _seconds(f"default {RUN_DEFAULT}, capped at {MAX_BLOCK}"),
         },

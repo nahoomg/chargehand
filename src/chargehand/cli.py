@@ -6,9 +6,11 @@ and warnings and errors to stderr (SPEC §4.1, §4.8).
 
 import argparse
 import json
+import shutil
 import signal
 import sys
 import threading
+import time
 import webbrowser
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -37,6 +39,8 @@ from chargehand import (
     tickets,
     ui,
     usage,
+    view,
+    watch,
 )
 from chargehand.errors import ChargehandError, ConflictError, UsageError
 from chargehand.paths import Repo
@@ -44,6 +48,7 @@ from chargehand.paths import Repo
 EXIT_USAGE = 2
 EXIT_TIMEOUT = 3  # wait ran out of time (SPEC §4.8)
 STATUS_LIMIT = 50  # runs shown by `status` (SPEC §4.6)
+WATCH_SECONDS = 1.0  # between redraws of `status --watch`
 WAIT_TIMEOUT = "9m"
 
 
@@ -153,7 +158,14 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="D",
         help="return after D with no decision point (default 3h)",
     )
-    command("status", cmd_status, "list runs, free slots and the cooldown")
+    sub.add_argument("--max-runs", type=int, metavar="N", help="start at most N runs, then return")
+    sub.add_argument(
+        "--dry-run", action="store_true", help="say what it would dispatch first, and stop"
+    )
+    sub = command("status", cmd_status, "list runs, free slots and the cooldown")
+    sub.add_argument(
+        "--watch", action="store_true", help="keep the view on screen until Ctrl-C (plain text)"
+    )
     sub = command("wait", cmd_wait, "block until watched runs leave the active states")
     sub.add_argument(
         "runs", nargs="*", metavar="RUN", help="the runs to watch (default: all active)"
@@ -174,8 +186,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = command("show", cmd_show, "print one view of a run")
     sub.add_argument("run")
     views = sub.add_mutually_exclusive_group()
-    for view in runs.VIEWS:
-        views.add_argument(f"--{view}", dest="view", action="store_const", const=view)
+    for name in runs.VIEWS:
+        views.add_argument(f"--{name}", dest="view", action="store_const", const=name)
     sub.set_defaults(view="result")
     sub.add_argument(
         "--max-lines",
@@ -311,6 +323,8 @@ def _log_lead(args: argparse.Namespace, code: int) -> None:
     """Record a lead command in lead.ndjson for the live views (docs/UI-PLAN.md §2.3)."""
     repo = getattr(args, "repo_found", None)
     if repo is None or args.command in ("wait", "activity"):  # they log their own lines
+        return
+    if getattr(args, "dry_run", False) or getattr(args, "watch", False):  # they only read
         return
     lead.log(
         repo,
@@ -514,9 +528,36 @@ def _cooldowns(cfg: config.Config, repo: Repo) -> dict[str, str]:
     return {account: until for account, until in found.items() if until is not None}
 
 
+def _watch(repo: Repo, cfg: config.Config) -> int:
+    """`status --watch`: redraw in place on a terminal, else print a block per change."""
+    terminal = sys.stdout.isatty()
+    seen = None
+    try:
+        if terminal:
+            print("\x1b[2J", end="")
+        while True:
+            snap = view.snapshot(repo, cfg)
+            now = datetime.now(UTC)
+            if terminal:
+                size = shutil.get_terminal_size()
+                lines = watch.render(snap, now, size.columns, max(2, size.lines - 1))
+                print("\x1b[H" + "".join(f"{line}\x1b[K\n" for line in lines) + "\x1b[J", end="")
+            elif (key := watch.key(snap)) != seen:
+                print("\n".join(watch.render(snap, now, 160)), end="\n\n")
+                seen = key
+            sys.stdout.flush()
+            time.sleep(WATCH_SECONDS)
+    except KeyboardInterrupt:
+        return 0
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     repo = _repo(args)
     cfg = config.load(repo.root)
+    if args.watch:
+        if args.json:
+            raise UsageError("--watch prints text; leave out --json")
+        return _watch(repo, cfg)
     _warn(runs.reap_lost(repo))
     all_runs, warnings = state.load_runs(repo)
     _warn(warnings)
@@ -601,6 +642,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         retry=args.retry,
         max_cooldown=args.max_cooldown,
         timeout=args.timeout,
+        max_runs=args.max_runs,
+        dry_run=args.dry_run,
     )
     _warn(outcome.warnings)
     print(json.dumps(outcome.to_json(), separators=(",", ":")))  # one line (SPEC §4.6.1)

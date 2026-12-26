@@ -417,17 +417,18 @@ Phase 8's `status --watch` should reuse `view.snapshot`.
 - `status --watch` shows everything live.
 
 **Tasks**
-- [ ] SPEC: new feature F12 with its acceptance criteria, describing the autopilot loop:
+- [x] SPEC: new feature F12 with its acceptance criteria, describing the autopilot loop:
   - dispatch the frontier up to capacity, then wait;
   - when a run reaches `review`, take the reviewer agent's verdict. On approve, accept it, with `verify_merged`. On changes, reject it with the reviewer's notes;
-  - stop on a conflict, on a ticket with no attempts left, on a cooldown longer than `[autopilot] max_wait`, or on Ctrl-C, which cancels its runs;
+  - a conflict sends the ticket back, up to `max_attempts` (AC12.1);
+  - stop on a ticket with no attempts left, on a cooldown longer than `--max-cooldown`, or on Ctrl-C, which leaves its runs going (AC12.6);
   - it never pushes;
   - it ends with a summary and the integration branch to open a PR from.
-- [ ] `chargehand run <feature> [--max-runs N] [--dry-run]`.
-- [x] Ahead of the order (2026-12-17, stacked on PR #11): `chargehand run --feature F`, the autopilot that a Claude lead starts in the background so it wakes only at decision points (SPEC F12, §6.9). It leaves the reviews to the lead. Still to do here: the reviewer agent's verdict without a lead, `--max-runs` and `--dry-run`.
+- [x] `chargehand run --feature <feature> [--max-runs N] [--dry-run]`.
+- [x] Ahead of the order (2026-12-17, stacked on PR #11): `chargehand run --feature F`, the autopilot that a Claude lead starts in the background so it wakes only at decision points (SPEC F12, §6.9). It leaves the reviews to the lead, unless `[review] decides` is set (AC12.8).
 - [x] Ahead of the order (2026-12-17, stacked on PR #12): `chargehand mcp`, an MCP server over stdio, so any MCP client can lead (SPEC F14, §4.9, ADR 0006).
-- [ ] A lead procedure for Codex, Gemini CLI and `agy`: the `/chargehand` steps as plain instructions, in an AGENTS.md section or a skill file, using `--json`.
-- [ ] `chargehand status --watch`: a live terminal view, built on the standard library only. It shows each agent's slots and cooldown, each active run's state, elapsed time and last event, and the frontier. It redraws plain text, works over SSH, and exits on Ctrl-C.
+- [x] A lead procedure for Codex, Gemini CLI and `agy`: the `/chargehand` steps as plain instructions, in `docs/LEADS.md`, using `--json`.
+- [x] `chargehand status --watch`: a live terminal view, built on the standard library only. It shows each agent's slots and cooldown, each active run's state, elapsed time and last event, and the frontier. It redraws plain text, works over SSH, and exits on Ctrl-C.
 
 **Acceptance criteria:** SPEC F12, which is new in this phase.
 
@@ -436,7 +437,7 @@ Phase 8's `status --watch` should reuse `view.snapshot`.
 **Verification (expected output)**
 - `make check`: exits 0.
 - `chargehand run calc` on the toy repo with fakes: all three tickets integrated, with no AI lead.
-- One live autopilot run of the toy repo with two agents, after asking the human.
+- One live autopilot run of the toy repo with two agents, after asking the human (still owed, as of 2026-12-26).
 
 **Planned commits**
 1. `docs(spec): add the autopilot and the live status view`

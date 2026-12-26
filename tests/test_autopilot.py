@@ -11,7 +11,17 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from support import cancel_active, copy_toyrepo, fake_env, git, run_cli, wait_for
+from support import (
+    cancel_active,
+    copy_toyrepo,
+    fake_agent,
+    fake_env,
+    git,
+    run_cli,
+    set_config,
+    tree_hash,
+    wait_for,
+)
 
 from chargehand import autopilot, state
 from chargehand.paths import Repo
@@ -247,3 +257,113 @@ def test_ac11_2_run_routes_tickets_by_skill(tmp_path, capsys, monkeypatch):
     assert out["dispatched"][0] == "calc-01-a1"
     run = state.read_run(Repo.discover(toy).run_dir("calc-01-a1"))
     assert run.agent == "claude"  # the only agent with the skill
+
+
+# --- reviews with no lead, --max-runs and --dry-run ---
+
+
+@pytest.fixture
+def reviewer(monkeypatch):
+    """Settings that make a fake claude decide the reviews."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a key")
+    return {
+        "agents": {"claude": fake_agent("claude")["claude"]},
+        "review": {"agent": "claude", "decides": True},
+    }
+
+
+def test_ac12_8_takes_the_toy_feature_to_done_with_no_lead(tmp_path, capsys, reviewer):
+    toy = copy_toyrepo(tmp_path / "toy", **reviewer)
+    code, out, err = run_autopilot(capsys, toy)
+    assert (code, out["stop"]) == (0, "done"), (out, err)
+    assert len(out["accepted"]) == 3 and "rejected" not in out
+    assert len(git(toy, "log", "--merges", "--format=%s", INTEGRATION).splitlines()) == 3
+    assert "Reviewed-by: claude" in git(toy, "log", "-1", "--format=%B", INTEGRATION)
+    repo = Repo.discover(toy)
+    run = state.read_run(repo.run_dir(out["accepted"][0]))
+    assert (run.review["verdict"], run.review["reviewer"]) == ("approve", "claude")
+    assert (repo.run_dir(run.run_id) / "review-notes.md").read_text() == "Fake review: approve."
+
+
+def test_ac12_8_changes_go_back_with_the_reviewers_notes(tmp_path, capsys, reviewer):
+    toy = copy_toyrepo(tmp_path / "toy", limits={"max_attempts": 2}, **reviewer)
+    code, out, err = run_autopilot(capsys, toy, verdict="changes")
+    assert (code, out["stop"]) == (0, "stuck"), (out, err)
+    assert out["rejected"] == ["calc-01-a1", "calc-01-a2"]
+    assert (out["exhausted"], "accepted" in out) == (["calc/01"], False)
+    repo = Repo.discover(toy)
+    assert "Fake review: changes." in (repo.run_dir("calc-01-a2") / "brief.md").read_text()
+    assert state.read_run(repo.run_dir("calc-01-a1")).detail == "rejected by claude"
+
+
+def test_ac12_8_no_verdict_returns_for_the_review(tmp_path, capsys, reviewer, monkeypatch):
+    toy = copy_toyrepo(tmp_path / "toy", **reviewer)
+    monkeypatch.delenv("ANTHROPIC_API_KEY")  # so the reviewer can't run
+    code, out, _ = run_autopilot(capsys, toy)
+    assert (code, out["stop"]) == (0, "review")
+    assert [r["advice"] for r in out["review"]] == ["none"]
+    assert "accepted" not in out
+
+
+def test_ac12_8_a_refused_accept_needs_the_human(tmp_path, capsys, reviewer):
+    toy = copy_toyrepo(tmp_path / "toy", **{**reviewer, "review": {"agent": "claude"}})
+    assert run_autopilot(capsys, toy)[1]["stop"] == "review"
+    set_config(toy, **reviewer)
+    git(toy, "worktree", "add", "-q", str(tmp_path / "elsewhere"), INTEGRATION)
+    code, out, _ = run_autopilot(capsys, toy)
+    assert (code, out["stop"]) == (0, "needs_human")
+    (entry,) = out["needs_human"]
+    assert (entry["run"], entry["reason"]) == ("calc-01-a1", "refused")
+    assert "is checked out in" in entry["detail"]
+    assert state.read_run(Repo.discover(toy).run_dir("calc-01-a1")).state == "review"
+
+
+def test_ac12_8_advice_alone_decides_nothing(tmp_path, capsys, reviewer):
+    toy = copy_toyrepo(tmp_path / "toy", **{**reviewer, "review": {"agent": "claude"}})
+    code, out, _ = run_autopilot(capsys, toy)
+    assert (code, out["stop"], out["review"][0]["advice"]) == (0, "review", "approve")
+    assert "accepted" not in out
+
+
+def test_ac12_8_decides_needs_a_review_agent(tmp_path, capsys):
+    toy = copy_toyrepo(tmp_path / "toy", review={"decides": True})
+    code, _, err = run_cli(capsys, "--repo", toy, "status")
+    assert code == 1
+    assert "[review] decides needs [review] agent" in err
+
+
+def test_ac12_9_max_runs_caps_what_a_call_starts(tmp_path, capsys):
+    toy = copy_toyrepo(tmp_path / "toy")
+    script = {"calc/01": ["crash", "ok"]}
+    code, out, _ = run_autopilot(capsys, toy, "--max-runs", 1, script=script)
+    assert (code, out["stop"]) == (0, "max_runs")
+    assert out["dispatched"] == ["calc-01-a1"]
+    code, out, _ = run_autopilot(capsys, toy, "--max-runs", 1, script=script)
+    assert (code, out["stop"], out["dispatched"]) == (0, "review", ["calc-01-a2"])
+    code, _, err = run_cli(capsys, "--repo", toy, "run", "--feature", "calc", "--max-runs", "0")
+    assert (code, "--max-runs must be at least 1" in err) == (2, True)
+
+
+def test_ac12_10_dry_run_starts_and_writes_nothing(tmp_path, capsys):
+    toy = copy_toyrepo(tmp_path / "toy")
+    repo = Repo.discover(toy)
+    code, out, _ = run_autopilot(capsys, toy, "--dry-run")
+    assert (code, out["stop"]) == (0, "dry_run")
+    assert out["would_dispatch"] == [{"ticket": "calc/01", "agent": "agy", "attempt": 1}]
+    assert out["waiting"] == ["calc/02", "calc/03"]
+    assert "dispatched" not in out and not repo.state_root.exists()
+
+    assert run_autopilot(capsys, toy, "--max-runs", 1, scenario="crash")[1]["stop"] == "max_runs"
+    before = tree_hash(repo.state_root)
+    _, out, _ = run_autopilot(capsys, toy, "--dry-run")
+    assert out["would_dispatch"] == [{"ticket": "calc/01", "agent": "agy", "attempt": 2}]
+    assert tree_hash(repo.state_root) == before
+
+
+def test_ac12_10_dry_run_warns_of_a_ticket_no_agent_can_take(tmp_path, capsys):
+    toy = copy_toyrepo(tmp_path / "toy")
+    ticket = next((toy / ".scratch" / "calc" / "issues").glob("01-*.md"))
+    ticket.write_text(ticket.read_text().replace("\n\n", "\n\nNeeds: image\n\n", 1))
+    code, out, err = run_autopilot(capsys, toy, "--dry-run")
+    assert (code, out["stop"], "would_dispatch" in out) == (0, "dry_run", False)
+    assert "calc/01 would be refused" in err
