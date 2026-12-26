@@ -524,9 +524,10 @@ def test_ac13_12_activity_hook_is_fast_and_never_fails(tmp_path):
     event = json.dumps({"hook_event_name": "Stop", "cwd": str(tmp_path)}).encode()
     assert run(event, f"{bin_dir}:/usr/bin:/bin") < 1.0
     deadline = time.monotonic() + 10
-    while not (bin_dir / "chargehand.in").exists() and time.monotonic() < deadline:
+    got = bin_dir / "chargehand.in"  # the shell creates it a moment before cat fills it
+    while not (got.exists() and got.read_bytes() == event) and time.monotonic() < deadline:
         time.sleep(0.1)
-    assert (bin_dir / "chargehand.in").read_bytes() == event  # the event got through
+    assert got.read_bytes() == event  # the event got through
     assert run(event, "/nonexistent") < 1.0  # no chargehand: nothing to do
     assert run(b"\xff not json", f"{bin_dir}:/usr/bin:/bin") < 1.0
 

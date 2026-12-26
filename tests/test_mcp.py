@@ -193,6 +193,8 @@ def test_ac14_2_lists_exactly_the_lead_tools_with_closed_schemas(toy, client):
         "usage",
         "models",
         "pick",
+        "ask",
+        "answer",
     ]
     for tool in tools:
         schema = tool["inputSchema"]
@@ -423,3 +425,34 @@ def test_ac14_3_models_pick_and_dispatch_to_a_named_agent(toy, client):
         finally:
             cancel_active(toy)
     assert server.close() == 0
+
+
+def test_ac11_8_ask_and_answer_tools(toy, client, tmp_path):
+    (toy / "notes.txt").write_text("hand this over\n")
+    with fake_env("ok"):
+        server = client("--repo", toy, cwd=toy)
+        server.initialize()
+        started = server.call("ask", skill="code", task="Read the notes", inputs=["notes.txt"])
+        assert started["isError"] is False, started
+        ask_id = started["structuredContent"]["ask"]
+        done = server.call("answer", ask=ask_id, wait=True, timeout_seconds=60)
+        assert done["isError"] is False, done
+        found = done["structuredContent"]
+        assert (found["state"], found["agent"]) == ("done", "agy")
+        assert Path(found["answer"]).read_text() == "Fake answer. Inputs: notes.txt."
+        for bad in (
+            {"skill": "code", "task": "-x"},
+            {"skill": "code", "task": "x", "inputs": ["/home/u/.codex/auth.json"]},
+            {"skill": "code", "task": "x", "inputs": ["docs/../../x"]},
+            {"skill": "code", "task": "x", "inputs": ["~/.ssh/id_ed25519"]},
+            {"ask": "../x"},
+        ):
+            name = "ask" if "skill" in bad else "answer"
+            result = server.call(name, **bad)
+            assert result["isError"] and result["structuredContent"]["exit_code"] == 2
+
+
+def test_ac11_8_dispatch_takes_two_agents(toy, client, monkeypatch):
+    assert mcp.TOOLS_BY_NAME["dispatch"].argv(
+        {"ticket": "calc/01", "agents": ["agy", "claude"]}, lambda name, text: name
+    ) == ["dispatch", "calc/01", "--agents", "agy,claude"]

@@ -36,6 +36,7 @@ LIST_TTL_MS = 3_600_000  # the tool list never changes while the server runs
 MAX_BLOCK = 3600  # seconds: the cap on `wait` and `run` timeouts (AC14.4)
 WAIT_DEFAULT = 9 * 60
 RUN_DEFAULT = 30 * 60
+ASK_DEFAULT = 30 * 60  # answer --wait (AC11.5)
 CALL_TIMEOUT = 15 * 60.0  # seconds a quick command's child may take
 ACCEPT_TIMEOUT = 3600.0  # accept may run the verify commands on the merge (AC5.5)
 MARGIN = 60.0  # seconds a blocking command gets beyond its own timeout
@@ -63,9 +64,10 @@ INSTRUCTIONS = (
 # Patterns for string arguments. None of them lets a value start with "-" (AC14.6).
 FEATURE = "^[a-z0-9][a-z0-9-]*$"
 TICKET = "^(?:[a-z0-9][a-z0-9-]*/)?[0-9]{1,3}$"
-RUN_ID = "^[a-z0-9][a-z0-9-]*-[0-9]{2,3}-a[1-9][0-9]*$"
+RUN_ID = "^[a-z0-9][a-z0-9-]*-[0-9]{2,3}-a[1-9][0-9]*(?:-b)?$"
 DAY = "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
 NOT_AN_OPTION = "^[^-]"
+INPUT_PATH = "^(?![-/~])(?!(?:.*/)?[.][.](?:/|$))"  # relative, no "..", for ask (AC11.4)
 NAME = "^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,63}$"
 AGENT = "^[a-z][a-z0-9-]*$"  # an agent's name in chargehand.toml
 MODEL = "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,79}$"  # models.MODEL
@@ -174,8 +176,24 @@ def _show_argv(args: dict, _file: Callable[[str, str], str]) -> list[str]:
 def _dispatch_argv(args: dict, file: Callable[[str, str], str]) -> list[str]:
     argv = ["dispatch", args["ticket"], *_optional(args, "feature", "--feature")]
     argv += _optional(args, "agent", "--agent")
+    if "agents" in args:
+        argv += ["--agents", ",".join(args["agents"])]
     if "note" in args:
         argv += ["--note-file", file("note.md", args["note"])]
+    return argv
+
+
+def _ask_argv(args: dict, _file: Callable[[str, str], str]) -> list[str]:
+    argv = ["ask", args["skill"], args["task"], *_optional(args, "agent", "--agent")]
+    for path in args.get("inputs", []):
+        argv += ["--input", path]
+    return argv
+
+
+def _answer_argv(args: dict, _file: Callable[[str, str], str]) -> list[str]:
+    argv = ["answer", args["ask"]]
+    if args.get("wait"):
+        argv += ["--wait", "--timeout", f"{_timeout(args, 'timeout_seconds', ASK_DEFAULT)}s"]
     return argv
 
 
@@ -244,8 +262,16 @@ TOOLS = (
             "feature": FEATURE_ARG,
             "note": _string("a note for the worker's brief", maxLength=MAX_TEXT),
             "agent": _string(
-                "the agent to run it (default: the ticket's, or the default agent)", AGENT
+                "the agent to run it (default: the ticket's, or the one routing picks by the "
+                "ticket's Needs: skill and free slots)",
+                AGENT,
             ),
+            "agents": {
+                "type": "array",
+                "items": AGENT_ARG,
+                "description": "two agents to run it on at once (best of two); accepting one "
+                "run drops the other",
+            },
         },
         ("ticket",),
         interruptible=False,
@@ -372,6 +398,43 @@ TOOLS = (
         ("agent",),
         interruptible=False,
         argv=_pick_argv,
+    ),
+    Tool(
+        "ask",
+        "Ask an agent",
+        "Run one task on an agent with a skill (image, research, review, code, or a custom "
+        "one), in a scratch clone in the sandbox, with no gates or merge. It returns at once "
+        "with the ask's id; `answer` gives its answer and the files it wrote under out/.",
+        {
+            "skill": _string("the skill the task needs", AGENT),
+            "task": _string("what to do", NOT_AN_OPTION, maxLength=MAX_TEXT),
+            "inputs": {
+                "type": "array",
+                "items": _string("a file to hand over, relative to the repository", INPUT_PATH),
+            },
+            "agent": _string("the agent to ask (default: routed by skill)", AGENT),
+        },
+        ("skill", "task"),
+        interruptible=False,
+        argv=_ask_argv,
+    ),
+    Tool(
+        "answer",
+        "An ask's answer",
+        "An ask's state, the path of its answer and of each file it wrote. With wait, block "
+        f"until it ends: exit 3 when timeout_seconds (default {ASK_DEFAULT}, at most "
+        f"{MAX_BLOCK}) passes.",
+        {
+            "ask": _string("an ask's id", "^[0-9]{8}T[0-9]{6}-[0-9a-f]{6}$"),
+            "wait": {"type": "boolean", "description": "wait until it ends"},
+            "timeout_seconds": _seconds(f"default {ASK_DEFAULT}, capped at {MAX_BLOCK}"),
+        },
+        ("ask",),
+        read_only=True,
+        argv=_answer_argv,
+        timeout=lambda a: (
+            _timeout(a, "timeout_seconds", ASK_DEFAULT) + MARGIN if a.get("wait") else CALL_TIMEOUT
+        ),
     ),
 )
 TOOLS_BY_NAME = {tool.name: tool for tool in TOOLS}

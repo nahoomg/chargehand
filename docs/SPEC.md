@@ -98,7 +98,7 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC10.1** `[agents.<name>]` tables configure agents, with the keys of their kind (§4.2.1).
   - `[worker]` is the agent named `agy`. A file without `[agents.*]` tables means what it meant before Phase 6. Once it has them, `[worker]` counts only if the file has it.
   - The default agent is `[agents] default`, or else the first agent: `agy`, then the `[agents.*]` tables in file order.
-- **AC10.2** A run's agent is the one `dispatch --agent <name>` names, or else the ticket's `Agent:` label (§6.1), or else the default agent. `run.json` records it. An unknown name is a usage error (exit 2) with `--agent`, and a refusal (exit 4) from a label.
+- **AC10.2** A run's agent is the one `dispatch --agent <name>` names, or else the ticket's `Agent:` label (§6.1), or else the agent routing chooses (AC11.2). `run.json` records it. An unknown name is a usage error (exit 2) with `--agent`, and a refusal (exit 4) from a label.
 - **AC10.3** `dispatch` refuses (exit 4) when the agent's active runs reach its `max_parallel`, or when all active runs reach `[agents] max_parallel`. The default, 0, means no overall cap.
 - **AC10.4** Every kind runs in the run clone, with the sandbox, the watchdog and the gates.
   - Its adapter turns the CLI's output into one result (§6.4.1), so §6.3's rules, with the agent's own patterns, classify every kind.
@@ -106,6 +106,16 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 - **AC10.5** A `claude` agent needs `auth = "api_key"`; anything else is a config error. It runs with `--bare`, so no subscription sign-in can be used. `dispatch` refuses it (exit 4), and `doctor` reports an error, when its key's variable isn't set. Any agent in `api_key` mode is refused the same way.
 - **AC10.6** `codex` and `gemini` agents need bwrap mode: inside their own sandboxes or approval modes, a headless worker can't commit (docs/SPIKE.md, Phase 6). `dispatch` refuses them in scoped mode (exit 4), and `doctor` reports an error.
 - **AC10.7** A `command` agent runs its `args` with `{prompt_file}`, `{result_file}` and `{schema_file}` filled in. Its result is the JSON object it writes to `{result_file}`.
+
+**F11. Skills, routing and delegation** (§4.2.1, §6.10; Phase 7)
+- **AC11.1** Each agent declares `skills`: names that match `[a-z][a-z0-9-]*`, such as `code`, `review`, `image`, `research`, or custom ones. The default is `["code"]`, and `[worker]`'s agy has `["code"]` (an `[agents.agy]` table can give agy others). A ticket's `Needs:` label (§6.1 step 8) names the one skill it needs; a ticket without one needs `code`.
+- **AC11.2** `dispatch` without `--agent`, for a ticket without an `Agent:` label, routes the ticket: among the agents with the skill it needs, one with a free slot (AC10.3) comes before one without, then one whose account has no cooldown running (AC6.1), then the default agent, then config order. No model takes part. When no agent has the skill, `dispatch` refuses (exit 4) and names it. The chosen agent's refusals still apply (AC10.3, AC10.5, AC10.6, AC6.1), so a ticket waits when every agent with its skill is busy. `run` routes each ticket the same way (§6.9).
+- **AC11.3** `status` lists each agent with its kind, skills, active runs, `max_parallel`, free slots and the end of its account's cooldown. `status --json` adds them as `agents` (§4.6).
+- **AC11.4** `ask <skill> "<task>" [--input FILE]... [--agent A] [--wait] [--timeout D]` runs one task on one agent: `--agent A`, or else the agent with the skill that routing would choose (AC11.2), where an agent's running asks take its slots as runs do. It makes `<state root>/asks/<id>/`, copies each input into `in/` there, clones `[integration] base` into `ws/` with the inputs under `ws/in/`, and runs the agent once in its clone, in the sandbox, with the watchdog. There's no setup, no gates, no run, no ref in the main repo and no merge. An unknown agent, or an input that isn't a readable regular file, is a usage error (exit 2). No agent with the skill, no free slot, a cooldown, a missing key (AC10.5) or a codex or gemini agent in scoped mode (AC10.6) is a refusal (exit 4).
+- **AC11.5** When the worker ends, its answer is written to `asks/<id>/answer.md`, and the regular files it wrote under `out/` in its clone are copied to `asks/<id>/out/` (at most 200 files and 100 MiB; links and other files are skipped and listed in the answer's notes). The clone is removed. `ask.json` records the state, `done` or `failed` with a reason from §6.3, and a quota outcome starts the account's cooldown. The command prints the ask's id, state, the answer's path and each file's path (§4.6.2). Without `--wait` it prints them as they are once the ask has started; `answer <id> [--wait] [--timeout D]` prints them later. When `--timeout` (default 30m) passes first, it prints them and exits 3. An ask whose runner is gone is marked `failed` with reason `supervisor_lost`. Nothing is written to the user's checkout (AC2.3).
+- **AC11.6** With `[review] agent = "<name>"`, once a run's gates pass, and before it moves to `review`, its supervisor runs that agent once on a throwaway clone of the run's head. Its brief holds the ticket, the base commit and the diff (cut to 2000 lines), and asks for a verdict, `approve` or `changes`, with notes. Nothing it writes is kept: nothing is fetched back, and the clone is removed. The verdict is advice: `run.json` records `advice` (`verdict`, `reviewer`, `at`, `detail`), `advice.md` holds the notes, and `show --review` and `run`'s review entries show it. Advice never changes the run's state or gates, and `accept` still needs the lead's `review` (AC5.2). A worker failure, a quota outcome (which also starts the cooldown), a cooldown already running, or a codex or gemini review agent in scoped mode gives the verdict `none` with the reason. A run of the review agent itself gets no advice. A `[review] agent` that names no agent is a config error.
+- **AC11.7** `dispatch T --agents A,B` runs one ticket on two different agents, under one lock: `<feature>-<NN>-a<k>` on A and `<feature>-<NN>-a<k>-b` on B, both attempt `k`, each recording the other as `pair`. Both agents' refusals are checked before either run is made. When one of them is accepted, the other gets a cancel request if it's active, or becomes `changes_requested` with the detail `discarded: <run> was accepted` if it's in `review`. The pair counts as one attempt: attempts are counted by attempt number (AC5.7). `--agents` with `--agent`, a repeated name, or a list that isn't two names is a usage error (exit 2).
+- **AC11.8** The MCP server (F14) adds the tools `ask` and `answer`, and `dispatch` takes `agents`.
 
 **F12. Autopilot** (§4.1, §4.6, §6.9; added ahead of Phase 8)
 - **AC12.1** `run --feature F` dispatches F's ready tickets up to each agent's free slots (AC10.3), waits, and dispatches again as slots free up. A ready ticket is dispatched when it has no run yet, or its newest run ended `conflict`, `changes_requested`, or `failed` with reason `gate_failed`, `worker_error`, `setup_failed`, `stall`, `timeout` or `quota`. After `stall` or `timeout` the note asks for smaller steps (§6.9). With `--notes-dir D`, `D/<feature>-<NN>.md` goes into the note too.
@@ -136,7 +146,7 @@ Expected gain, to be measured in Phase 5 rather than assumed: a modest cut in Cl
 
 **F14. MCP server** (§4.9; added 2026-12-17, ADR 0006)
 - **AC14.1** `mcp [--repo P]` serves the Model Context Protocol over stdio: JSON-RPC 2.0, one message per line. It answers `initialize` (versions 2025-11-25, 2025-06-18 and 2025-03-26: it echoes a supported requested version and otherwise offers 2025-11-25), `ping`, `server/discover` (2026-07-28), `tools/list` and `tools/call`. It ignores notifications other than `notifications/cancelled`. A request whose `_meta` names a protocol version other than 2026-07-28 gets error -32022 with the supported versions. A line that isn't JSON gets -32700, a message that isn't a request -32600, an unknown method -32601, and an unknown tool -32602. stdout carries only protocol messages, and diagnostics go to stderr. It exits 0 when stdin closes.
-- **AC14.2** `tools/list` lists exactly `tickets`, `frontier`, `status`, `show`, `dispatch`, `wait`, `run`, `review`, `accept`, `reject`, `cancel`, `doctor`, `usage`, `models` and `pick`. Each has a closed JSON Schema for its arguments (`additionalProperties: false`). No tool pushes, writes `chargehand.toml`, removes runs, runs a command or agent the caller names, or starts an agent's CLI: there's no `init`, `clean`, `mark-done`, `doctor --live` or `models --refresh`. `pick` writes only the state root (AC13.13).
+- **AC14.2** `tools/list` lists exactly `tickets`, `frontier`, `status`, `show`, `dispatch`, `wait`, `run`, `review`, `accept`, `reject`, `cancel`, `doctor`, `usage`, `models`, `pick`, `ask` and `answer`. Each has a closed JSON Schema for its arguments (`additionalProperties: false`). No tool pushes, writes `chargehand.toml`, removes runs, runs a command or agent the caller names, or starts an agent's CLI: there's no `init`, `clean`, `mark-done`, `doctor --live` or `models --refresh`. `pick` writes only the state root (AC13.13), and `ask` only the state root and its scratch clone (AC11.4).
 - **AC14.3** `tools/call` runs the matching CLI command with `--json` as a child process (`python -m chargehand`) in the served repository, through `proc`: in its own process group, with a time limit, and with the group killed when it ends. Text arguments (`note`, `notes`, `feedback`) reach the command through a private temporary file, deleted afterwards. On exit 0, the result's `structuredContent` is the command's JSON, with its warnings under `warnings`. A JSON list comes as `{"result": [...]}`, and `show`'s text as `{"text": ...}`. Its one text block holds the same JSON. On any other exit the result has `isError: true`, and `structuredContent` adds `exit_code` (§4.8), `meaning` and `error` to whatever JSON the command printed. Arguments that don't fit the schema give `isError` with exit code 2 and start no process.
 - **AC14.4** `wait` and `run` block until their command returns, as on the CLI. `timeout_seconds` defaults to 9 minutes for `wait` and 30 minutes for `run`, and is capped at one hour, like `run`'s `max_cooldown_seconds`. While one call blocks, the server keeps answering other requests.
 - **AC14.5** `notifications/cancelled` for an in-flight call stops it, and no response is sent for that call. Its child's group gets SIGTERM within a second, then SIGKILL after 5 seconds. `run` stops at its next safe point (AC12.6), and its runs keep going. `dispatch`, `review`, `reject`, `cancel` and `pick`, which are short and could be stopped half done, finish instead. When stdin closes, or the server gets SIGTERM, SIGHUP or SIGINT, it cancels every in-flight call the same way before it exits. No process is left behind.
@@ -166,9 +176,11 @@ Cut in this order: `usage` (F6.2), `verify_merged` (AC5.5, default it to false),
 | `tickets [--feature F]` | Lists tickets with their derived state (§4.4) and warnings. |
 | `frontier [--feature F]` | Lists ready tickets only, in id order. |
 | `mark-done <ticket>` | Records a ticket as done outside Chargehand. |
-| `dispatch <ticket> [--feature F] [--agent A] [--note-file P]` | Starts a run (§6.2) on agent A, or else the ticket's agent (§6.1), or else the default agent (AC10.2). Prints the run id. The note goes into the brief under "Notes from the lead". |
+| `dispatch <ticket> [--feature F] [--agent A \| --agents A,B] [--note-file P]` | Starts a run (§6.2) on agent A, or else the ticket's agent (§6.1), or else the agent routing chooses (AC11.2). With `--agents A,B` it starts one run on each (AC11.7). Prints the run ids. The note goes into the brief under "Notes from the lead". |
 | `run --feature F [--notes-dir D] [--retry T]... [--max-cooldown D] [--timeout D]` | The autopilot (§6.9): dispatches, waits and retries until a decision point, then prints one line of the JSON of §4.6.1. Exit 3 on `--timeout`. |
-| `status` | Lists runs (newest first): run, ticket, agent, state, reason, gates, age. Also prints `slots_free` and `cooldown_until` (§4.6). |
+| `status` | Lists runs (newest first): run, ticket, agent, state, reason, gates, age. Then each agent's kind, skills, slots and cooldown (AC11.3), `slots_free` and `cooldown_until` (§4.6). |
+| `ask <skill> "<task>" [--input FILE]... [--agent A] [--wait] [--timeout D]` | Runs a one-off task on an agent with the skill, in a scratch clone, with no gates or merge (AC11.4). Prints the ask's id, state, answer and files (§4.6.2). |
+| `answer <id> [--wait] [--timeout D]` | Prints an ask's state, answer and files, waiting with `--wait` until it ends (AC11.5). Exit 3 on `--timeout`. |
 | `wait [--any \| --all] [--timeout D] [RUN...]` | Blocks until watched runs leave the active states. Without RUN it watches all active runs, and returns at once when there are none. Default `--any --timeout 9m`. It always prints the JSON of §4.6. |
 | `show <run> [--brief \| --result \| --gates \| --diff \| --events \| --stderr \| --review] [--max-lines N]` | Prints one view of a run, truncated per AC8.2. Default `--result`. |
 | `review <run> --verdict approve\|changes --notes-file P [--reviewer NAME]` | Records the lead's verdict. |
@@ -186,7 +198,7 @@ Cut in this order: `usage` (F6.2), `verify_merged` (AC5.5, default it to false),
 | `mcp` | Serves the repository to an MCP client over stdio until stdin closes (§4.9). |
 
 With `--json`, the commands that print a line of text print JSON instead (§4.9 relies on it):
-- `dispatch`: `{"run": "calc-01-a1"}`;
+- `dispatch`: `{"run": "calc-01-a1"}`, or with `--agents` `{"run": "calc-01-a1", "runs": ["calc-01-a1", "calc-01-a1-b"]}`;
 - `review`: `{"run": ..., "verdict": ..., "reviewer": ...}`;
 - `accept`: `{"run": ..., "integration_branch": ..., "integrated_sha": ..., "log": [...]}`, or on a conflict `{"run": ..., "conflicts": [paths]}` before exit 5;
 - `reject` and `cancel`: `{"run": ..., "state": ...}`.
@@ -247,6 +259,9 @@ test_patterns = ['^\s*(async\s+)?def test_', '^\s*#\[(tokio::)?test\]', '^\s*(it
 gitleaks = "required"
 extra = []
 
+[review]
+agent = ""
+
 [pricing]
 input_per_mtok = 0.0
 output_per_mtok = 0.0
@@ -259,6 +274,7 @@ Notes:
 - `prompt_via = "stream"` writes the brief to the worker's stdin, so it needs stdin to be a pipe: together with `stdin_mode = "pty"` it's a config error.
 - `extra_args` and the words of `binary` can't include `--dangerously-skip-permissions`, in any spelling Go's flag parser accepts: Chargehand adds it itself, in bwrap mode only (AC7.2). Nor can they include `--settings`, `--mode` or `--add-dir`, which widen what a worker may do without asking (§6.4.1).
 - `soft_deny_patterns` are still guesses: Phase 0 saw no soft-deny (docs/SPIKE.md P4). Replace them once a real notice is recorded. The second `auth_patterns` entry is agy's text when it has no usable login (docs/SPIKE.md P5b).
+- `[review] agent` names an agent that gives advice on each run whose gates pass (AC11.6). `""` means none.
 - `extra` gate commands may use `{base}`, `{head}` and `{ws}`. Chargehand shell-quotes them before substituting.
 - Unknown keys are errors. A missing file means the defaults above, except that `verify.commands` empty is a `doctor` warning.
 - `~` expands to the real home directory.
@@ -301,7 +317,7 @@ An agent's name matches `[a-z][a-z0-9-]*`. The name `agy` is `[worker]`'s. Each 
 | `stdin_mode` | all | `devnull` |
 | `prompt_via` | `agy` | `argv` |
 | `extra_args` | all | `[]` |
-| `skills` | all | `["code"]`, for Phase 7's routing |
+| `skills` | all | `["code"]`: what routing matches a ticket's `Needs:` against (AC11.1) |
 | `state_dirs` | all | `[sandbox] agy_state_dir` for agy, `~/.codex`, `~/.gemini`; `[]` for `claude` and `command`. Another agent's state directory inside one of these, like agy's inside `~/.gemini`, is hidden from the worker (§6.5) |
 | `config_files` | all | `[]`. More files in the agent's state directories that its CLI loads as config, guarded like its kind's (§6.5). Each is a file name, without `/`: a guarded file in a subdirectory could be sent elsewhere, since the worker can make that directory a symlink. A gemini agent lists each file its `context.fileName` setting names, other than `GEMINI.md`, `AGENTS.md` and `CONTEXT.md`: Chargehand never reads `settings.json` |
 | `keyring` | `codex`, `gemini` | `false`. `true` gives the worker the session bus filtered to the Secret Service, as agy has it, for a sign-in kept in the OS keyring. The worker can then read and change every unlocked keyring item, agy's sign-in included (ADR 0003), so `doctor` suggests it only when a sign-in fails |
@@ -323,6 +339,8 @@ Rules:
   done.json                 mark-done records: {"<ticket>": {"at": "<iso8601>"}}
   autopilot-<feature>.lock  flock'd by `run` for its whole life (§6.9)
   autopilot-<feature>.json  {"reported": [<run-id>, ...]}: held runs `run` has already returned for
+  asks/<id>/                one ask (AC11.4): ask.json, brief.md, schema.json, runner.log,
+                            events.ndjson, stderr.log, result.json, answer.md, in/, out/, ws/ (removed when it ends)
   lead.ndjson               one line per lead command, for the live view (AC13.7); moved to lead.ndjson.1 past 1 MiB
   runs/<run-id>/
     .chargehand-run         marker file containing the run id
@@ -337,6 +355,8 @@ Rules:
     out/result.json         where a `command` agent writes its result (§6.4.1)
     gates.json  gates/<gate>.log
     review.json  review-notes.md
+    advice.md               the review agent's notes (AC11.6)
+    review/                 the review agent's throwaway clone (removed after use)
     ws/                     the run clone (removed by clean)
     merged/                 temporary clone for verify_merged (removed after use)
 ```
@@ -393,11 +413,15 @@ The derived ticket state is the first that applies:
   "worker_summary": "Added sub() with two tests",
   "gates": "pass",
   "review": {"verdict": "approve", "reviewer": "claude", "at": "2027-01-20T09:40:00Z"},
-  "integrated_sha": null
+  "integrated_sha": null,
+  "pair": null,
+  "advice": {"verdict": "approve", "reviewer": "codex", "at": "2027-01-20T09:35:00Z", "detail": null}
 }
 ```
 
 `agent` names the run's agent (AC10.2). A record without one is the `agy` agent's.
+
+`pair` names the other run of a best-of-two dispatch (AC11.7), and `advice` holds the review agent's verdict (AC11.6). Both are null otherwise.
 
 `model` and `effort` are what the worker ran with: the agent's configured values, or the human's pick when one held at dispatch (AC13.13). `effort` is null when the worker got none, so its CLI used its own default, and in records from before picks.
 
@@ -419,6 +443,8 @@ Writes are atomic: write a temp file in the same directory, fsync, then rename.
 
 `status --json` uses the same shape, with every run in `finished` (newest first, at most 50) and `active` filled. For `wait`, `finished` holds the watched runs that left the active states. In both, `active` lists every active run of the repository.
 
+`status --json` also has `agents`, one entry per configured agent in config order (AC11.3): `{"name": "agy", "kind": "agy", "skills": ["code"], "active": 1, "max_parallel": 2, "slots_free": 1, "cooldown_until": null}`. An agent's `slots_free` ignores `[agents] max_parallel`.
+
 `slots_free` is how many more runs `dispatch` could start: the agents' free slots added up, but no more than `[agents] max_parallel` leaves. `cooldown_until` is the cooldown of the default agent's account (AC6.1). `cooldowns` maps each configured agent's account to the end of its cooldown, for the accounts that have one running. `status` prints the ones that end at another time than `cooldown_until` on a `cooldowns:` line.
 
 ### 4.6.1 `run` JSON
@@ -430,6 +456,14 @@ One line, with keys that would be empty or null left out:
 ```
 
 `stop` is `review`, `blocked`, `needs_human`, `cooldown`, `done`, `stuck` (nothing active, nothing to dispatch, and F isn't done) or `timeout`. `dispatched` holds the runs this call started. `waiting` lists tickets whose blockers aren't done. `cooldowns` is as in §4.6. `integration_branch` and `base` are always there.
+
+### 4.6.2 `ask` and `answer` JSON
+
+```json
+{"ask": "20270120T091203-3f2a1c", "skill": "image", "agent": "image", "state": "done", "reason": null, "detail": null, "dir": "<state root>/asks/20270120T091203-3f2a1c", "answer": "<state root>/asks/20270120T091203-3f2a1c/answer.md", "files": ["<state root>/asks/20270120T091203-3f2a1c/out/logo.png"]}
+```
+
+`state` is `running`, `done` or `failed`. `answer` is null until there is one, and `files` lists the copied files, absolute. The text form prints `ask`, `state` (with the reason), `answer` and each file, one per line.
 
 ### 4.7 Worker brief (`brief.md`) and result schema (`schema.json`)
 
@@ -528,7 +562,7 @@ The brief names the result's fields itself. With `--json-schema`, agy enforces t
 | `frontier` | `feature?` | `frontier [--feature F]` |
 | `status` | | `status` |
 | `show` | `run`, `view?` (default `result`), `max_lines?` | `show RUN --VIEW --max-lines N` |
-| `dispatch` | `ticket`, `feature?`, `note?`, `agent?` | `dispatch T [--feature F] [--note-file tmp] [--agent A]` |
+| `dispatch` | `ticket`, `feature?`, `note?`, `agent?`, `agents?` (two names) | `dispatch T [--feature F] [--note-file tmp] [--agent A \| --agents A,B]` |
 | `wait` | `runs?`, `all?`, `timeout_seconds?` (9m, at most 1h) | `wait [--all] --timeout Ns [RUN...]` |
 | `run` | `feature`, `retry?`, `notes_dir?`, `max_cooldown_seconds?`, `timeout_seconds?` (30m, at most 1h) | `run --feature F ...` |
 | `review` | `run`, `verdict`, `notes`, `reviewer?` | `review RUN --verdict V --notes-file tmp` |
@@ -539,8 +573,10 @@ The brief names the result's fields itself. With `--json-schema`, agy enforces t
 | `usage` | `since?` | `usage [--since D]` |
 | `models` | `agent?` | `models [--agent A]` (never `--refresh`) |
 | `pick` | `agent`, `model?`, `effort?`, `clear?` | `pick A [--model M] [--effort E] [--clear]` |
+| `ask` | `skill`, `task`, `inputs?` (paths relative to the repository), `agent?` | `ask SKILL TASK [--input P]... [--agent A]`, which returns once the ask has started; it finishes even when canceled |
+| `answer` | `ask`, `wait?`, `timeout_seconds?` (30m, at most 1h) | `answer ID [--wait --timeout Ns]` |
 
-A call's child gets 15 minutes, `accept` an hour (a merged verify), and `wait` and `run` their timeout plus a minute; `proc` kills a child that runs over. The result's `meaning` is `error` (1), `usage` (2), `timeout` (3), `refused` (4), `conflict` (5) or `stopped` (128+N). Calls run on their own threads, so `ping` and quick tools are answered while `wait` or `run` blocks, and `notifications/cancelled` stops a call (AC14.5). Clients have their own tool timeouts: give the server one longer than the longest `wait` or `run` you'll ask for (README).
+A call's child gets 15 minutes, `accept` an hour (a merged verify), and `wait`, `run` and `answer` with `wait` their timeout plus a minute; `proc` kills a child that runs over. The result's `meaning` is `error` (1), `usage` (2), `timeout` (3), `refused` (4), `conflict` (5) or `stopped` (128+N). Calls run on their own threads, so `ping` and quick tools are answered while `wait` or `run` blocks, and `notifications/cancelled` stops a call (AC14.5). Clients have their own tool timeouts: give the server one longer than the longest `wait` or `run` you'll ask for (README).
 
 ## 5. Architecture
 
@@ -575,6 +611,7 @@ src/chargehand/
   ui.py         `chargehand ui`: the loopback server, token checks and event stream (F13)
   ui_static/    the page: HTML, CSS and ES modules, with no build step
   mcp.py        the MCP server: protocol, tool schemas, each call run as a CLI child
+  delegate.py   one agent run outside a ticket's run: asks (AC11.4) and cross-review (AC11.6)
 ```
 
 The supervisor is the same package, started as `python -m chargehand _supervise <run-id> --repo <path>` with `start_new_session=True`, in the run directory, with stdin from `/dev/null` and its output going to `supervisor.log`.
@@ -591,6 +628,7 @@ The supervisor is the same package, started as `python -m chargehand _supervise 
 5. Derived states as in §4.4. The frontier is the `ready` tickets, sorted by feature, then number.
 6. The `/to-tickets` local template (mattpocock/skills, checked 2026-12-05) writes the label form and `# <NN>: <title>` headings; its issue template uses the heading form. Phase 1 captures one real `/to-tickets` output into `tests/fixtures/tickets/real/`. If it differs from steps 1–3, update this section and say so in PROGRESS.
 7. Agent: the first line outside code fences and front matter that holds the label `Agent:` and one name names the ticket's agent. The label may be in any case, bold or a list item, like `Blocked by:`, and the name may be in backquotes. The name matches `[a-z][a-z0-9-]*`, compared in lower case. A line with more words after the label is prose, not a label. `dispatch` checks the name against the configured agents (AC10.2).
+8. Needs: the first such line that holds the label `Needs:` and one skill name, written the same ways, names the skill the ticket needs (AC11.1).
 
 ### 6.2 Git environment and run clones
 
@@ -816,7 +854,7 @@ Each of these paths is followed the way the sandbox would follow it (`sandbox.gu
 
 **One run's check.** Runs of one agent share its state directories, so nothing tells which run's worker left a planted file, and a run that started after it appeared would bind it read-only as the human's config and load it. So from before the supervisor works out a run's guard until its check after the worker, it holds `flock` locks (`sandbox.lock_modes`). Each directory the worker's sandbox binds writable is locked exclusively when the run watches or pins a path in it, and shared otherwise. The directories above those, and above each of the agent's state directories, are locked shared, since agy's `~/.gemini/antigravity-cli` lies in gemini's `~/.gemini`. A run whose locks are held waits, logs that it waits, and ends `canceled` if it's canceled before its worker starts. Serialising is the simplest way to keep each check to one run: a copy of the state directories per run would have to copy sign-in state back, which no spike has tried. The cost: runs of one codex or gemini agent take turns while any of their config paths is missing, which is usual, and agy and gemini runs take turns with each other. Locks are on the directories themselves, so they hold across repositories. A file system that can't lock a directory exclusively, such as NFS, fails such a run with `worker_error` before its worker starts.
 
-**A lost supervisor's check.** A supervisor that's stopped, or fails, while its worker runs still checks what the worker left (§6.3). One that dies outright can't, so before its worker starts it writes what the check looks at to `<run>/guard.json`, and removes it once the check has run. A run waiting for the lost run's locks takes them as soon as its supervisor dies, and its worker would start with what the lost worker left, as if the human had made it. So a supervisor that takes locks including all of a lost run's, exclusive ones as exclusive, runs that run's check first, before it works out its own guard. What the check found then replaces `guard.json`, until the lost run is reaped. When `status`, `wait`, `dispatch` or `cancel` finds a run whose supervisor is gone and whose `guard.json` is still there, it reports what another run's check found, or runs the check itself, under the same locks. If another run holds them, that run may be using what the worker left, so the check waits: each of those commands tries again until it runs, and a purge keeps `guard.json` meanwhile. A check run late can't tell what the worker left from what someone made since. Like the supervisor's, it moves aside whatever stands where the worker could have left config, and says so ("checked late", naming the run whose supervisor ran it, if one did), but it leaves the run's state and reason alone.
+**A lost supervisor's check.** A supervisor that's stopped, or fails, while its worker runs still checks what the worker left (§6.3). One that dies outright can't, so before its worker starts it writes what the check looks at to `<run>/guard.json`, and removes it once the check has run. A run waiting for the lost run's locks takes them as soon as its supervisor dies, and its worker would start with what the lost worker left, as if the human had made it. So a supervisor that takes locks including all of a lost run's, exclusive ones as exclusive, runs that run's check first, before it works out its own guard. What the check found then replaces `guard.json`, until the lost run is reaped. When `status`, `wait`, `dispatch` or `cancel` finds a run whose supervisor is gone and whose `guard.json` is still there, it reports what another run's check found, or runs the check itself, under the same locks. If another run holds them, that run may be using what the worker left, so the check waits: each of those commands tries again until it runs, and a purge keeps `guard.json` meanwhile. A check run late can't tell what the worker left from what someone made since. Like the supervisor's, it moves aside whatever stands where the worker could have left config, and says so ("checked late", naming the run whose supervisor ran it, if one did), but it leaves the run's state and reason alone. Asks and cross-reviews (AC11.4, AC11.6) follow the same rules: an ask's `guard.json` is in its own directory, and is checked when `ask`, `answer` or another worker finds its runner gone; a cross-review's is in its run's.
 
 `schema.json` sits outside the clone, so it gets its own read-only bind. Without it, `--json-schema` would point into the hidden home.
 
@@ -903,12 +941,18 @@ Attempt counting: the ticket's runs in any final state except `quota`, `auth`, `
 `run --feature F` saves the lead's tokens: it does in code what the lead's loop did between decisions, so the lead wakes only to review or to decide. It holds `<state root>/autopilot-<feature>.lock` (a non-blocking flock; held means exit 4) and treats SIGTERM, SIGHUP and SIGINT as in `accept`. Each pass, at most once a second:
 1. Mark lost supervisors (AC3.7), then derive F's ticket states. For each ready ticket take its newest run: none, a retryable end (AC12.1), or held (AC12.2). Runs of F in `review`, and held runs not yet named in `<state root>/autopilot-<feature>.json`, are the decision points.
 2. If a held run is newly `auth` or `permission_denied`, return `needs_human`.
-3. Dispatch the dispatchable tickets in id order, each through `dispatch` (§6.2) on the agent it would choose (AC10.2), skipping a ticket whose agent's account has a cooldown running or whose agent has no free slot (AC10.3), with its note: the notes file if any, then for `stall` or `timeout`, "The previous attempt ran out of time (<reason>). Work in smaller steps: run the tests and commit after each small change, so progress is saved and the run keeps printing output." A refusal that a cooldown, a full slot or a changed ticket state doesn't explain returns `needs_human`.
+3. Dispatch the dispatchable tickets in id order, each through `dispatch` (§6.2) on the agent it would choose (AC10.2, AC11.2), skipping a ticket whose agent's account has a cooldown running or whose agent has no free slot (AC10.3), with its note: the notes file if any, then for `stall` or `timeout`, "The previous attempt ran out of time (<reason>). Work in smaller steps: run the tests and commit after each small change, so progress is saved and the run keeps printing output." A refusal that a cooldown, a full slot or a changed ticket state doesn't explain returns `needs_human`.
 4. If a run is in `review`, return `review`; else if a held run is newly `blocked`, return `blocked`. Record the reported held runs in `autopilot-<feature>.json` first.
 5. With nothing of F active: return `done` if every ticket is done. If every dispatchable ticket's agent is cooling down and the soonest cooldown ends after `--max-cooldown`, return `cooldown`. Otherwise sleep: a cooldown ends soon, or a slot is taken by another feature's run. Otherwise return `stuck`.
 6. Sleep a second and start over, or return `timeout` once `--timeout` has passed.
 
 The lead's part stays the same: the `chargehand-reviewer` subagent reviews, then the lead runs `review`, `accept` or `reject`, and starts `run` again. The autopilot never calls `claude` or any other model (ADR 0004).
+
+### 6.10 Routing and delegation (F11)
+- **Routing** (AC11.2) is a sort, never a model's choice: the agents whose `skills` hold the ticket's need, by the key (no free slot, cooldown running, not the default agent, place in config). The first one gets the ticket. `dispatch` then checks it as in §6.2, so a full or cooling best choice means every agent with the skill is full or cooling, and the ticket waits.
+- **Asks** (AC11.4): `ask` checks its refusals and makes the ask's directory, inputs and clone under the state-root lock, then starts `python -m chargehand _ask <id> --repo <path>` detached, like a supervisor, and records its PID. The runner writes the brief and schema, runs the agent through the same path as a run's worker (adapter, sandbox, guard of §6.5, watchdog, classify against the ask schema), then copies the answer and `out/`, removes `ws/`, and ends `ask.json`. The ask's id is the UTC time and six random hex digits. Its brief says: the task, the inputs under `in/`, "write any files you make under out/", don't commit, push or touch git config, and the final answer fields `status` (`done` or `blocked`), `answer`, and `files`.
+- **Cross-review** (AC11.6) runs inside the supervisor in state `gating`, so the run stays active, and is canceled with it. Its throwaway clone is `<run>/review/`, cloned at the run ref. Its schema has `status`, `verdict` and `notes`. Its worker takes no slot of the review agent.
+- **Best of two** (AC11.7): the second run is made, and its supervisor started, in the same lock as the first. If anything fails, both are killed and removed. `accept` handles the pair after the branch has moved, under the lock.
 
 ## 7. Security and compliance rules
 - Workers run only unmodified official CLIs (`agy`, `codex`, `claude`, `gemini`) or a `command` the human configured (ADR 0001, ADR 0004).
@@ -1070,6 +1114,9 @@ The scenario variables keep their `FAKE_AGY_*` names.
 - The worker's environment is scrubbed (AC3.1), so test configs list `FAKE_AGY_SCENARIO`, `FAKE_AGY_SCRIPT`, `FAKE_AGY_PLAN`, `FAKE_AGY_SECONDS` and `FAKE_AGY_LOG_DIR` in `[sandbox] env_allow`. That's the only way those variables reach the fake.
 
 - `FAKE_AGY_SCRIPT` points to a JSON file mapping ticket id to a list of scenarios, one per attempt (the attempt comes from the brief's run id). It overrides `FAKE_AGY_SCENARIO` for the attempts it lists, so one autopilot test can mix outcomes.
+
+- A brief with a `## Task` heading is an ask (AC11.4): with `ok` it writes `out/fake-answer.txt` (with `FAKE_AGY_PLAN`'s `"ask"` actions instead, when given) and answers `{"status": "done", "answer": ..., "files": [...]}` without committing.
+- A brief with a `## Change to review` heading is a cross-review (AC11.6): with `ok` it answers `{"status": "done", "verdict": ..., "notes": ...}`, the verdict from `FAKE_AGY_VERDICT` (default `approve`).
 
 `FAKE_AGY_SCENARIO` selects the behaviour:
 

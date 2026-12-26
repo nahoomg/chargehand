@@ -231,6 +231,13 @@ class Fake:
         self.denials: list[dict] = []
         match = re.search(r"^## Ticket (\S+):", brief, re.M)
         self.ticket = match[1] if match else "none/00"
+        # An ask's brief has a Task section, a cross-review's a Change to review (SPEC §9.2).
+        if re.search(r"^## Task$", brief, re.M):
+            self.mode = "ask"
+        elif re.search(r"^## Change to review$", brief, re.M):
+            self.mode = "review"
+        else:
+            self.mode = "ticket"
         self.record = {
             "kind": kind,
             "argv": sys.argv,
@@ -259,6 +266,8 @@ class Fake:
         return getattr(self.args, "skip", False)
 
     def run(self) -> int:
+        if self.scenario == "ok" and self.mode != "ticket":
+            return self.delegated()
         match self.scenario:
             case "hang":
                 self.init()
@@ -272,6 +281,8 @@ class Fake:
                 for i in range(round(seconds / 0.2)):
                     self.step(i, f"still working ({i})")
                     time.sleep(0.2)
+                if self.mode != "ticket":
+                    return self.delegated()
                 return self.done(self.apply(self.actions()))
             case "quota":
                 self.init()
@@ -373,6 +384,25 @@ class Fake:
                 return self.done(self.apply(self.actions()))
             case _:
                 return self.done(self.apply(self.actions()))
+
+    def delegated(self) -> int:
+        """An ask's or a cross-review's ok ending (SPEC §9.2): no commit."""
+        if self.scenario == "ok":
+            self.init()
+        self.step(0, f"working on the {self.mode}")
+        if self.mode == "review":
+            verdict = os.environ.get("FAKE_AGY_VERDICT", "approve")
+            output = {"status": "done", "verdict": verdict, "notes": f"Fake review: {verdict}."}
+        else:
+            plan_path = os.environ.get("FAKE_AGY_PLAN")
+            plan = json.loads(Path(plan_path).read_text()) if plan_path else {}
+            default = [{"write": "out/fake-answer.txt", "text": "a fake answer file"}]
+            changed = self.apply(plan.get("ask", default), commit=False)
+            inputs = sorted(p.name for p in Path("in").iterdir()) if Path("in").is_dir() else []
+            answer = f"Fake answer. Inputs: {', '.join(inputs) or 'none'}."
+            output = {"status": "done", "answer": answer, "files": changed}
+        self.finish(self.result("SUCCESS", output))
+        return 0
 
     def done(self, changed: list[str]) -> int:
         """The ok ending: two steps, then a SUCCESS result with status done."""

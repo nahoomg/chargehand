@@ -33,6 +33,7 @@ FAKE_ENV = (
     "FAKE_AGY_PLAN",
     "FAKE_AGY_SECONDS",
     "FAKE_AGY_LOG_DIR",
+    "FAKE_AGY_VERDICT",
 )
 
 

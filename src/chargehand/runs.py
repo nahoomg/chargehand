@@ -16,6 +16,7 @@ from chargehand import (
     adapter,
     brief,
     cooldown,
+    delegate,
     gates,
     gitx,
     models,
@@ -75,15 +76,52 @@ def dispatch(
     """Start a run for a ready ticket (SPEC §6.2). Returns its id and warnings.
 
     The run's agent is `agent_name`, or else the ticket's `Agent:` label, or else the
-    default agent (AC10.2). Runs whose supervisor is gone are marked lost first (AC3.7).
-    The new run's supervisor starts, and its PID is recorded, before the lock is
-    released. If anything fails after the run directory exists, the supervisor is killed
-    and the directory removed again, so no attempt is spent.
+    agent routing chooses (AC10.2, AC11.2). Runs whose supervisor is gone are marked lost
+    first (AC3.7). The new run's supervisor starts, and its PID is recorded, before the
+    lock is released. If anything fails after the run directory exists, the supervisor is
+    killed and the directory removed again, so no attempt is spent.
     """
+    if agent_name is not None:
+        _known_agents(config, [agent_name])
+    run_ids, warnings = _dispatch(repo, config, ticket_arg, feature, note, agent_name, None)
+    return run_ids[0], warnings
+
+
+def dispatch_pair(
+    repo: Repo,
+    config: Config,
+    ticket_arg: str,
+    feature: str | None,
+    note: str | None,
+    agent_names: Sequence[str],
+) -> tuple[list[str], list[str]]:
+    """Run one ticket on two agents at once (AC11.7): `<id>` on the first and `<id>-b` on
+    the second, with one attempt number, each naming the other as its pair. Both agents'
+    refusals are checked before either run is made."""
+    names = list(agent_names)
+    if len(names) != 2 or names[0] == names[1]:
+        raise UsageError(f"--agents takes two different agents, not {','.join(names)!r}")
+    _known_agents(config, names)
+    return _dispatch(repo, config, ticket_arg, feature, note, None, names)
+
+
+def _known_agents(config: Config, names: Sequence[str]) -> None:
+    for name in names:
+        if config.agents.get(name) is None:
+            known = ", ".join(agent.name for agent in config.agents.all)
+            raise UsageError(f"no agent {name!r} in chargehand.toml; its agents: {known}")
+
+
+def _dispatch(
+    repo: Repo,
+    config: Config,
+    ticket_arg: str,
+    feature: str | None,
+    note: str | None,
+    agent_name: str | None,
+    pair: Sequence[str] | None,
+) -> tuple[list[str], list[str]]:
     feature_name, number = tickets.parse_ticket_arg(ticket_arg, feature)
-    if agent_name is not None and config.agents.get(agent_name) is None:
-        names = ", ".join(agent.name for agent in config.agents.all)
-        raise UsageError(f"no agent {agent_name!r} in chargehand.toml; its agents: {names}")
     # Before anything is made: a bwrap setting whose probe fails refuses (AC7.3).
     choice = sandbox.choose(config.sandbox)
     with state.locked(repo):
@@ -93,10 +131,23 @@ def dispatch(
         if ticket is None:
             raise NotFoundError(f"no ticket {feature_name}/{number:02d}")
         _refuse_unless_ready(view.statuses[ticket.id], config.limits.max_attempts)
-        agent = models.apply(repo, _run_agent(config, ticket, agent_name))  # UI-PLAN §5.8
-        _refuse_agent(config, agent, choice, view.runs)
-        if (ends := cooldown.until(repo, account=account_of(agent))) is not None:
-            raise RefusedError(f"a quota cooldown for {agent.name} runs until {ends}")
+        active = active_work(repo, view.runs)
+        if pair is None:
+            picked = [run_agent_of(repo, config, ticket, agent_name, [n for _, n in active])]
+        else:
+            picked = [adapter.agent_named(config, name) for name in pair]
+        attempt = 1 + max((r.attempt for r in view.runs if r.ticket == ticket.id), default=0)
+        run_ids = [f"{ticket.feature}-{ticket.number}-a{attempt}"]
+        if pair is not None:
+            run_ids.append(f"{run_ids[0]}-b")
+        agents = []
+        for run_id, chosen in zip(run_ids, picked, strict=True):
+            agent = models.apply(repo, chosen)  # UI-PLAN §5.8
+            refuse_agent(config, agent, choice, active)
+            if (ends := cooldown.until(repo, account=account_of(agent))) is not None:
+                raise RefusedError(f"a quota cooldown for {agent.name} runs until {ends}")
+            active.append((run_id, agent.name))  # the second agent sees the first's run
+            agents.append(agent)
         prefix = config.integration.branch_prefix
         integration = f"{prefix}/integration/{ticket.feature}"
         integration_ref = f"refs/heads/{integration}"
@@ -108,66 +159,92 @@ def dispatch(
         )
         if start is None:
             raise ChargehandError(f"[integration] base {config.integration.base!r} names no commit")
-
-        attempt = 1 + max((r.attempt for r in view.runs if r.ticket == ticket.id), default=0)
-        run_id = f"{ticket.feature}-{ticket.number}-a{attempt}"
-        run = state.Run(
-            run_id=run_id,
-            feature=ticket.feature,
-            ticket=ticket.id,
-            ticket_path=relative_path(ticket.path, repo.root),
-            attempt=attempt,
-            base_sha=start,
-            branch=f"{prefix}/{run_id}",
-            integration_branch=integration,
-            run_ref=workspace.run_ref(run_id),
-            agent=agent.name,
-            auth=agent.auth,
-            model=agent.model,
-            effort=agent.effort,
-            sandbox=choice.mode,
-            created_at=state.now(),
-        )
-        run_dir = state.create_run(repo, run)
-        pid = None
+        feedback = _newest_feedback(repo, view.runs, ticket.id)
+        made: list[tuple[str, int | None]] = []
         try:
-            head = workspace.ensure_integration_branch(
-                repo, integration_ref, config.integration.base
-            )
-            if head != start:
-                raise ChargehandError(f"{integration} moved during dispatch; try again")
-            ws = workspace.create(repo, run_dir, run.branch, start)
-            text = brief.render(
-                ws=ws,
-                ticket=ticket.id,
-                title=ticket.title,
-                ticket_body=ticket.body,
-                seams=ticket.seams,
-                note=note or "",
-                feedback=_newest_feedback(repo, view.runs, ticket.id),
-                verify_commands=config.verify.commands,
-                run_id=run_id,
-                forbidden_paths=config.limits.forbidden_paths,
-                max_lines=config.limits.max_lines,
-                final_answer=brief.final_answer(agent.kind, adapter.result_file(run_dir)),
-            )
-            brief.write(run_dir, text)
-            if note is not None:
-                (run_dir / paths.NOTE).write_text(note, encoding="utf-8")
-            pid = supervise.spawn(repo, run_id)
-            state.record(repo, run_id, expect=frozenset({"preparing"}), supervisor_pid=pid)
+            for index, (run_id, agent) in enumerate(zip(run_ids, agents, strict=True)):
+                other = run_ids[1 - index] if pair is not None else None
+                run = state.Run(
+                    run_id=run_id,
+                    feature=ticket.feature,
+                    ticket=ticket.id,
+                    ticket_path=relative_path(ticket.path, repo.root),
+                    attempt=attempt,
+                    base_sha=start,
+                    branch=f"{prefix}/{run_id}",
+                    integration_branch=integration,
+                    run_ref=workspace.run_ref(run_id),
+                    agent=agent.name,
+                    auth=agent.auth,
+                    model=agent.model,
+                    effort=agent.effort,
+                    sandbox=choice.mode,
+                    created_at=state.now(),
+                    pair=other,
+                )
+                run_dir = state.create_run(repo, run)
+                made.append((run_id, None))
+                head = workspace.ensure_integration_branch(
+                    repo, integration_ref, config.integration.base
+                )
+                if head != start:
+                    raise ChargehandError(f"{integration} moved during dispatch; try again")
+                ws = workspace.create(repo, run_dir, run.branch, start)
+                text = brief.render(
+                    ws=ws,
+                    ticket=ticket.id,
+                    title=ticket.title,
+                    ticket_body=ticket.body,
+                    seams=ticket.seams,
+                    note=note or "",
+                    feedback=feedback,
+                    verify_commands=config.verify.commands,
+                    run_id=run_id,
+                    forbidden_paths=config.limits.forbidden_paths,
+                    max_lines=config.limits.max_lines,
+                    final_answer=brief.final_answer(agent.kind, adapter.result_file(run_dir)),
+                )
+                brief.write(run_dir, text)
+                if note is not None:
+                    (run_dir / paths.NOTE).write_text(note, encoding="utf-8")
+                pid = supervise.spawn(repo, run_id)
+                made[-1] = (run_id, pid)
+                state.record(repo, run_id, expect=frozenset({"preparing"}), supervisor_pid=pid)
         except BaseException:
-            if pid is not None:
-                proc.kill_detached(pid)
-            with contextlib.suppress(ChargehandError, OSError):
-                workspace.discard_run(repo, run_id)
+            for run_id, pid in made:
+                if pid is not None:
+                    proc.kill_detached(pid)
+                with contextlib.suppress(ChargehandError, OSError):
+                    workspace.discard_run(repo, run_id)
             raise
     unsandboxed = (
         [f"no sandbox: {choice.detail}"]
         if config.sandbox.mode == "auto" and choice.mode == "scoped"
         else []
     )
-    return run_id, [*lost, *unsandboxed, *view.warnings]
+    return run_ids, [*lost, *unsandboxed, *view.warnings]
+
+
+def discard_pair(repo: Repo, run: state.Run) -> str | None:
+    """Once `run` is accepted, drop the other run of its pair (AC11.7): a cancel request
+    if it's active, changes_requested if it's in review. Returns a warning, or None."""
+    if run.pair is None:
+        return None
+    with state.locked(repo):
+        try:
+            other = find_run(repo, run.pair)
+        except ChargehandError:
+            return None
+        if other.state in state.ACTIVE_STATES:
+            (repo.run_dir(other.run_id) / paths.CANCEL).write_text(
+                f"{state.now()}\n", encoding="utf-8"
+            )
+            return f"{other.run_id}: asked it to stop, since its pair {run.run_id} was accepted"
+        if other.state == "review":
+            detail = f"discarded: {run.run_id} was accepted"
+            state.transition(repo, other.run_id, "changes_requested", detail=detail)
+            return f"{other.run_id}: {detail}"
+    return None
 
 
 def run_agent(run: state.Run) -> str:
@@ -175,32 +252,100 @@ def run_agent(run: state.Run) -> str:
     return run.agent or WORKER_AGENT
 
 
-def free_slots(config: Config, all_runs: Sequence[state.Run]) -> int:
+def active_work(repo: Repo, all_runs: Sequence[state.Run]) -> list[tuple[str, str]]:
+    """The id and agent of each active run and running ask: each takes a slot (AC11.4)."""
+    found = [(r.run_id, run_agent(r)) for r in all_runs if r.state in state.ACTIVE_STATES]
+    return found + delegate.running(repo)
+
+
+def free_slots(config: Config, all_runs: Sequence[state.Run], repo: Repo | None = None) -> int:
     """How many more runs dispatch could start (SPEC §4.6): each agent's free slots added
-    up, but no more than `[agents] max_parallel` leaves.
+    up, but no more than `[agents] max_parallel` leaves. With `repo`, running asks take
+    slots too (AC11.4).
     """
     active = [run_agent(run) for run in all_runs if run.state in state.ACTIVE_STATES]
+    if repo is not None:
+        active += [agent for _, agent in delegate.running(repo)]
     free = sum(max(0, agent.max_parallel - active.count(agent.name)) for agent in config.agents.all)
     if config.agents.max_parallel:
         free = min(free, max(0, config.agents.max_parallel - len(active)))
     return free
 
 
-def _run_agent(config: Config, ticket: tickets.Ticket, agent_name: str | None) -> Agent:
-    """The agent named on the command line, or by the ticket's label, or the default."""
-    name = agent_name or ticket.agent or config.agents.default
+DEFAULT_SKILL = "code"  # what a ticket without a `Needs:` label needs (AC11.1)
+
+
+def run_agent_of(
+    repo: Repo,
+    config: Config,
+    ticket: tickets.Ticket,
+    agent_name: str | None,
+    active: Sequence[str],
+) -> Agent:
+    """The agent named on the command line, or by the ticket's label, or the routed one."""
+    if agent_name is None and ticket.agent is None:
+        return route(repo, config, ticket.needs or DEFAULT_SKILL, active, what=ticket.id)
+    name = agent_name or ticket.agent
     agent = config.agents.get(name)
     if agent is None:  # only a label can name one that isn't configured
         raise RefusedError(f"{ticket.id} names agent {name!r}, which chargehand.toml doesn't have")
     return agent
 
 
-def _refuse_agent(
-    config: Config, agent: Agent, choice: sandbox.Choice, all_runs: Sequence[state.Run]
+def route_ticket(
+    repo: Repo, config: Config, ticket: tickets.Ticket, active: Sequence[str]
+) -> Agent:
+    """The agent dispatch would choose for a ticket with no --agent (AC10.2, AC11.2)."""
+    return run_agent_of(repo, config, ticket, None, active)
+
+
+def route(repo: Repo, config: Config, skill: str, active: Sequence[str], *, what: str) -> Agent:
+    """The agent with `skill` that a task goes to (AC11.2): one with a free slot first, then
+    one whose account has no cooldown running, then the default agent, then config order.
+
+    `active` holds the agent of each active run (and running ask). No model takes part.
+    """
+    able = [agent for agent in config.agents.all if skill in agent.skills]
+    if not able:
+        raise RefusedError(
+            f"{what} needs the skill {skill!r}, which no agent in chargehand.toml has"
+        )
+
+    def key(agent: Agent) -> tuple[bool, bool, bool, int]:
+        full = list(active).count(agent.name) >= agent.max_parallel
+        cooling = cooldown.until(repo, account=account_of(agent)) is not None
+        return full, cooling, agent.name != config.agents.default, config.agents.all.index(agent)
+
+    return min(able, key=key)
+
+
+@dataclass(frozen=True)
+class AgentSlots:
+    agent: Agent
+    active: int  # its active runs (and running asks)
+    slots_free: int  # its own; [agents] max_parallel isn't applied
+    cooldown_until: str | None  # its account's, while one runs
+
+
+def agent_slots(repo: Repo, config: Config, active: Sequence[str]) -> list[AgentSlots]:
+    """Each agent's slots and cooldown, in config order (AC11.3)."""
+    found = []
+    for agent in config.agents.all:
+        used = list(active).count(agent.name)
+        ends = cooldown.until(repo, account=account_of(agent))
+        found.append(AgentSlots(agent, used, max(0, agent.max_parallel - used), ends))
+    return found
+
+
+def refuse_agent(
+    config: Config,
+    agent: Agent,
+    choice: sandbox.Choice,
+    active: Sequence[tuple[str, str]],
 ) -> None:
-    """AC10.3's slots, AC10.5's key and AC10.6's sandbox, for a run of `agent`."""
-    active = [run for run in all_runs if run.state in state.ACTIVE_STATES]
-    own = [run.run_id for run in active if run_agent(run) == agent.name]
+    """AC10.3's slots, AC10.5's key and AC10.6's sandbox, for a run of `agent`. `active`
+    holds the id and agent of each active run (and running ask, AC11.4)."""
+    own = [run_id for run_id, name in active if name == agent.name]
     if len(own) >= agent.max_parallel:
         raise RefusedError(
             f"no free slot for {agent.name}: its max_parallel is {agent.max_parallel} "
@@ -209,7 +354,7 @@ def _refuse_agent(
     if config.agents.max_parallel and len(active) >= config.agents.max_parallel:
         raise RefusedError(
             f"no free slot: [agents] max_parallel is {config.agents.max_parallel} "
-            f"and these runs are active: {', '.join(run.run_id for run in active)}"
+            f"and these runs are active: {', '.join(run_id for run_id, _ in active)}"
         )
     if agent.auth == "api_key" and not os.environ.get(agent.api_key_env):
         raise RefusedError(
@@ -236,66 +381,24 @@ def reap_lost(repo: Repo) -> list[str]:
         runs, _ = state.load_runs(repo)
         for run in runs:
             if run.state not in state.ACTIVE_STATES:
-                if (left := _left_config(repo, run.run_id, quiet=True)) is not None:
+                if (left := delegate.left_config(repo.run_dir(run.run_id), quiet=True)) is not None:
                     warnings.append(f"{run.run_id}: {left}")
                 continue
             if supervise.is_alive(run):
                 continue
-            stop_worker(run)
+            stop_worker(run)  # the cross-review's group, when one was running (AC11.6)
+            delegate.remove_review_clone(repo.run_dir(run.run_id))
             with contextlib.suppress(ChargehandError, OSError):
                 workspace.fetch_back(repo, run.run_id, run.branch, run.base_sha)
             if run.supervisor_pid is None:
                 detail = "no supervisor was recorded"
             else:
                 detail = f"supervisor {run.supervisor_pid} is gone"
-            if (left := _left_config(repo, run.run_id)) is not None:
+            if (left := delegate.left_config(repo.run_dir(run.run_id))) is not None:
                 detail += f"; {left}"
             state.transition(repo, run.run_id, "failed", reason="supervisor_lost", detail=detail)
             warnings.append(f"{run.run_id}: {detail}; marked it failed (supervisor_lost)")
     return warnings
-
-
-CHECK_WAITS = "its worker's config check waits for other runs' workers to finish"
-
-
-def _left_config(repo: Repo, run_id: str, quiet: bool = False) -> str | None:
-    """The config check after the worker of a run whose supervisor was lost before it ran
-    it (SPEC §6.5), if one is pending: what it found, or why it couldn't run, or None.
-
-    It runs late, so it can't tell what the worker left from what someone made since: like
-    the supervisor's check, it moves aside whatever stands where the worker could have
-    left config, but it leaves the run's state and reason alone. It runs only while no
-    other run's worker can write there, since a run that started after the supervisor was
-    lost may be using what this worker left. Until then it waits, and says so unless
-    `quiet`.
-    """
-    record = repo.run_dir(run_id) / paths.GUARD
-    try:
-        data = json.loads(record.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and isinstance(data.get("found"), str):
-            # Another run's supervisor ran the check first, when it took the locks.
-            record.unlink(missing_ok=True)
-            by = data.get("by") or "another run"
-            return f"its worker's config, checked late by {by}: {data['found']}"
-        guard = sandbox.guard_from(data)
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError) as e:
-        record.unlink(missing_ok=True)
-        return f"its worker's config check can't run: {e}"
-    try:
-        held = sandbox.lock(sandbox.lock_modes(guard, guard.writable))
-    except ChargehandError as e:
-        record.unlink(missing_ok=True)
-        return f"its worker's config check can't run: {e}"
-    if held is None:
-        return None if quiet else CHECK_WAITS
-    try:
-        found = sandbox.check(guard, run_id)
-    finally:
-        sandbox.unlock(held)
-    record.unlink(missing_ok=True)
-    return None if found is None else f"its worker's config, checked late: {found}"
 
 
 def stop_worker(run: state.Run) -> None:
@@ -304,6 +407,7 @@ def stop_worker(run: state.Run) -> None:
         proc.kill_marked_group(run.worker_pgid, "CHARGEHAND_RUN_ID", run.run_id)
 
 
+ADVICE_NOTES = "advice.md"  # the review agent's notes (AC11.6, delegate.ADVICE_NOTES)
 CANCEL_WAIT = 20.0  # seconds that cancel waits for the supervisor to stop the run
 POLL = 0.25  # seconds between looks at the run records while waiting
 
@@ -343,7 +447,7 @@ def cancel(repo: Repo, run_id: str, timeout: float = CANCEL_WAIT) -> state.Run:
                     with contextlib.suppress(ChargehandError, OSError):
                         workspace.fetch_back(repo, run_id, run.branch, run.base_sha)
                     detail = "canceled; its supervisor was gone"
-                    if (left := _left_config(repo, run_id)) is not None:
+                    if (left := delegate.left_config(repo.run_dir(run_id))) is not None:
                         detail += f"; {left}"
                     return state.transition(repo, run_id, "canceled", detail=detail)
             continue
@@ -505,11 +609,18 @@ def _gates_view(run: state.Run, run_dir: Path) -> str:
 
 def _review_view(run: state.Run, run_dir: Path) -> str:
     """The lead's verdict and its notes (written by `review`, Phase 3)."""
+    advice = ""
+    if run.advice is not None:  # the review agent's, which only advises (AC11.6)
+        advice = "advice: " + json.dumps(run.advice, indent=2) + "\n"
+        notes_path = run_dir / ADVICE_NOTES
+        if notes_path.is_file():
+            advice += _file_view(run, notes_path).rstrip("\n") + "\n"
+        advice += "\n"
     review = _json_file(run_dir / paths.REVIEW)
     if review is None:
-        return f"{run.run_id} has no review yet\n"
+        return f"{advice}{run.run_id} has no review yet\n"
     notes = _file_view(run, run_dir / paths.REVIEW_NOTES)
-    return json.dumps(review, indent=2) + "\n" + notes
+    return advice + json.dumps(review, indent=2) + "\n" + notes
 
 
 @dataclass(frozen=True)

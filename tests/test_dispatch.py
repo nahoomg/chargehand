@@ -96,6 +96,8 @@ def test_ac2_1_dispatch_creates_run(toy, capsys, parked):
     assert re.fullmatch(
         r"RUN +TICKET +AGENT +STATE +REASON +GATES +AGE\n"
         r"calc-01-a1 +calc/01 +agy +preparing +- +- +\d+s\n"
+        r"\nAGENT +KIND +SKILLS +ACTIVE +FREE +COOLDOWN\n"
+        r"agy +agy +code +1 +1/2 +-\n"
         r"slots_free: 1\ncooldown_until: -\n",
         out,
     )
@@ -422,7 +424,7 @@ def test_ac10_3_each_agent_has_its_own_slots(toy, capsys, monkeypatch):
         return json.loads(out)["slots_free"]
 
     assert slots() == 1 + 2  # claude's one and mine's two; agy's one is taken
-    code, _, err = run_cli(capsys, "--repo", toy, "dispatch", "calc/02")
+    code, _, err = run_cli(capsys, "--repo", toy, "dispatch", "calc/02", "--agent", "agy")
     assert (code, err) == (
         4,
         "chargehand: no free slot for agy: its max_parallel is 1 and these runs of it are "
@@ -451,3 +453,110 @@ def test_ac10_6_codex_and_gemini_need_bwrap(toy, capsys, kind):
         f"chargehand: {kind} is a {kind} agent, which needs bwrap mode, but the mode is "
         '"scoped" ([sandbox] mode = "scoped")\n'.replace('"scoped" (', "scoped ("),
     )
+
+
+def label(toy, number: str, line: str) -> None:
+    """Add a label line to one of the toy's tickets."""
+    ticket = next((toy / ".scratch/calc/issues").glob(f"{number}-*.md"))
+    ticket.write_text(ticket.read_text() + f"\n{line}\n")
+
+
+def run_agent(toy, run_id: str) -> str | None:
+    return state.read_run(Repo.discover(toy).run_dir(run_id)).agent
+
+
+def test_ac11_2_dispatch_routes_by_skill_then_free_slot(toy, capsys, monkeypatch):
+    set_config(toy, worker={"max_parallel": 1})
+    agents_toy(
+        toy,
+        monkeypatch,
+        claude={**fake_agent("claude")["claude"], "skills": ["code", "review"]},
+        mine={**fake_agent("command")["command"], "skills": ["image"]},
+    )
+    assert dispatch(capsys, toy, "calc/01") == "calc-01-a1"
+    assert run_agent(toy, "calc-01-a1") == "agy"  # the default agent comes first
+    run_cli(capsys, "--repo", toy, "mark-done", "calc/01")
+    dispatch(capsys, toy, "calc/02")
+    assert run_agent(toy, "calc-02-a1") == "claude"  # agy's one slot is taken
+    label(toy, "03", "**Needs:** image")
+    dispatch(capsys, toy, "calc/03")
+    assert run_agent(toy, "calc-03-a1") == "mine"  # the only agent with the skill
+
+
+def test_ac11_2_dispatch_refuses_a_skill_no_agent_has(toy, capsys, monkeypatch):
+    agents_toy(toy, monkeypatch)
+    label(toy, "01", "Needs: research")
+    assert run_cli(capsys, "--repo", toy, "dispatch", "calc/01") == (
+        4,
+        "",
+        "chargehand: calc/01 needs the skill 'research', which no agent in chargehand.toml has\n",
+    )
+    dispatch(capsys, toy, "calc/01", "--agent", "claude")  # --agent still decides
+
+
+def test_ac11_2_routing_skips_a_cooling_account(toy, capsys, monkeypatch):
+    agents_toy(toy, monkeypatch)
+    cooldown.start(Repo.discover(toy), "Resets in 1h0m0s", account="agy")
+    dispatch(capsys, toy, "calc/01")
+    assert run_agent(toy, "calc-01-a1") == "claude"  # agy is free but cooling down
+
+
+def test_ac11_2_every_agent_with_the_skill_full_refuses(toy, capsys, monkeypatch):
+    set_config(toy, worker={"max_parallel": 1})
+    agents_toy(
+        toy,
+        monkeypatch,
+        claude={**fake_agent("claude")["claude"], "skills": ["review"]},
+        mine={**fake_agent("command")["command"], "skills": ["image"]},
+    )
+    dispatch(capsys, toy, "calc/01")
+    run_cli(capsys, "--repo", toy, "mark-done", "calc/01")
+    code, _, err = run_cli(capsys, "--repo", toy, "dispatch", "calc/02")
+    assert (code, err) == (
+        4,
+        "chargehand: no free slot for agy: its max_parallel is 1 and these runs of it are "
+        "active: calc-01-a1\n",
+    )
+
+
+def test_ac11_3_status_lists_each_agent(toy, capsys, monkeypatch):
+    set_config(toy, worker={"max_parallel": 1})
+    agents_toy(toy, monkeypatch, mine={**fake_agent("command")["command"], "skills": ["image"]})
+    dispatch(capsys, toy, "calc/01")
+    ends = cooldown.start(Repo.discover(toy), "Resets in 1h0m0s", account="claude")
+    code, out, _ = run_cli(capsys, "--repo", toy, "--json", "status")
+    assert code == 0
+    assert json.loads(out)["agents"] == [
+        {
+            "name": "agy",
+            "kind": "agy",
+            "skills": ["code"],
+            "active": 1,
+            "max_parallel": 1,
+            "slots_free": 0,
+            "cooldown_until": None,
+        },
+        {
+            "name": "claude",
+            "kind": "claude",
+            "skills": ["code"],
+            "active": 0,
+            "max_parallel": 2,
+            "slots_free": 2,
+            "cooldown_until": ends,
+        },
+        {
+            "name": "mine",
+            "kind": "command",
+            "skills": ["image"],
+            "active": 0,
+            "max_parallel": 2,
+            "slots_free": 2,
+            "cooldown_until": None,
+        },
+    ]
+    _, out, _ = run_cli(capsys, "--repo", toy, "status")
+    assert re.search(r"AGENT +KIND +SKILLS +ACTIVE +FREE +COOLDOWN\n", out)
+    assert re.search(r"agy +agy +code +1 +0/1 +-\n", out)
+    assert re.search(rf"claude +claude +code +0 +2/2 +{re.escape(ends)}\n", out)
+    assert re.search(r"mine +command +image +0 +2/2 +-\n", out)

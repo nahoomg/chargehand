@@ -699,3 +699,17 @@ Append one entry per session, newest at the bottom. Keep each entry short and fa
   - A run whose locks don't own a lost run's guard leaves that check to `reap_lost`, as before.
 - **Quota:** no agy prompts. No real agent CLI ran.
 - **Exact next step:** have the human review and merge PR #15.
+
+### 2026-12-24/26 — Phase 7: skills, routing and delegation — session 12
+- **Done:**
+  - Routing by agent, skill and capacity; `chargehand ask` and `answer`; advisory cross-review; best of two (`dispatch --agents a,b`); MCP tools for them; `docs/AGENTS.md`.
+  - `fix(delegate): close the gaps phase 7's review found`: six findings.
+  - Merged main. Its late config checks for lost supervisors (PR #15) and this phase's shared worker path changed the same code, so the checks moved to `delegate.py`, where asks and cross-reviews get them too.
+- **Verification:** `make check` passes on the merge. New test: `test_ac11_5_a_lost_asks_config_check_runs_late`.
+- **Decisions and why:** a running ask takes its agent's slot, since it spends the same quota and the same state directory as a run.
+- **Deviations from the spec:** none.
+- **Open issues:**
+  - The live checks are owed: `ask image` returning a file, one ticket routed by skill, and one cross-review. They spend quota, so they wait for the human.
+  - Phase 6's spike on the real codex, claude and gemini CLIs is owed too: none is installed here.
+- **Quota:** no agent prompts.
+- **Exact next step:** the rest of Phase 8: `run --max-runs` and `--dry-run`, review without a lead, a lead procedure for other CLIs, and `status --watch`.

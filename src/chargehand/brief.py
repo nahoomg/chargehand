@@ -85,18 +85,19 @@ _VERIFY_STEP = "3. Run these checks"
 STRUCTURED = "Your final answer is collected as structured output, with exactly these fields:"
 
 
-def strict_schema() -> dict:
+def strict_schema(schema: dict | None = None) -> dict:
     """SCHEMA as OpenAI's strict structured outputs take it, for codex (SPEC §6.4.1): every
     property required, the optional ones nullable, and no maxLength. The classifier still
     checks the answer against SCHEMA, lengths included.
     """
+    schema = SCHEMA if schema is None else schema
     properties = {}
-    for key, rules in SCHEMA["properties"].items():
+    for key, rules in schema["properties"].items():
         rules = {name: rule for name, rule in rules.items() if name != "maxLength"}
-        if key not in SCHEMA["required"]:
+        if key not in schema["required"]:
             rules["type"] = [rules["type"], "null"]
         properties[key] = rules
-    return {**SCHEMA, "required": list(SCHEMA["properties"]), "properties": properties}
+    return {**schema, "required": list(schema["properties"]), "properties": properties}
 
 
 def final_answer(kind: str, result_file: Path) -> str:

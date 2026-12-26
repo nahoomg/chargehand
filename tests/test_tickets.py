@@ -400,3 +400,20 @@ def test_ac10_2_agent_label(tmp_path, line, agent):
     root = tmp_path / ".scratch"
     write(root, {"calc/issues/01-add-sub.md": f"# 01: Add sub\n\n{line}\n\nDo it.\n"})
     assert tickets.load(root).get("calc/01").agent == agent
+
+
+@pytest.mark.parametrize(
+    ("line", "skill"),
+    [
+        ("Needs: image", "image"),
+        ("**Needs:** Research", "research"),
+        ("- needs: `review`", "review"),
+        ("Needs: an image of the logo", None),  # prose, not a label
+        ("```\nNeeds: image\n```", None),
+    ],
+)
+def test_ac11_1_needs_label(tmp_path, line, skill):
+    root = tmp_path / ".scratch"
+    write(root, {"calc/issues/01-add-sub.md": f"# 01: Add sub\n\nAgent: codex\n{line}\n\nDo.\n"})
+    ticket = tickets.load(root).get("calc/01")
+    assert (ticket.agent, ticket.needs) == ("codex", skill)

@@ -22,6 +22,7 @@ from chargehand import (
     classify,
     config,
     cooldown,
+    delegate,
     doctor,
     integrate,
     lead,
@@ -114,8 +115,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("ticket", help="feature/NN, or NN with --feature")
     sub.add_argument("--feature", metavar="F")
     sub.add_argument("--note-file", type=Path, metavar="P", help="a note for the worker's brief")
-    sub.add_argument(
-        "--agent", metavar="A", help="the agent to run it (default: the ticket's, or the default)"
+    agents = sub.add_mutually_exclusive_group()
+    agents.add_argument(
+        "--agent", metavar="A", help="the agent to run it (default: the ticket's, or routed)"
+    )
+    agents.add_argument(
+        "--agents",
+        metavar="A,B",
+        help="run it on two agents at once; accepting one drops the other",
     )
     sub = command("run", cmd_run, "dispatch, wait and retry until a decision point (autopilot)")
     sub.add_argument("--feature", required=True, metavar="F")
@@ -236,11 +243,40 @@ def build_parser() -> argparse.ArgumentParser:
     sub = command("doctor", cmd_doctor, "check tools, config, sandbox and agy")
     sub.add_argument("--live", action="store_true", help="also send agy one tiny real prompt")
     command("mcp", cmd_mcp, "serve this repository to an MCP client over stdio")
+    sub = command("ask", cmd_ask, "run a one-off task on an agent with a skill, no gates or merge")
+    sub.add_argument("skill", help="the skill it needs, like image or research")
+    sub.add_argument("task", help="what to do")
+    sub.add_argument(
+        "--input", action="append", default=[], type=Path, metavar="FILE", help="repeatable"
+    )
+    sub.add_argument("--agent", metavar="A", help="the agent to ask (default: routed by skill)")
+    sub.add_argument("--wait", action="store_true", help="wait until it ends")
+    sub.add_argument(
+        "--timeout",
+        type=_duration,
+        default=delegate.WAIT_TIMEOUT,
+        metavar="D",
+        help="with --wait, give up after D (default 30m)",
+    )
+    sub = command("answer", cmd_answer, "print an ask's state, answer and files")
+    sub.add_argument("ask_id", metavar="ID")
+    sub.add_argument("--wait", action="store_true", help="wait until it ends")
+    sub.add_argument(
+        "--timeout",
+        type=_duration,
+        default=delegate.WAIT_TIMEOUT,
+        metavar="D",
+        help="with --wait, give up after D (default 30m)",
+    )
     # The supervisor's entry point (SPEC §5). Without help= it stays out of the listing.
     sub = commands.add_parser("_supervise")
     _add_global_options(sub)
     sub.add_argument("run_id")
     sub.set_defaults(handler=cmd_supervise)
+    sub = commands.add_parser("_ask")  # an ask's runner (SPEC §6.10)
+    _add_global_options(sub)
+    sub.add_argument("ask_id")
+    sub.set_defaults(handler=cmd_ask_runner)
     return parser
 
 
@@ -417,12 +453,20 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
     repo = _repo(args)
     cfg = config.load(repo.root)
     note = None if args.note_file is None else _read_text(args.note_file, "note")
-    run_id, warnings = runs.dispatch(repo, cfg, args.ticket, args.feature, note, args.agent)
+    if args.agents is not None:
+        names = [name.strip() for name in args.agents.split(",")]
+        run_ids, warnings = runs.dispatch_pair(repo, cfg, args.ticket, args.feature, note, names)
+    else:
+        run_id, warnings = runs.dispatch(repo, cfg, args.ticket, args.feature, note, args.agent)
+        run_ids = [run_id]
     _warn(warnings)
     if args.json:
-        _print_json({"run": run_id})
+        _print_json(
+            {"run": run_ids[0], "runs": run_ids} if len(run_ids) > 1 else {"run": run_ids[0]}
+        )
     else:
-        print(run_id)
+        for run_id in run_ids:
+            print(run_id)
     return 0
 
 
@@ -455,7 +499,7 @@ def _board(
             for r in finished
         ],
         "active": list(active),
-        "slots_free": runs.free_slots(cfg, state.load_runs(repo)[0]),
+        "slots_free": runs.free_slots(cfg, state.load_runs(repo)[0], repo),
         "cooldown_until": cooldown.until(
             repo, account=config.account_of(cfg.agents.get(cfg.agents.default))
         ),
@@ -480,7 +524,21 @@ def cmd_status(args: argparse.Namespace) -> int:
     active = [r.run_id for r in all_runs if r.state in state.ACTIVE_STATES]
     board = _board(cfg, repo, shown, active)
     slots_free, cooldown_until = board["slots_free"], board["cooldown_until"]
+    active_agents = [agent for _, agent in runs.active_work(repo, all_runs)]
+    agents = runs.agent_slots(repo, cfg, active_agents)
     if args.json:
+        board["agents"] = [
+            {
+                "name": slot.agent.name,
+                "kind": slot.agent.kind,
+                "skills": list(slot.agent.skills),
+                "active": slot.active,
+                "max_parallel": slot.agent.max_parallel,
+                "slots_free": slot.slots_free,
+                "cooldown_until": slot.cooldown_until,
+            }
+            for slot in agents
+        ]
         _print_json(board)
         return 0
     now = datetime.now(UTC)
@@ -498,6 +556,19 @@ def cmd_status(args: argparse.Namespace) -> int:
             for r in shown
         ]
         _print_table(("RUN", "TICKET", "AGENT", "STATE", "REASON", "GATES", "AGE"), rows)
+        print()
+    rows = [
+        (
+            slot.agent.name,
+            slot.agent.kind,
+            ",".join(slot.agent.skills) or "-",
+            str(slot.active),
+            f"{slot.slots_free}/{slot.agent.max_parallel}",
+            slot.cooldown_until or "-",
+        )
+        for slot in agents
+    ]
+    _print_table(("AGENT", "KIND", "SKILLS", "ACTIVE", "FREE", "COOLDOWN"), rows)
     print(f"slots_free: {slots_free}")
     print(f"cooldown_until: {cooldown_until or '-'}")
     others = {a: u for a, u in board["cooldowns"].items() if u != cooldown_until}
@@ -570,6 +641,7 @@ def cmd_accept(args: argparse.Namespace) -> int:
                 print(path)
         raise
     done = accepted.run
+    _warn(list(accepted.warnings))
     if args.json:
         _print_json(
             {
@@ -795,6 +867,45 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     protocol = sys.stdout.buffer
     sys.stdout = sys.stderr  # stdout carries protocol messages only (SPEC §4.9)
     return mcp.serve(repo, sys.stdin.buffer, protocol)
+
+
+def _print_ask(ask: delegate.Ask, as_json: bool) -> None:
+    if as_json:
+        _print_json(ask.to_json())
+        return
+    print(f"ask: {ask.ask_id}")
+    end = f" ({ask.reason}: {ask.detail})" if ask.reason else ""
+    print(f"state: {ask.state}{end}")
+    print(f"answer: {ask.answer or '-'}")
+    for path in ask.files:
+        print(f"file: {path}")
+
+
+def cmd_ask(args: argparse.Namespace) -> int:
+    repo = _repo(args)
+    cfg = config.load(repo.root)
+    ask = delegate.start(repo, cfg, args.skill, args.task, args.input, args.agent)
+    timed_out = False
+    if args.wait:
+        ask, timed_out = delegate.wait(repo, ask.ask_id, args.timeout)
+    _print_ask(ask, args.json)
+    return EXIT_TIMEOUT if timed_out else 0
+
+
+def cmd_answer(args: argparse.Namespace) -> int:
+    repo = _repo(args)
+    if args.wait:
+        ask, timed_out = delegate.wait(repo, args.ask_id, args.timeout)
+    else:
+        ask, timed_out = delegate.read(repo, args.ask_id), False
+    _print_ask(ask, args.json)
+    return EXIT_TIMEOUT if timed_out else 0
+
+
+def cmd_ask_runner(args: argparse.Namespace) -> int:
+    if not delegate.ASK_ID.fullmatch(args.ask_id):
+        raise UsageError(f"not an ask id: {args.ask_id!r}")
+    return delegate.main(_repo(args), args.ask_id)
 
 
 def cmd_supervise(args: argparse.Namespace) -> int:

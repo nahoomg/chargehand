@@ -24,6 +24,8 @@ You lead feature `$ARGUMENTS`. The agy workers write the code. You plan, check a
    - **`review`:** for each entry in `review`, start the plugin's reviewer agent, `chargehand:chargehand-reviewer`, with the run id. It saves its report to `/tmp/chargehand-notes/<run>.review.md`, and for `changes` the worker's feedback to `<run>.feedback.md`, and returns only the verdict and those paths. Don't read or copy those files: pass their paths on.
      - `VERDICT: approve`: run `chargehand review <run> --verdict approve --notes-file <that file>`, then `chargehand accept <run>`. Exit 5 (conflict) is fine: the autopilot dispatches the ticket again.
      - `VERDICT: changes`: run `chargehand review <run> --verdict changes --notes-file <that file>`, then `chargehand reject <run> --feedback-file /tmp/chargehand-notes/<run>.feedback.md`.
+     - An entry may carry `advice`: the verdict of the review agent that `[review] agent` names. Pass it to the reviewer agent as a hint. It never replaces the reviewer's verdict.
+     - An entry with `pair` is one of two runs of one ticket (`dispatch --agents`). Review both, accept at most one: accepting it drops the other.
      - Also handle any `blocked` entries in the same JSON, as below.
    - **`blocked`:** each entry has the worker's `question`. If the spec answers it, add the answer to `/tmp/chargehand-notes/$ARGUMENTS-<NN>.md` and add `--retry <ticket>` when you start `run` again in step 1. Otherwise ask the user, quoting the question, and go to step 1 without `--retry` so the other tickets keep going: the ticket stays held. When the user answers, add the answer to the note the same way and start `run` with `--retry <ticket>`.
    - **`needs_human`:** stop, and report each entry:
@@ -50,4 +52,5 @@ Then stop.
 - Never accept a run without a reviewer verdict of approve. Never approve a run whose gates didn't pass.
 - Keep reads small: always pass `--max-lines`. Diffs are read by the reviewer agent, not in this context.
 - If the user is away and a decision needs them (a blocked question, permissions, sign-in, a long cooldown), stop with a clear summary instead of guessing.
+- For a one-off task that isn't a ticket (an image, research), run `chargehand ask <skill> "<task>" [--input FILE]... --wait`, and read the answer and files at the paths it prints. It never touches the checkout.
 - The human can leave you notes on the live view (`chargehand ui`). The plugin's notes hook hands them to you as "Note from the human". Treat one as their message: answer it or change course, then go on with the loop. Without the hook, `chargehand notes --take` prints them.

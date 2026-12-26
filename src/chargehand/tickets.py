@@ -28,6 +28,8 @@ _AGENT_LABEL = re.compile(
     r"([a-z][a-z0-9-]*)[`*_]{0,2}\s*",
     re.IGNORECASE,
 )
+# SPEC §6.1 step 8: a line that holds the label `Needs:` and one skill name (AC11.1).
+_NEEDS_LABEL = re.compile(_AGENT_LABEL.pattern.replace("agent", "needs", 1), re.IGNORECASE)
 _BOLD_LABEL = re.compile(r"\s*(?:[-*+]\s+)?(?:\*\*|__)[^*_]+?(?::(?:\*\*|__)|(?:\*\*|__)\s*:)")
 _TITLE_NUMBER = re.compile(r"(\d{1,3})\s*[:.)-]\s*(\S.*)")
 
@@ -55,6 +57,7 @@ class Ticket:
     seams: str  # the text of sections whose heading contains "seam"
     blocked_by: tuple[str, ...]  # ticket ids, including ones that don't exist
     agent: str | None = None  # the agent its `Agent:` label names (SPEC §6.1 step 7)
+    needs: str | None = None  # the skill its `Needs:` label names (SPEC §6.1 step 8)
 
     @property
     def sort_key(self) -> tuple[str, int]:
@@ -156,7 +159,8 @@ def derive(
     statuses = {}
     for ticket in board.tickets:
         ticket_runs = tuple(sorted(by_ticket.get(ticket.id, ()), key=lambda r: r.attempt))
-        used = sum(1 for r in ticket_runs if counts_as_attempt(r))
+        # By attempt number: a best-of-two pair shares one (AC11.7).
+        used = len({r.attempt for r in ticket_runs if counts_as_attempt(r)})
         waiting = tuple(b for b in ticket.blocked_by if b not in done_ids)
         cyclic = ticket.id in board.in_cycle
         if ticket.id in done_ids:
@@ -273,16 +277,17 @@ def _load_feature(root: Path, feature: str, warnings: list[str]) -> list[Ticket]
                 body,
                 seams,
                 tuple(blocked_by),
-                _agent_label(lines),
+                _label(lines, _AGENT_LABEL),
+                _label(lines, _NEEDS_LABEL),
             )
         )
     return tickets
 
 
-def _agent_label(lines: list[_Line]) -> str | None:
-    """The agent named by the first `Agent:` label line, outside code and front matter."""
+def _label(lines: list[_Line], label: re.Pattern[str]) -> str | None:
+    """The name on the first `Agent:` or `Needs:` label line, outside code and front matter."""
     for line in lines:
-        if not line.literal and not line.level and (match := _AGENT_LABEL.fullmatch(line.text)):
+        if not line.literal and not line.level and (match := label.fullmatch(line.text)):
             return match[1].lower()
     return None
 

@@ -146,7 +146,7 @@ def run(
             if released is None:  # the first pass: --retry frees the tickets it names
                 warnings.update(dict.fromkeys(view.warnings))
                 released = _named(view, feature, retry)
-            survey = _survey(view, cfg, released)
+            survey = _survey(repo, view, cfg, released)
             fresh = [(t, r) for t, r in survey.held if r.run_id not in reported]
 
             human = [(t, r) for t, r in fresh if r.reason in HUMAN_REASONS]
@@ -158,7 +158,7 @@ def run(
             dispatched += [run_id for _, run_id in started]
             released -= {ticket_id for ticket_id, _ in started}
             if refusal is not None:
-                survey = _survey(runs.overview(repo, cfg, feature), cfg, released)
+                survey = _survey(repo, runs.overview(repo, cfg, feature), cfg, released)
                 return outcome("needs_human", survey, needs_human=[refusal])
             if started:
                 continue  # look again, now that the new runs are active
@@ -174,7 +174,10 @@ def run(
                     return outcome("done", survey)
                 if not survey.dispatchable:
                     return outcome("stuck", survey)
-                ends = [_cooling(repo, _agent_of(cfg, t)) for t, _ in survey.dispatchable]
+                ends = [
+                    _cooling(repo, _agent_of(repo, cfg, t, survey.active_agents))
+                    for t, _ in survey.dispatchable
+                ]
                 if all(ends) and min(_seconds_until(e) for e in ends if e) > max_cooldown:
                     return outcome("cooldown", survey)
                 # Otherwise a short cooldown, or slots taken by other features' runs: wait.
@@ -183,7 +186,7 @@ def run(
             time.sleep(max(0.0, min(POLL, deadline - time.monotonic())))
 
 
-def _survey(view: runs.Overview, cfg: Config, released: set[str]) -> _Survey:
+def _survey(repo: Repo, view: runs.Overview, cfg: Config, released: set[str]) -> _Survey:
     """Sort the feature's tickets into dispatchable and held, and find its decision points."""
     by_id = {r.run_id: r for r in view.runs}
     ids = {s.ticket.id for s in view.statuses.values()}
@@ -202,7 +205,7 @@ def _survey(view: runs.Overview, cfg: Config, released: set[str]) -> _Survey:
         statuses=view.statuses,
         review=sorted((r for r in feature_runs if r.state == "review"), key=lambda r: r.run_id),
         active=sorted(r.run_id for r in feature_runs if r.state in state.ACTIVE_STATES),
-        active_agents=[runs.run_agent(r) for r in view.runs if r.state in state.ACTIVE_STATES],
+        active_agents=[agent for _, agent in runs.active_work(repo, view.runs)],  # AC11.4
         dispatchable=dispatchable,
         held=held,
     )
@@ -242,7 +245,7 @@ def _fill_slots(
     started: list[tuple[str, str]] = []
     active = list(survey.active_agents)
     for ticket, newest in survey.dispatchable:
-        agent = _agent_of(cfg, ticket)
+        agent = _agent_of(repo, cfg, ticket, active)
         if _cooling(repo, agent) is not None or not _has_slot(cfg, agent, active):
             continue
         stop.check()  # between dispatches, never inside one
@@ -259,9 +262,16 @@ def _fill_slots(
     return started, None
 
 
-def _agent_of(cfg: Config, ticket: tickets.Ticket) -> Agent | None:
-    """The agent dispatch would choose for the ticket: its label's, or the default (AC10.2)."""
-    return cfg.agents.get(ticket.agent or cfg.agents.default)
+def _agent_of(
+    repo: Repo, cfg: Config, ticket: tickets.Ticket, active: Sequence[str]
+) -> Agent | None:
+    """The agent dispatch would choose for the ticket: its label's, or the one routing
+    chooses (AC10.2, AC11.2). None when that names no agent: dispatch refuses it, and the
+    refusal is reported."""
+    try:
+        return runs.route_ticket(repo, cfg, ticket, active)
+    except RefusedError:
+        return None
 
 
 def _cooling(repo: Repo, agent: Agent | None) -> str | None:
@@ -290,11 +300,11 @@ def _cooldowns(repo: Repo, cfg: Config) -> dict[str, str]:
 
 def _refusal_explained(repo: Repo, cfg: Config, ticket: tickets.Ticket) -> bool:
     """Whether a cooldown, a full slot or the ticket's own state now explains a refusal."""
-    agent = _agent_of(cfg, ticket)
+    view = runs.overview(repo, cfg, ticket.feature)
+    active = [agent for _, agent in runs.active_work(repo, view.runs)]
+    agent = _agent_of(repo, cfg, ticket, active)
     if _cooling(repo, agent) is not None:
         return True
-    view = runs.overview(repo, cfg, ticket.feature)
-    active = [runs.run_agent(r) for r in view.runs if r.state in state.ACTIVE_STATES]
     if agent is not None and not _has_slot(cfg, agent, active):
         return True
     status = view.statuses.get(ticket.id)
@@ -315,12 +325,17 @@ def _note(ticket: tickets.Ticket, newest: state.Run | None, notes_dir: Path | No
 
 
 def _review_entry(run: state.Run) -> dict:
-    return {
+    entry: dict[str, object] = {
         "run": run.run_id,
         "ticket": run.ticket,
         "gates": run.gates,
         "summary": run.worker_summary,
     }
+    if run.advice is not None:  # the review agent's verdict, advice only (AC11.6)
+        entry["advice"] = run.advice.get("verdict")
+    if run.pair is not None:  # the other run of a best-of-two dispatch (AC11.7)
+        entry["pair"] = run.pair
+    return entry
 
 
 def _human(ticket_id: str, run: state.Run) -> dict:
