@@ -95,3 +95,23 @@ def test_ac11_7_usage_errors_and_refusals(toy, capsys):
     assert code == 4 and "no free slot for agy" in err
     assert not Repo.discover(toy).run_dir("calc-02-a1").exists()
     assert run_cli(capsys, "--repo", toy, "cancel", "calc-01-a1")[0] == 0
+
+
+def test_ac11_7_a_pair_is_accepted_once(toy, capsys, tmp_path):
+    code, _, err = pair(capsys, toy, "dispatch", "calc/01", "--agents", "agy,claude")
+    assert code == 0, err
+    wait_for(toy, "calc-01-a1", "review")
+    wait_for(toy, "calc-01-a1-b", "review")
+    repo = Repo.discover(toy)
+    state.transition(repo, "calc-01-a1", "integrated")  # as if accept raced the partner
+    approve(capsys, toy, tmp_path, "calc-01-a1-b")
+    code, _, err = run_cli(capsys, "--repo", toy, "accept", "calc-01-a1-b")
+    assert (code, err) == (
+        4,
+        "chargehand: calc-01-a1-b's pair calc-01-a1 is already integrated\n",
+    )
+
+
+def test_ac11_7_agents_takes_exactly_two(toy, capsys):
+    for names in ("agy", "agy,claude,agy", "agy,,claude"):
+        assert run_cli(capsys, "--repo", toy, "dispatch", "calc/01", "--agents", names)[0] == 2

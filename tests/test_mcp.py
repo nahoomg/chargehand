@@ -440,7 +440,13 @@ def test_ac11_8_ask_and_answer_tools(toy, client, tmp_path):
         found = done["structuredContent"]
         assert (found["state"], found["agent"]) == ("done", "agy")
         assert Path(found["answer"]).read_text() == "Fake answer. Inputs: notes.txt."
-        for bad in ({"skill": "code", "task": "-x"}, {"ask": "../x"}):
+        for bad in (
+            {"skill": "code", "task": "-x"},
+            {"skill": "code", "task": "x", "inputs": ["/home/u/.codex/auth.json"]},
+            {"skill": "code", "task": "x", "inputs": ["docs/../../x"]},
+            {"skill": "code", "task": "x", "inputs": ["~/.ssh/id_ed25519"]},
+            {"ask": "../x"},
+        ):
             name = "ask" if "skill" in bad else "answer"
             result = server.call(name, **bad)
             assert result["isError"] and result["structuredContent"]["exit_code"] == 2

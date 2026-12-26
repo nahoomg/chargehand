@@ -96,8 +96,8 @@ def test_ac2_1_dispatch_creates_run(toy, capsys, parked):
     assert re.fullmatch(
         r"RUN +TICKET +AGENT +STATE +REASON +GATES +AGE\n"
         r"calc-01-a1 +calc/01 +agy +preparing +- +- +\d+s\n"
-        r"\nAGENT +KIND +SKILLS +FREE +COOLDOWN\n"
-        r"agy +agy +code +1/2 +-\n"
+        r"\nAGENT +KIND +SKILLS +ACTIVE +FREE +COOLDOWN\n"
+        r"agy +agy +code +1 +1/2 +-\n"
         r"slots_free: 1\ncooldown_until: -\n",
         out,
     )
@@ -556,7 +556,7 @@ def test_ac11_3_status_lists_each_agent(toy, capsys, monkeypatch):
         },
     ]
     _, out, _ = run_cli(capsys, "--repo", toy, "status")
-    assert re.search(r"AGENT +KIND +SKILLS +FREE +COOLDOWN\n", out)
-    assert re.search(r"agy +agy +code +0/1 +-\n", out)
-    assert re.search(rf"claude +claude +code +2/2 +{re.escape(ends)}\n", out)
-    assert re.search(r"mine +command +image +2/2 +-\n", out)
+    assert re.search(r"AGENT +KIND +SKILLS +ACTIVE +FREE +COOLDOWN\n", out)
+    assert re.search(r"agy +agy +code +1 +0/1 +-\n", out)
+    assert re.search(rf"claude +claude +code +0 +2/2 +{re.escape(ends)}\n", out)
+    assert re.search(r"mine +command +image +0 +2/2 +-\n", out)

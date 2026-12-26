@@ -158,3 +158,32 @@ def test_ac11_5_a_lost_runner_fails_the_ask(toy, capsys):
 def test_ask_schema_has_a_status_for_the_classifier():
     for schema in (delegate.ASK_SCHEMA, delegate.REVIEW_SCHEMA):
         assert "status" in schema["required"]
+
+
+def test_ac11_4_running_asks_take_dispatch_slots(toy, capsys):
+    set_config(toy, worker={"max_parallel": 1})
+    code, found, err = ask(capsys, toy, "code", "slow one", scenario="slow", seconds=2)
+    assert (code, found["state"]) == (0, "running"), err
+    code, _, err = run_cli(capsys, "--repo", toy, "dispatch", "calc/01")
+    assert code == 4
+    assert f"its max_parallel is 1 and these runs of it are active: {found['ask']}" in err
+    _, out, _ = run_cli(capsys, "--repo", toy, "--json", "status")
+    board = json.loads(out)
+    assert board["slots_free"] == 0
+    assert (board["agents"][0]["active"], board["agents"][0]["slots_free"]) == (1, 0)
+    assert run_cli(capsys, "--repo", toy, "answer", found["ask"], "--wait")[0] == 0
+
+
+def test_ac11_4_inputs_never_come_from_private_places(toy, capsys):
+    secret = Path.home() / ".ssh" / "id_ed25519"
+    secret.parent.mkdir()
+    secret.write_text("not a real key\n")
+    code, _, err = ask(capsys, toy, "code", "x", "--input", secret)
+    assert code == 2 and "which Chargehand never copies" in err
+    gemini = Path.home() / ".gemini" / "oauth_creds.json"
+    gemini.parent.mkdir()
+    gemini.write_text("{}\n")
+    assert ask(capsys, toy, "code", "x", "--input", gemini)[0] == 2
+    link = toy.parent / "innocent.txt"
+    link.symlink_to(secret)
+    assert ask(capsys, toy, "code", "x", "--input", link)[0] == 2

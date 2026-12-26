@@ -146,7 +146,7 @@ def run(
             if released is None:  # the first pass: --retry frees the tickets it names
                 warnings.update(dict.fromkeys(view.warnings))
                 released = _named(view, feature, retry)
-            survey = _survey(view, cfg, released)
+            survey = _survey(repo, view, cfg, released)
             fresh = [(t, r) for t, r in survey.held if r.run_id not in reported]
 
             human = [(t, r) for t, r in fresh if r.reason in HUMAN_REASONS]
@@ -158,7 +158,7 @@ def run(
             dispatched += [run_id for _, run_id in started]
             released -= {ticket_id for ticket_id, _ in started}
             if refusal is not None:
-                survey = _survey(runs.overview(repo, cfg, feature), cfg, released)
+                survey = _survey(repo, runs.overview(repo, cfg, feature), cfg, released)
                 return outcome("needs_human", survey, needs_human=[refusal])
             if started:
                 continue  # look again, now that the new runs are active
@@ -186,7 +186,7 @@ def run(
             time.sleep(max(0.0, min(POLL, deadline - time.monotonic())))
 
 
-def _survey(view: runs.Overview, cfg: Config, released: set[str]) -> _Survey:
+def _survey(repo: Repo, view: runs.Overview, cfg: Config, released: set[str]) -> _Survey:
     """Sort the feature's tickets into dispatchable and held, and find its decision points."""
     by_id = {r.run_id: r for r in view.runs}
     ids = {s.ticket.id for s in view.statuses.values()}
@@ -205,7 +205,7 @@ def _survey(view: runs.Overview, cfg: Config, released: set[str]) -> _Survey:
         statuses=view.statuses,
         review=sorted((r for r in feature_runs if r.state == "review"), key=lambda r: r.run_id),
         active=sorted(r.run_id for r in feature_runs if r.state in state.ACTIVE_STATES),
-        active_agents=[runs.run_agent(r) for r in view.runs if r.state in state.ACTIVE_STATES],
+        active_agents=[agent for _, agent in runs.active_work(repo, view.runs)],  # AC11.4
         dispatchable=dispatchable,
         held=held,
     )
@@ -301,7 +301,7 @@ def _cooldowns(repo: Repo, cfg: Config) -> dict[str, str]:
 def _refusal_explained(repo: Repo, cfg: Config, ticket: tickets.Ticket) -> bool:
     """Whether a cooldown, a full slot or the ticket's own state now explains a refusal."""
     view = runs.overview(repo, cfg, ticket.feature)
-    active = [runs.run_agent(r) for r in view.runs if r.state in state.ACTIVE_STATES]
+    active = [agent for _, agent in runs.active_work(repo, view.runs)]
     agent = _agent_of(repo, cfg, ticket, active)
     if _cooling(repo, agent) is not None:
         return True

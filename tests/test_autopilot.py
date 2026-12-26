@@ -232,3 +232,18 @@ def test_ac12_7_leaves_reviews_to_the_lead(tmp_path, capsys):
     run = state.read_run(Repo.discover(toy).run_dir("calc-01-a1"))
     assert (run.state, run.review, run.integrated_sha) == ("review", None, None)
     assert git(toy, "rev-parse", INTEGRATION).strip() == git(toy, "rev-parse", "main").strip()
+
+
+def test_ac11_2_run_routes_tickets_by_skill(tmp_path, capsys, monkeypatch):
+    from support import fake_agent, set_config
+
+    toy = copy_toyrepo(tmp_path / "toy")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a key")
+    set_config(toy, agents={"claude": {**fake_agent("claude")["claude"], "skills": ["image"]}})
+    ticket = toy / ".scratch/calc/issues/01-add-sub.md"
+    ticket.write_text(ticket.read_text() + "\nNeeds: image\n")
+    code, out, err = run_autopilot(capsys, toy)
+    assert (code, out["stop"]) == (0, "review"), err
+    assert out["dispatched"][0] == "calc-01-a1"
+    run = state.read_run(Repo.discover(toy).run_dir("calc-01-a1"))
+    assert run.agent == "claude"  # the only agent with the skill

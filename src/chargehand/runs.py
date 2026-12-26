@@ -16,6 +16,7 @@ from chargehand import (
     adapter,
     brief,
     cooldown,
+    delegate,
     gates,
     gitx,
     models,
@@ -130,7 +131,7 @@ def _dispatch(
         if ticket is None:
             raise NotFoundError(f"no ticket {feature_name}/{number:02d}")
         _refuse_unless_ready(view.statuses[ticket.id], config.limits.max_attempts)
-        active = [(r.run_id, run_agent(r)) for r in view.runs if r.state in state.ACTIVE_STATES]
+        active = active_work(repo, view.runs)
         if pair is None:
             picked = [run_agent_of(repo, config, ticket, agent_name, [n for _, n in active])]
         else:
@@ -251,11 +252,20 @@ def run_agent(run: state.Run) -> str:
     return run.agent or WORKER_AGENT
 
 
-def free_slots(config: Config, all_runs: Sequence[state.Run]) -> int:
+def active_work(repo: Repo, all_runs: Sequence[state.Run]) -> list[tuple[str, str]]:
+    """The id and agent of each active run and running ask: each takes a slot (AC11.4)."""
+    found = [(r.run_id, run_agent(r)) for r in all_runs if r.state in state.ACTIVE_STATES]
+    return found + delegate.running(repo)
+
+
+def free_slots(config: Config, all_runs: Sequence[state.Run], repo: Repo | None = None) -> int:
     """How many more runs dispatch could start (SPEC §4.6): each agent's free slots added
-    up, but no more than `[agents] max_parallel` leaves.
+    up, but no more than `[agents] max_parallel` leaves. With `repo`, running asks take
+    slots too (AC11.4).
     """
     active = [run_agent(run) for run in all_runs if run.state in state.ACTIVE_STATES]
+    if repo is not None:
+        active += [agent for _, agent in delegate.running(repo)]
     free = sum(max(0, agent.max_parallel - active.count(agent.name)) for agent in config.agents.all)
     if config.agents.max_parallel:
         free = min(free, max(0, config.agents.max_parallel - len(active)))
@@ -370,7 +380,8 @@ def reap_lost(repo: Repo) -> list[str]:
         for run in runs:
             if run.state not in state.ACTIVE_STATES or supervise.is_alive(run):
                 continue
-            stop_worker(run)
+            stop_worker(run)  # the cross-review's group, when one was running (AC11.6)
+            delegate.remove_review_clone(repo.run_dir(run.run_id))
             with contextlib.suppress(ChargehandError, OSError):
                 workspace.fetch_back(repo, run.run_id, run.branch, run.base_sha)
             if run.supervisor_pid is None:

@@ -96,6 +96,12 @@ def _acceptable(repo: Repo, run_id: str) -> state.Run:
     integration branch checked out in no worktree.
     """
     run = state.read_run(repo.run_dir(run_id))
+    if run.pair is not None:  # best of two: one of the pair at most (AC11.7)
+        other = None
+        with contextlib.suppress(ChargehandError, OSError):
+            other = state.read_run(repo.run_dir(run.pair))
+        if other is not None and other.state == "integrated":
+            raise RefusedError(f"{run_id}'s pair {run.pair} is already integrated")
     if run.state != "review":
         raise RefusedError(f"{run_id} is {run.state}; only a run in review can be accepted")
     if run.gates != "pass":

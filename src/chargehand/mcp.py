@@ -67,6 +67,7 @@ TICKET = "^(?:[a-z0-9][a-z0-9-]*/)?[0-9]{1,3}$"
 RUN_ID = "^[a-z0-9][a-z0-9-]*-[0-9]{2,3}-a[1-9][0-9]*(?:-b)?$"
 DAY = "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
 NOT_AN_OPTION = "^[^-]"
+INPUT_PATH = "^(?![-/~])(?!(?:.*/)?[.][.](?:/|$))"  # relative, no "..", for ask (AC11.4)
 NAME = "^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,63}$"
 AGENT = "^[a-z][a-z0-9-]*$"  # an agent's name in chargehand.toml
 MODEL = "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,79}$"  # models.MODEL
@@ -409,7 +410,7 @@ TOOLS = (
             "task": _string("what to do", NOT_AN_OPTION, maxLength=MAX_TEXT),
             "inputs": {
                 "type": "array",
-                "items": _string("a file to hand over, relative to the repository", NOT_AN_OPTION),
+                "items": _string("a file to hand over, relative to the repository", INPUT_PATH),
             },
             "agent": _string("the agent to ask (default: routed by skill)", AGENT),
         },

@@ -499,7 +499,7 @@ def _board(
             for r in finished
         ],
         "active": list(active),
-        "slots_free": runs.free_slots(cfg, state.load_runs(repo)[0]),
+        "slots_free": runs.free_slots(cfg, state.load_runs(repo)[0], repo),
         "cooldown_until": cooldown.until(
             repo, account=config.account_of(cfg.agents.get(cfg.agents.default))
         ),
@@ -524,7 +524,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     active = [r.run_id for r in all_runs if r.state in state.ACTIVE_STATES]
     board = _board(cfg, repo, shown, active)
     slots_free, cooldown_until = board["slots_free"], board["cooldown_until"]
-    active_agents = [runs.run_agent(r) for r in all_runs if r.state in state.ACTIVE_STATES]
+    active_agents = [agent for _, agent in runs.active_work(repo, all_runs)]
     agents = runs.agent_slots(repo, cfg, active_agents)
     if args.json:
         board["agents"] = [
@@ -562,12 +562,13 @@ def cmd_status(args: argparse.Namespace) -> int:
             slot.agent.name,
             slot.agent.kind,
             ",".join(slot.agent.skills) or "-",
+            str(slot.active),
             f"{slot.slots_free}/{slot.agent.max_parallel}",
             slot.cooldown_until or "-",
         )
         for slot in agents
     ]
-    _print_table(("AGENT", "KIND", "SKILLS", "FREE", "COOLDOWN"), rows)
+    _print_table(("AGENT", "KIND", "SKILLS", "ACTIVE", "FREE", "COOLDOWN"), rows)
     print(f"slots_free: {slots_free}")
     print(f"cooldown_until: {cooldown_until or '-'}")
     others = {a: u for a, u in board["cooldowns"].items() if u != cooldown_until}

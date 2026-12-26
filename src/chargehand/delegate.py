@@ -277,6 +277,11 @@ Don't edit, commit, push, or change git config. Nothing you write is kept.
 """  # noqa: E501
 
 
+def remove_review_clone(run_dir: Path) -> None:
+    """Remove a cross-review's throwaway clone that a lost supervisor left (AC11.6)."""
+    _remove(run_dir / REVIEW_DIR)
+
+
 def cross_review(
     repo: Repo,
     cfg: Config,
@@ -324,9 +329,16 @@ def cross_review(
         }
         text = re.sub(r"\{(\w+)\}", lambda m: values[m[1]], REVIEW_TEMPLATE)
         log(f"cross-review by {name}")
+
+        def started(pgid: int) -> None:  # so a lost supervisor's cleanup stops it (AC3.7)
+            state.record(
+                repo, run.run_id, expect=frozenset({"gating"}), lock_timeout=600.0,
+                worker_pgid=pgid,
+            )  # fmt: skip
+
         once = run_once(
             repo, cfg, reviewer, mode, work, run.run_id, text, REVIEW_SCHEMA,
-            canceled=canceled, log=log,
+            canceled=canceled, log=log, on_start=started,
         )  # fmt: skip
     except (ChargehandError, OSError) as e:
         return advice("none", classify.one_line(f"the cross-review couldn't start: {e}"))
@@ -416,6 +428,11 @@ class Ask:
         }
 
 
+def running(repo: Repo) -> list[tuple[str, str]]:
+    """The id and agent of each running ask: each takes its agent's slot (AC11.4)."""
+    return [(ask.ask_id, ask.agent) for ask in _all(repo) if ask.state == "running"]
+
+
 def asks_dir(repo: Repo) -> Path:
     return repo.state_root / ASKS
 
@@ -444,6 +461,7 @@ def start(
     for path in inputs:
         if not path.is_file() or not os.access(path, os.R_OK):
             raise UsageError(f"the input {path} isn't a readable regular file")
+        _refuse_private(cfg, repo, path)
     if agent_name is not None and cfg.agents.get(agent_name) is None:
         names = ", ".join(agent.name for agent in cfg.agents.all)
         raise UsageError(f"no agent {agent_name!r} in chargehand.toml; its agents: {names}")
@@ -452,8 +470,7 @@ def start(
         runs.reap_lost(repo)
         reap(repo)
         all_runs, _ = state.load_runs(repo)
-        active = [(r.run_id, runs.run_agent(r)) for r in all_runs if r.state in state.ACTIVE_STATES]
-        active += [(a.ask_id, a.agent) for a in _all(repo) if a.state == "running"]
+        active = runs.active_work(repo, all_runs)
         if agent_name is None:
             agent = runs.route(repo, cfg, skill, [name for _, name in active], what="the ask")
         else:
@@ -490,6 +507,8 @@ def start(
             ws = workspace.create(
                 repo, where, f"{cfg.integration.branch_prefix}/ask/{ask_id}", start_sha
             )
+            if (ws / INPUTS).is_symlink() or (ws / INPUTS).is_file():
+                (ws / INPUTS).unlink()  # a tracked link must not take the copies elsewhere
             for path in inputs:
                 for target in (where / INPUTS, ws / INPUTS):
                     target.mkdir(exist_ok=True)
@@ -502,6 +521,20 @@ def start(
             shutil.rmtree(where, ignore_errors=True)
             raise
     return read(repo, ask_id, reap_lost=False)
+
+
+def _refuse_private(cfg: Config, repo: Repo, path: Path) -> None:
+    """Refuse an input inside an agent's state directory, the state root, `~/.ssh` or
+    `~/.gnupg`: Chargehand never copies a provider's credentials or files (SPEC §7)."""
+    real = path.resolve()
+    home = Path.home()
+    private = [repo.state_root, home / ".ssh", home / ".gnupg", home / ".config/gh"]
+    private += [d for agent in cfg.agents.all for d in agent.state_dirs]
+    private.append(cfg.sandbox.agy_state_dir.parent)  # ~/.gemini, with agy's sign-in
+    for place in private:
+        place = place.resolve()
+        if real == place or place in real.parents:
+            raise UsageError(f"the input {path} is inside {place}, which Chargehand never copies")
 
 
 def _free_name(directory: Path, name: str) -> Path:
@@ -627,10 +660,12 @@ def main(repo: Repo, ask_id: str) -> int:
     try:
         _run(repo, where)
     except _Stopped as e:
+        _remove(where / paths.WS)
         _end(repo, where, "failed", "supervisor_lost", f"the runner got {e}")
         return 1
     except Exception as e:
         _log(traceback.format_exc())
+        _remove(where / paths.WS)
         _end(repo, where, "failed", "supervisor_lost", classify.one_line(f"runner error: {e}"))
         return 1
     return 0

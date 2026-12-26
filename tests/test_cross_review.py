@@ -65,3 +65,24 @@ def test_ac11_6_review_agent_must_be_configured(toy, capsys):
     code, _, err = run_cli(capsys, "--repo", toy, "status")
     assert code == 1
     assert "[review] agent names 'nosuch', which isn't an agent" in err
+
+
+def test_ac11_6_a_gemini_reviewer_in_scoped_mode_gives_none(toy, capsys):
+    set_config(
+        toy,
+        sandbox={"mode": "scoped"},
+        agents={"gemini": fake_agent("gemini")["gemini"]},
+        review={"agent": "gemini"},
+    )
+    run = reviewed(capsys, toy)
+    assert (run.state, run.advice["verdict"]) == ("review", "none")
+    assert "needs bwrap mode" in run.advice["detail"]
+
+
+def test_ac11_6_advice_reaches_runs_review_entries(toy, capsys, monkeypatch):
+    from chargehand import autopilot
+
+    with_claude(toy, monkeypatch)
+    set_config(toy, review={"agent": "claude"})
+    run = reviewed(capsys, toy, verdict="changes")
+    assert autopilot._review_entry(run)["advice"] == "changes"
