@@ -116,7 +116,9 @@ chargehand ask research "Which of our dependencies have a newer major version?" 
 [review]
 agent = "codex"
 ```
-Once a run's gates pass, that agent reviews the run's diff once, on a throwaway clone, before the run moves to `review`. Its verdict, `approve` or `changes` (or `none` if it couldn't review), is advice. `show --review` and `run`'s review entries show it. It never accepts or rejects anything: the lead, or you, still decides. A run of the review agent itself gets no advice.
+Once a run's gates pass, that agent reviews the run's diff once, on a throwaway clone, before the run moves to `review`. Its verdict, `approve` or `changes` (or `none` if it couldn't review), is advice. `show --review` and `run`'s review entries show it. On its own it never accepts or rejects anything: the lead, or you, still decides. A run of the review agent itself gets no advice.
+
+With `decides = true` as well, `chargehand run` accepts and rejects by that verdict, with no lead ([docs/LEADS.md](LEADS.md), "With no lead at all"). Only you can set it.
 
 ## Best of two: `dispatch --agents a,b`
 ```bash
