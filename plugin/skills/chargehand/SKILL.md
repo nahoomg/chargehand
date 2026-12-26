@@ -33,7 +33,7 @@ You lead feature `$ARGUMENTS`. The agy workers write the code. You plan, check a
      - `permission_denied`: show `chargehand show <run> --stderr --max-lines 40`, and say which agy permission rule or sandbox setting the human needs to change. Don't change settings yourself.
      - `refused`: show the `detail`.
    - **`cooldown`:** every ticket left waits on an agent whose quota cooldown (`cooldowns`) runs longer than 30 minutes. Report it and stop.
-   - **`stuck`** or **`done`:** go to Finish. `held` and `exhausted` tickets need the user; `waiting` ones wait on them.
+   - **`stuck`** or **`done`:** go to Finish. `accepted` and `rejected`, if there, are runs the human's review agent decided (`[review] decides`): report them, and don't review them again. `held` and `exhausted` tickets need the user; `waiting` ones wait on them.
    - **`timeout`** (exit 3): nothing happened for 3 hours. Run `chargehand status` once and report.
 
 ## Finish

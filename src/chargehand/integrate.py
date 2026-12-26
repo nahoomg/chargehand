@@ -39,18 +39,19 @@ class Accepted:
     warnings: tuple[str, ...] = ()
 
 
-def accept(repo: Repo, cfg: Config, run_id: str) -> Accepted:
+def accept(repo: Repo, cfg: Config, run_id: str, stop: proc.Stop | None = None) -> Accepted:
     """Merge an approved run into its integration branch (SPEC §6.7).
 
     A conflict makes the run `conflict` and raises ConflictError. A merge result that fails
     the verify commands makes it `changes_requested` and raises RefusedError. Either way
     the branch doesn't move. If the branch moves while the verify runs, the merge is made
-    again, once, on its new head.
+    again, once, on its new head. A caller that already handles stop signals passes its
+    `stop`, so a signal that comes during accept isn't lost to it.
     """
     verify = cfg.integration.verify_merged and bool(cfg.verify.commands)
     # A stop signal cancels the merged verify's commands, and takes effect only before the
     # branch moves: never between the move and the record of it.
-    with proc.stop_on_signals() as stop:
+    with proc.stop_on_signals() if stop is None else contextlib.nullcontext(stop) as stop:
         for _ in range(2):
             with state.locked(repo):
                 stop.check()
@@ -81,14 +82,14 @@ def accept(repo: Repo, cfg: Config, run_id: str) -> Accepted:
     raise ChargehandError(f"{run.integration_branch} kept moving during accept; try again")
 
 
-def reject(repo: Repo, run_id: str, feedback: str) -> state.Run:
-    """Send a run in review back with the lead's feedback, for the ticket's next brief (AC5.6)."""
+def reject(repo: Repo, run_id: str, feedback: str, by: str = "the lead") -> state.Run:
+    """Send a run in review back with feedback from `by`, for the next brief (AC5.6)."""
     with state.locked(repo):
         run = state.read_run(repo.run_dir(run_id))
         if run.state != "review":
             raise RefusedError(f"{run_id} is {run.state}; only a run in review can be rejected")
         (repo.run_dir(run_id) / paths.FEEDBACK).write_text(feedback, encoding="utf-8")
-        return state.transition(repo, run_id, "changes_requested", detail="rejected by the lead")
+        return state.transition(repo, run_id, "changes_requested", detail=f"rejected by {by}")
 
 
 def _acceptable(repo: Repo, run_id: str) -> state.Run:

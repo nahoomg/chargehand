@@ -153,6 +153,10 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="D",
         help="return after D with no decision point (default 3h)",
     )
+    sub.add_argument("--max-runs", type=int, metavar="N", help="start at most N runs, then return")
+    sub.add_argument(
+        "--dry-run", action="store_true", help="say what it would dispatch first, and stop"
+    )
     command("status", cmd_status, "list runs, free slots and the cooldown")
     sub = command("wait", cmd_wait, "block until watched runs leave the active states")
     sub.add_argument(
@@ -174,8 +178,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = command("show", cmd_show, "print one view of a run")
     sub.add_argument("run")
     views = sub.add_mutually_exclusive_group()
-    for view in runs.VIEWS:
-        views.add_argument(f"--{view}", dest="view", action="store_const", const=view)
+    for name in runs.VIEWS:
+        views.add_argument(f"--{name}", dest="view", action="store_const", const=name)
     sub.set_defaults(view="result")
     sub.add_argument(
         "--max-lines",
@@ -311,6 +315,8 @@ def _log_lead(args: argparse.Namespace, code: int) -> None:
     """Record a lead command in lead.ndjson for the live views (docs/UI-PLAN.md §2.3)."""
     repo = getattr(args, "repo_found", None)
     if repo is None or args.command in ("wait", "activity"):  # they log their own lines
+        return
+    if getattr(args, "dry_run", False):  # it only reads
         return
     lead.log(
         repo,
@@ -601,6 +607,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         retry=args.retry,
         max_cooldown=args.max_cooldown,
         timeout=args.timeout,
+        max_runs=args.max_runs,
+        dry_run=args.dry_run,
     )
     _warn(outcome.warnings)
     print(json.dumps(outcome.to_json(), separators=(",", ":")))  # one line (SPEC §4.6.1)

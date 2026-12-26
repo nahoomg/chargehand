@@ -1,6 +1,5 @@
 """The live view: `chargehand ui`, its snapshot and the lead's activity log (F13, ADR 0005)."""
 
-import hashlib
 import http.client
 import json
 import os
@@ -12,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from support import make_repo, new_run, run_cli
+from support import make_repo, new_run, run_cli, tree_hash
 
 from chargehand import config, lead, notes, paths, state, ui, view
 from chargehand.paths import Repo
@@ -62,15 +61,6 @@ def request(srv, method, path, *, token=True, host=None, headers=None, body=None
     data = response.read()
     conn.close()
     return response.status, response.headers, data
-
-
-def tree_hash(root: Path) -> str:
-    digest = hashlib.sha256()
-    for path in sorted(root.rglob("*")):
-        digest.update(str(path.relative_to(root)).encode())
-        if path.is_file():
-            digest.update(path.read_bytes())
-    return digest.hexdigest()
 
 
 def test_ac13_1_ui_binds_loopback_and_prints_one_url(repo, capsys):

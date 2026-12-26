@@ -2,8 +2,10 @@
 
 It does in code what the lead's loop did between decisions: dispatch the ready tickets,
 wait, retry the failures that need no judgment, and wait out a short cooldown. It returns
-only at a decision point, so the lead (Claude) wakes only to review or to decide. It calls
-no model and starts no process but the supervisors that `dispatch` starts (ADR 0004).
+only at a decision point, so the lead (Claude) wakes only to review or to decide. With
+`[review] decides`, which only the human sets, the review agent's verdict decides a run in
+review, and a feature can go from tickets to its integration branch with no lead. It calls
+no model itself (ADR 0004).
 """
 
 import contextlib
@@ -17,9 +19,25 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from chargehand import config, cooldown, paths, proc, runs, state, tickets
+from chargehand import (
+    config,
+    cooldown,
+    integrate,
+    paths,
+    proc,
+    review,
+    runs,
+    state,
+    tickets,
+)
 from chargehand.config import Agent, Config
-from chargehand.errors import NotFoundError, RefusedError, StateError, UsageError
+from chargehand.errors import (
+    ConflictError,
+    NotFoundError,
+    RefusedError,
+    StateError,
+    UsageError,
+)
 from chargehand.paths import Repo
 
 # Newest-run endings after which a ready ticket is dispatched again (AC12.1).
@@ -54,6 +72,9 @@ class Outcome:
     review: list[dict] = field(default_factory=list)
     blocked: list[dict] = field(default_factory=list)
     needs_human: list[dict] = field(default_factory=list)
+    accepted: list[str] = field(default_factory=list)  # by the review agent (AC12.8)
+    rejected: list[str] = field(default_factory=list)
+    would_dispatch: list[dict] = field(default_factory=list)  # --dry-run (AC12.10)
     dispatched: list[str] = field(default_factory=list)
     active: list[str] = field(default_factory=list)
     held: list[dict] = field(default_factory=list)
@@ -68,6 +89,9 @@ class Outcome:
         "review",
         "blocked",
         "needs_human",
+        "accepted",
+        "rejected",
+        "would_dispatch",
         "dispatched",
         "active",
         "held",
@@ -105,14 +129,24 @@ def run(
     retry: Sequence[str] = (),
     max_cooldown: float = MAX_COOLDOWN,
     timeout: float = TIMEOUT,
+    max_runs: int | None = None,
+    dry_run: bool = False,
 ) -> Outcome:
-    """Drive `feature` until a decision point (SPEC §6.9)."""
+    """Drive `feature` until a decision point (SPEC §6.9).
+
+    `max_runs` caps the runs this call starts (AC12.9). `dry_run` only says what the first
+    pass would dispatch (AC12.10).
+    """
     if not FEATURE.fullmatch(feature):
         raise UsageError(f"not a feature name: {feature!r}")
+    if max_runs is not None and max_runs < 1:
+        raise UsageError(f"--max-runs must be at least 1, not {max_runs}")
     integration = f"{cfg.integration.branch_prefix}/integration/{feature}"
     deadline = time.monotonic() + timeout
     warnings: dict[str, None] = {}  # in order, once each
     dispatched: list[str] = []
+    accepted: list[str] = []
+    rejected: list[str] = []
 
     def outcome(stop: str, survey: _Survey, **lists: list[dict]) -> Outcome:
         return Outcome(
@@ -121,6 +155,8 @@ def run(
             integration,
             cfg.integration.base,
             review=[_review_entry(r) for r in survey.review],
+            accepted=list(accepted),
+            rejected=list(rejected),
             dispatched=list(dispatched),
             active=list(survey.active),
             held=[
@@ -134,15 +170,21 @@ def run(
             **lists,
         )
 
+    if dry_run:  # no lock, no reaping: nothing is written
+        view = _overview(repo, cfg, feature)
+        warnings.update(dict.fromkeys(view.warnings))
+        survey = _survey(repo, view, cfg, _named(view, feature, retry))
+        planned, refusals = _plan(repo, cfg, survey, max_runs)
+        warnings.update(dict.fromkeys(refusals))
+        return outcome("dry_run", survey, would_dispatch=planned)
+
     with _exclusive(repo, feature), proc.stop_on_signals() as stop:
         reported = _load_reported(repo, feature)
         released: set[str] | None = None
         while True:
             stop.check()
             warnings.update(dict.fromkeys(runs.reap_lost(repo)))
-            view = runs.overview(repo, cfg, feature)
-            if not view.statuses:
-                raise NotFoundError(f"no tickets for feature {feature}")
+            view = _overview(repo, cfg, feature)
             if released is None:  # the first pass: --retry frees the tickets it names
                 warnings.update(dict.fromkeys(view.warnings))
                 released = _named(view, feature, retry)
@@ -154,11 +196,22 @@ def run(
                 _report(repo, feature, reported, [r for _, r in fresh])
                 return outcome("needs_human", survey, needs_human=[_human(t, r) for t, r in human])
 
-            started, refusal = _fill_slots(repo, cfg, survey, notes_dir, stop)
+            if cfg.review.decides:
+                yes, no, refusal = _decide(repo, cfg, survey.review, warnings, stop)
+                accepted += yes
+                rejected += no
+                if refusal is not None:
+                    survey = _survey(repo, _overview(repo, cfg, feature), cfg, released)
+                    return outcome("needs_human", survey, needs_human=[refusal])
+                if len(survey.review) > len(_undecided(repo, survey.review)):
+                    continue  # look again: a merge can free other tickets
+
+            left = None if max_runs is None else max_runs - len(dispatched)
+            started, refusal = _fill_slots(repo, cfg, survey, notes_dir, stop, left)
             dispatched += [run_id for _, run_id in started]
             released -= {ticket_id for ticket_id, _ in started}
             if refusal is not None:
-                survey = _survey(repo, runs.overview(repo, cfg, feature), cfg, released)
+                survey = _survey(repo, _overview(repo, cfg, feature), cfg, released)
                 return outcome("needs_human", survey, needs_human=[refusal])
             if started:
                 continue  # look again, now that the new runs are active
@@ -174,6 +227,8 @@ def run(
                     return outcome("done", survey)
                 if not survey.dispatchable:
                     return outcome("stuck", survey)
+                if left == 0:
+                    return outcome("max_runs", survey)
                 ends = [
                     _cooling(repo, _agent_of(repo, cfg, t, survey.active_agents))
                     for t, _ in survey.dispatchable
@@ -184,6 +239,89 @@ def run(
             if time.monotonic() >= deadline:
                 return outcome("timeout", survey)
             time.sleep(max(0.0, min(POLL, deadline - time.monotonic())))
+
+
+def _overview(repo: Repo, cfg: Config, feature: str) -> runs.Overview:
+    view = runs.overview(repo, cfg, feature)
+    if not view.statuses:
+        raise NotFoundError(f"no tickets for feature {feature}")
+    return view
+
+
+def _decide(
+    repo: Repo,
+    cfg: Config,
+    waiting: Sequence[state.Run],
+    warnings: dict[str, None],
+    stop: proc.Stop,
+) -> tuple[list[str], list[str], dict | None]:
+    """Accept or reject each run in review as its review agent advised (AC12.8).
+
+    Returns the runs accepted and rejected, and a needs_human entry when accept refuses for
+    a reason that isn't the run's own, such as a checked-out integration branch. A run with
+    no verdict stays in review, for the lead or the human.
+    """
+    accepted: list[str] = []
+    rejected: list[str] = []
+    for run in waiting:
+        verdict = (run.advice or {}).get("verdict")
+        if verdict not in review.VERDICTS or run.gates != "pass":
+            continue
+        stop.check()  # between runs, never inside one
+        run_id, reviewer = run.run_id, str(run.advice.get("reviewer") or cfg.review.agent)
+        try:
+            notes = (repo.run_dir(run_id) / runs.ADVICE_NOTES).read_text(
+                encoding="utf-8", errors="replace"
+            )
+        except FileNotFoundError:
+            notes = ""
+        try:
+            review.record(repo, run_id, verdict, notes, reviewer)
+            if verdict == "approve":
+                done = integrate.accept(repo, cfg, run_id, stop)
+                warnings.update(dict.fromkeys(done.warnings))
+                accepted.append(run_id)
+            else:
+                text = notes.strip() or f"{reviewer} asked for changes, without notes."
+                integrate.reject(repo, run_id, text + "\n", by=reviewer)
+                rejected.append(run_id)
+        except ConflictError:
+            continue  # the run is `conflict`: its ticket goes again (AC12.1)
+        except RefusedError as e:
+            if state.read_run(repo.run_dir(run_id)).state != "review":
+                continue  # its merged verify failed, or its pair was accepted meanwhile
+            entry = {"run": run_id, "ticket": run.ticket, "reason": "refused"}
+            return accepted, rejected, {**entry, "detail": str(e)[:DETAIL_CHARS]}
+    return accepted, rejected, None
+
+
+def _undecided(repo: Repo, waiting: Sequence[state.Run]) -> list[state.Run]:
+    """The runs that are still in review."""
+    return [r for r in waiting if state.read_run(repo.run_dir(r.run_id)).state == "review"]
+
+
+def _plan(
+    repo: Repo, cfg: Config, survey: _Survey, limit: int | None
+) -> tuple[list[dict], list[str]]:
+    """What the first pass would dispatch, in order, with each run's agent (AC12.10), and
+    why a ticket would be refused, which would stop a real `run`."""
+    planned: list[dict] = []
+    refusals: list[str] = []
+    active = list(survey.active_agents)
+    for ticket, newest in survey.dispatchable:
+        if limit is not None and len(planned) >= limit:
+            break
+        try:
+            agent = runs.route_ticket(repo, cfg, ticket, active)
+        except RefusedError as e:
+            refusals.append(f"{ticket.id} would be refused: {e}")
+            continue
+        if _cooling(repo, agent) or not _has_slot(cfg, agent, active):
+            continue
+        attempt = newest.attempt + 1 if newest is not None else 1
+        planned.append({"ticket": ticket.id, "agent": agent.name, "attempt": attempt})
+        active.append(agent.name)
+    return planned, refusals
 
 
 def _survey(repo: Repo, view: runs.Overview, cfg: Config, released: set[str]) -> _Survey:
@@ -236,8 +374,10 @@ def _fill_slots(
     survey: _Survey,
     notes_dir: Path | None,
     stop: proc.Stop,
+    limit: int | None,
 ) -> tuple[list[tuple[str, str]], dict | None]:
-    """Dispatch each dispatchable ticket whose agent has a free slot and no cooldown.
+    """Dispatch each dispatchable ticket whose agent has a free slot and no cooldown, up to
+    `limit` of them.
 
     Returns the (ticket, run) pairs started, and a needs_human entry for a refusal that a
     cooldown, a full slot or a changed ticket state doesn't explain.
@@ -245,6 +385,8 @@ def _fill_slots(
     started: list[tuple[str, str]] = []
     active = list(survey.active_agents)
     for ticket, newest in survey.dispatchable:
+        if limit is not None and len(started) >= limit:
+            break
         agent = _agent_of(repo, cfg, ticket, active)
         if _cooling(repo, agent) is not None or not _has_slot(cfg, agent, active):
             continue

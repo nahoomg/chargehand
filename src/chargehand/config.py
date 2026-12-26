@@ -67,6 +67,7 @@ extra = []
 
 [review]
 agent = ""
+decides = false
 
 [pricing]
 input_per_mtok = 0.0
@@ -144,6 +145,7 @@ class Gates:
 @dataclass(frozen=True)
 class Review:
     agent: str  # the agent that gives advice once a run's gates pass (AC11.6); "" for none
+    decides: bool  # `run` accepts and rejects by that advice, with no lead (AC12.8)
 
 
 @dataclass(frozen=True)
@@ -403,7 +405,7 @@ _SECTIONS: dict[str, tuple[type, dict[str, Converter]]] = {
         },
     ),
     "gates": (Gates, {"gitleaks": _choice("required", "optional"), "extra": _texts}),
-    "review": (Review, {"agent": _text}),
+    "review": (Review, {"agent": _text, "decides": _flag}),
     "pricing": (Pricing, {"input_per_mtok": _price, "output_per_mtok": _price}),
 }
 
@@ -438,6 +440,8 @@ def parse(text: str, source: str = FILENAME) -> Config:
         raise ConfigError(
             f"{source}: [review] agent names {config.review.agent!r}, which isn't an agent"
         )
+    if config.review.decides and not config.review.agent:
+        raise ConfigError(f"{source}: [review] decides needs [review] agent")
     if config.worker.auth == "api_key" and not config.worker.api_key_env:
         raise ConfigError(f'{source}: [worker] auth = "api_key" needs api_key_env')
     try:

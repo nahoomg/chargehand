@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -170,6 +171,24 @@ def wait_for(repo: Path, run_id: str, *states: str, timeout: float = WAIT, **fie
                 f"supervisor.log:\n{log.read_text() if log.exists() else '(none)'}"
             )
         time.sleep(0.05)
+
+
+def wait_until(condition: Callable[[], bool], timeout: float = WAIT) -> None:
+    """Poll until `condition()` holds, and fail the test when it doesn't in time."""
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.05)
+
+
+def tree_hash(root: Path) -> str:
+    """A digest of every path under `root` and each file's content."""
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        digest.update(str(path.relative_to(root)).encode())
+        if path.is_file():
+            digest.update(path.read_bytes())
+    return digest.hexdigest()
 
 
 def wait_gone(pid: int, timeout: float = 10.0) -> bool:
